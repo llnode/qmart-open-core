@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
-import { QmartAppSummary } from './QmartApi';
+import { QmartAppSummary, QmartExploreCard } from './QmartApi';
 
 export class OpenCoreStoreActions {
   static preferredOfficialStoreUrl(app?: QmartAppSummary): string {
@@ -16,6 +16,41 @@ export class OpenCoreStoreActions {
       return at;
     }
     return '';
+  }
+
+  static hasOfficialStoreChannel(app?: QmartAppSummary): boolean {
+    return OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0;
+  }
+
+  static isExploreCardEligible(card?: QmartExploreCard): boolean {
+    if (!card || !card.apps || card.apps.length === 0) {
+      return false;
+    }
+    if (card.card_type === 'two_column_pair' && card.apps.length < 2) {
+      return false;
+    }
+    if (card.app_ids && card.app_ids.length > card.apps.length) {
+      return false;
+    }
+    for (let i = 0; i < card.apps.length; i++) {
+      if (!OpenCoreStoreActions.hasOfficialStoreChannel(card.apps[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static filterEligibleExploreCards(cards?: QmartExploreCard[]): QmartExploreCard[] {
+    const out: QmartExploreCard[] = [];
+    if (!cards) {
+      return out;
+    }
+    for (let i = 0; i < cards.length; i++) {
+      if (OpenCoreStoreActions.isExploreCardEligible(cards[i])) {
+        out.push(cards[i]);
+      }
+    }
+    return out;
   }
 
   static hasAppGallery(app?: QmartAppSummary): boolean {

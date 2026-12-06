@@ -442,7 +442,9 @@ struct QmartDetail {
       // non-fatal
     }
     try {
-      this.related = await QmartApi.getAppRelated(this.slug, 'all');
+      const rel = await QmartApi.getAppRelated(this.slug, 'all');
+      rel.related_collections = OpenCoreStoreActions.filterEligibleExploreCards(rel.related_collections);
+      this.related = rel;
     } catch (_e) {
       // non-fatal
     }

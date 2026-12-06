@@ -263,8 +263,8 @@ struct QmartHome {
             this.abilityContext(),
             this.effectiveDeviceKind(),
             String(deviceInfo.marketName || deviceInfo.productModel || this.effectiveDeviceKind()),
-            String(selfInfo.versionName || '0.2.0'),
-            Number(selfInfo.versionCode || 100002),
+            String(selfInfo.versionName || '0.2.1'),
+            Number(selfInfo.versionCode || 100003),
             String(deviceInfo.osFullName || ''),
             this.locale
           );
@@ -274,8 +274,8 @@ struct QmartHome {
             this.abilityContext(),
             this.effectiveDeviceKind(),
             String(deviceInfo.marketName || deviceInfo.productModel || this.effectiveDeviceKind()),
-            '0.2.0',
-            100002,
+            '0.2.1',
+            100003,
             String(deviceInfo.osFullName || ''),
             this.locale
           ).catch(() => {});
@@ -327,9 +327,11 @@ struct QmartHome {
   private rebuildExploreDataSources(): void {
     const resolved = this.resolvedExploreCards();
     this.exploreDisplayCount = resolved.length;
-    const phoneToday = this.todayExploreCards.length > 0 ? this.todayExploreCards : resolved;
+    const eligibleToday = OpenCoreStoreActions.filterEligibleExploreCards(this.todayExploreCards);
+    const eligibleHistory = OpenCoreStoreActions.filterEligibleExploreCards(this.historyExploreCards);
+    const phoneToday = eligibleToday.length > 0 ? eligibleToday : resolved;
     this.explorePhoneDataSource.setItems(phoneToday);
-    this.exploreHistoryDataSource.setItems(this.historyExploreCards);
+    this.exploreHistoryDataSource.setItems(eligibleHistory);
     if (this.isWideScreen()) {
       this.exploreWideDataSource.setItems(buildWideExploreRows(resolved, this.windowWidth));
     } else {
@@ -707,13 +709,16 @@ struct QmartHome {
     try {
       const feed = await QmartApi.getExploreFeed(targetDevice, undefined, forceRefresh);
       this.lastLoadedExploreDevice = targetDevice;
-      this.exploreCards = feed.cards;
-      this.todayExploreCards = feed.today_cards && feed.today_cards.length > 0
+      const eligibleCards = OpenCoreStoreActions.filterEligibleExploreCards(feed.cards);
+      this.exploreCards = eligibleCards;
+      const rawToday = feed.today_cards && feed.today_cards.length > 0
         ? feed.today_cards
-        : feed.cards.filter((c: QmartExploreCard) => c.feed_bucket !== 'history_7d');
-      this.historyExploreCards = feed.history_cards
+        : eligibleCards.filter((c: QmartExploreCard) => c.feed_bucket !== 'history_7d');
+      const rawHistory = feed.history_cards
         ? feed.history_cards
-        : feed.cards.filter((c: QmartExploreCard) => c.feed_bucket === 'history_7d');
+        : eligibleCards.filter((c: QmartExploreCard) => c.feed_bucket === 'history_7d');
+      this.todayExploreCards = OpenCoreStoreActions.filterEligibleExploreCards(rawToday);
+      this.historyExploreCards = OpenCoreStoreActions.filterEligibleExploreCards(rawHistory);
       if (feed.categories.length > 0) {
         this.categories = ['精选', ...feed.categories];
       }
@@ -1142,42 +1147,18 @@ struct QmartHome {
   }
 
   private resolvedExploreCards(): QmartExploreCard[] {
-    const out: QmartExploreCard[] = [];
+    const out: QmartExploreCard[] = OpenCoreStoreActions.filterEligibleExploreCards(this.exploreCards);
     const seenTypes: Set<string> = new Set<string>();
-    for (let i = 0; i < this.exploreCards.length; i++) {
-      const c = this.exploreCards[i];
-      seenTypes.add(c.card_type);
-      if (c.apps.length === 0 && c.card_type !== 'editorial_banner' && this.apps.length > 0) {
-        const subset = c.card_type === 'spotlight_app' ? this.apps.slice(0, 1) : this.apps.slice(0, 5);
-        const firstShots = subset[0].preview_screenshots;
-        const autoCover = c.cover_url && c.cover_url.length > 0
-          ? c.cover_url
-          : (firstShots && firstShots.length > 0 ? firstShots[0].url : subset[0].icon_url);
-        out.push({
-          id: c.id,
-          card_type: c.card_type,
-          eyebrow: c.eyebrow,
-          title: c.title,
-          subtitle: c.subtitle,
-          cover_url: autoCover,
-          accent_color: c.accent_color,
-          target_devices: c.target_devices,
-          app_ids: subset.map((a: QmartAppSummary) => a.id),
-          apps: subset,
-          action_label: c.action_label,
-          action_target: c.action_target || subset[0].slug,
-          sort_order: c.sort_order,
-          is_published: c.is_published
-        });
-      } else {
-        out.push(c);
-      }
+    for (let i = 0; i < out.length; i++) {
+      seenTypes.add(out[i].card_type);
     }
 
-    // If the server only returned a sparse custom card, supplement with AppGallery-style
-    // sections from the live published catalog so Explore always feels rich and complete.
-    if (this.apps.length > 0 && out.length < 3) {
-      const primary = this.apps[0];
+    // Only build local fallback sections from apps that have a valid regional AppGallery / AppTest channel.
+    const eligibleApps: QmartAppSummary[] = this.apps.filter(
+      (a: QmartAppSummary) => OpenCoreStoreActions.hasOfficialStoreChannel(a)
+    );
+    if (eligibleApps.length > 0 && out.length < 3) {
+      const primary = eligibleApps[0];
       const shots = primary.preview_screenshots;
       const heroCover = shots && shots.length > 0 ? shots[0].url : primary.icon_url;
       if (!seenTypes.has('hero_story')) {
@@ -1190,9 +1171,9 @@ struct QmartHome {
           cover_url: heroCover,
           accent_color: '#172C53',
           target_devices: ['phone', 'tablet', 'pc_2in1'],
-          app_ids: this.apps.slice(0, 5).map((a: QmartAppSummary) => a.id),
-          apps: this.apps.slice(0, 5),
-          action_label: QmartI18n.t('install', this.locale),
+          app_ids: eligibleApps.slice(0, 5).map((a: QmartAppSummary) => a.id),
+          apps: eligibleApps.slice(0, 5),
+          action_label: OpenCoreStoreActions.pillLabel(primary, this.locale),
           action_target: primary.slug,
           sort_order: 20,
           is_published: true
@@ -1208,9 +1189,9 @@ struct QmartHome {
           cover_url: undefined,
           accent_color: '#0A59F7',
           target_devices: ['phone', 'tablet', 'pc_2in1'],
-          app_ids: this.apps.slice(0, 5).map((a: QmartAppSummary) => a.id),
-          apps: this.apps.slice(0, 5),
-          action_label: QmartI18n.t('install', this.locale),
+          app_ids: eligibleApps.slice(0, 5).map((a: QmartAppSummary) => a.id),
+          apps: eligibleApps.slice(0, 5),
+          action_label: QmartI18n.t('view', this.locale),
           action_target: 'downloads',
           sort_order: 30,
           is_published: true
@@ -1226,29 +1207,11 @@ struct QmartHome {
           cover_url: undefined,
           accent_color: '#18181B',
           target_devices: ['phone', 'tablet', 'pc_2in1'],
-          app_ids: this.apps.slice(0, 5).map((a: QmartAppSummary) => a.id),
-          apps: this.apps.slice(0, 5),
+          app_ids: eligibleApps.slice(0, 5).map((a: QmartAppSummary) => a.id),
+          apps: eligibleApps.slice(0, 5),
           action_label: QmartI18n.t('all_rankings', this.locale),
           action_target: 'downloads',
           sort_order: 40,
-          is_published: true
-        });
-      }
-      if (!seenTypes.has('editorial_banner')) {
-        out.push({
-          id: -904,
-          card_type: 'editorial_banner',
-          eyebrow: QmartI18n.t('fallback_dev_badge', this.locale),
-          title: QmartI18n.t('fallback_dev_title', this.locale),
-          subtitle: QmartI18n.t('fallback_dev_sub', this.locale),
-          cover_url: undefined,
-          accent_color: '#0A59F7',
-          target_devices: ['phone', 'tablet', 'pc_2in1'],
-          app_ids: [],
-          apps: [],
-          action_label: QmartI18n.t('fallback_dev_cta', this.locale),
-          action_target: 'developer_upload',
-          sort_order: 50,
           is_published: true
         });
       }
@@ -1257,10 +1220,11 @@ struct QmartHome {
   }
 
   private featuredAppAsHeroCard(): QmartExploreCard | undefined {
-    if (this.apps.length === 0) {
+    const eligible = this.apps.filter((a: QmartAppSummary) => OpenCoreStoreActions.hasOfficialStoreChannel(a));
+    if (eligible.length === 0) {
       return undefined;
     }
-    const hero = this.apps[0];
+    const hero = eligible[0];
     return {
       id: -101,
       card_type: 'hero_story',
@@ -1274,7 +1238,7 @@ struct QmartHome {
       target_devices: ['phone', 'tablet', 'pc_2in1'],
       app_ids: [hero.id],
       apps: [hero],
-      action_label: QmartI18n.t('install', this.locale),
+      action_label: OpenCoreStoreActions.pillLabel(hero, this.locale),
       action_target: hero.slug,
       sort_order: 0,
       is_published: true

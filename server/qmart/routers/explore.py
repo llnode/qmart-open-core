@@ -128,6 +128,27 @@ APP_REQUIRED_CARD_TYPES = {
 }
 
 
+def is_explore_card_eligible_for_open_core(
+    card: ExploreCard,
+    apps_by_id: dict[int, AppListing],
+) -> bool:
+    """Return True iff a curated Explore card only references regionally available Open Core apps.
+
+    `apps_by_id` must already be filtered by `evaluate_open_core_app` (requiring regionally
+    available AppGallery / AppTest URLs on commercial HarmonyOS). Cards with no associated apps
+    (e.g. empty editorial banners) or with any missing/ineligible app are hidden in Open Core so
+    apps without AppGallery / AppTest never leak into Open Core Explore cards or stories.
+    """
+    raw_app_ids = _parse_app_ids(card.app_ids_json)
+    if not raw_app_ids:
+        return False
+    if any(aid not in apps_by_id for aid in raw_app_ids):
+        return False
+    if card.card_type == "two_column_pair" and len(raw_app_ids) < 2:
+        return False
+    return True
+
+
 def _serialize_card(
     card: ExploreCard,
     apps_by_id: dict[int, AppListing],
@@ -153,6 +174,8 @@ def _serialize_card(
         for aid in app_ids
         if aid in apps_by_id
     ]
+    if is_open_core:
+        app_ids = [a.id for a in resolved_apps]
     if not resolved_apps and card.card_type in APP_REQUIRED_CARD_TYPES and fallback_apps and not is_open_core:
         if card.card_type in {"spotlight_app", "screenshot_showcase"}:
             limit = 1
@@ -169,6 +192,10 @@ def _serialize_card(
         cover_url = first_shots[0].url if first_shots else resolved_apps[0].icon_url
 
     action_target = card.action_target
+    if is_open_core:
+        allowed_slugs = {a.slug for a in resolved_apps}
+        if action_target and action_target not in ("apps", "downloads") and action_target not in allowed_slugs:
+            action_target = resolved_apps[0].slug if resolved_apps else ""
     if not action_target and resolved_apps:
         action_target = resolved_apps[0].slug
 
@@ -413,7 +440,7 @@ def _assemble_explore_sections(
         .order_by(asc(StoreBanner.sort_order), desc(StoreBanner.id))
     ).all()
     if is_open_core:
-        active_banners = [b for b in active_banners if b.app_id is None or b.app_id in apps_by_id]
+        active_banners = [b for b in active_banners if b.app_id is not None and b.app_id in apps_by_id]
 
     algo_configs: dict[int, ExploreAlgoCardConfig] = {
         row.slot_id: row for row in db.scalars(select(ExploreAlgoCardConfig)).all()
@@ -435,6 +462,8 @@ def _assemble_explore_sections(
     fallback_apps = None if include_non_live else published_apps
 
     for card in db_cards:
+        if is_open_core and not is_explore_card_eligible_for_open_core(card, apps_by_id):
+            continue
         serialized = _serialize_card(
             card,
             apps_by_id,
@@ -446,7 +475,7 @@ def _assemble_explore_sections(
             user_country=user_country,
             os_family=os_family,
         )
-        if is_open_core and card.card_type in APP_REQUIRED_CARD_TYPES and not serialized.apps:
+        if is_open_core and not serialized.apps:
             continue
         pub_ts = _as_utc(serialized.published_at) or now
         day_ord = pub_ts.astimezone(SHANGHAI_TZ).date().toordinal()
@@ -467,7 +496,7 @@ def _assemble_explore_sections(
 
     raw_algo_cards: list[ExploreCardOut] = []
     if include_algorithmic and published_apps:
-        raw_algo_cards = build_algorithmic_explore_cards(
+        generated_algo_cards = build_algorithmic_explore_cards(
             published_apps,
             device,
             banners=active_banners,
@@ -475,8 +504,8 @@ def _assemble_explore_sections(
             now_utc=now,
             lang=loc,
         )
-        for ac in raw_algo_cards:
-            if is_open_core and ac.apps:
+        for ac in generated_algo_cards:
+            if is_open_core:
                 sanitized_apps: list[ExploreCardAppPreview] = []
                 for preview in ac.apps:
                     model_app = apps_by_id.get(preview.id)
@@ -490,7 +519,20 @@ def _assemble_explore_sections(
                                 os_family=os_family,
                             )
                         )
-                ac = ac.model_copy(update={"apps": sanitized_apps, "app_ids": [a.id for a in sanitized_apps]})
+                if not sanitized_apps or (ac.card_type == "two_column_pair" and len(sanitized_apps) < 2):
+                    continue
+                action_target = ac.action_target
+                allowed_slugs = {a.slug for a in sanitized_apps}
+                if action_target and action_target not in ("apps", "downloads") and action_target not in allowed_slugs:
+                    action_target = sanitized_apps[0].slug
+                ac = ac.model_copy(
+                    update={
+                        "apps": sanitized_apps,
+                        "app_ids": [a.id for a in sanitized_apps],
+                        "action_target": action_target,
+                    }
+                )
+            raw_algo_cards.append(ac)
             cfg = algo_configs.get(ac.id)
             default_ord = ALGO_DEFAULT_SORT_ORDERS.get(ac.id, ac.sort_order)
             if cfg is not None and not cfg.is_enabled:
@@ -641,6 +683,14 @@ def get_explore_card_story(
     if card_id > 0:
         db_card = db.get(ExploreCard, card_id)
         if db_card is not None:
+            if is_open_core and (
+                not db_card.is_published
+                or not is_explore_card_eligible_for_open_core(db_card, apps_by_id)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Explore story not available in Open Core for this region",
+                )
             target_card = _serialize_card(
                 db_card,
                 apps_by_id,
@@ -674,7 +724,7 @@ def get_explore_card_story(
     if target_card is None and slugs:
         slug_list = [s.strip() for s in slugs.split(",") if s.strip()]
         matched_apps = [apps_by_slug[s] for s in slug_list if s in apps_by_slug]
-        if matched_apps:
+        if matched_apps and (not is_open_core or len(matched_apps) == len(slug_list)):
             target_card = ExploreCardOut(
                 id=card_id,
                 card_type="hero_story" if len(matched_apps) == 1 else "app_list_shelf",
@@ -695,7 +745,7 @@ def get_explore_card_story(
                     )
                     for a in matched_apps
                 ],
-                action_label=ui_t("install", loc),
+                action_label=ui_t("view", loc) if is_open_core else ui_t("install", loc),
                 action_target=matched_apps[0].slug,
                 sort_order=10,
                 is_published=True,
@@ -704,12 +754,14 @@ def get_explore_card_story(
                 updated_at=now_utc,
             )
 
-    if target_card is None:
+    if target_card is None or (is_open_core and not target_card.apps):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Explore story not found")
 
     ordered_apps: list[AppListing] = [apps_by_id[aid] for aid in target_card.app_ids if aid in apps_by_id]
     if not ordered_apps and target_card.apps:
         ordered_apps = [apps_by_slug[a.slug] for a in target_card.apps if a.slug in apps_by_slug]
+    if is_open_core and not ordered_apps:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Explore story not found")
 
     payload = build_explore_story_html(
         target_card,

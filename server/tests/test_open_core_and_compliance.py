@@ -12,7 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from qmart import config, database
-from qmart.models import AppListing, ClientInstall, utcnow
+from qmart.models import AppListing, ClientInstall, ExploreCard, StoreBanner, utcnow
 from qmart.routers.telemetry import purge_expired_telemetry_ips
 from tests.test_api import client as api_client, seed_published_app  # noqa: F401
 
@@ -393,3 +393,259 @@ def test_dmca_takedown_submission_lookup_and_auto_unpublish(api_client: TestClie
     with database.SessionLocal() as db:
         app = db.get(AppListing, app_id)
         assert app is not None and app.status == "unpublished"
+
+
+def test_open_core_explore_hides_cards_without_appgallery_or_apptest(api_client: TestClient):
+    sideload = seed_published_app(
+        bundle_name="com.explore.sideload",
+        slug="explore-sideload",
+        name="ExploreSideload",
+        github_repo="dev/explore-sideload",
+        releases=[{"version_name": "1.0.0", "version_code": 100, "is_signed": False}],
+    )
+    ag_global = seed_published_app(
+        bundle_name="com.explore.agglobal",
+        slug="explore-ag-global",
+        name="ExploreAgGlobal",
+        github_repo="dev/explore-ag-global",
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=com.explore.agglobal",
+        appgallery_regions_csv="GLOBAL",
+        releases=[{"version_name": "1.2.0", "version_code": 120, "is_signed": False}],
+    )
+    at_overseas = seed_published_app(
+        bundle_name="com.explore.atoverseas",
+        slug="explore-at-overseas",
+        name="ExploreAtOverseas",
+        github_repo="dev/explore-at-overseas",
+        apptest_url="https://appgallery.huawei.com/link/invite-test-huawei?taskId=overseas777",
+        apptest_regions_csv="OVERSEAS",
+        releases=[{"version_name": "1.0.0", "version_code": 100, "is_signed": False}],
+    )
+    ag_cn = seed_published_app(
+        bundle_name="com.explore.agcn",
+        slug="explore-ag-cn",
+        name="ExploreAgCn",
+        github_repo="dev/explore-ag-cn",
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=com.explore.agcn",
+        appgallery_regions_csv="CN",
+        releases=[{"version_name": "1.0.0", "version_code": 100, "is_signed": False}],
+    )
+
+    now = utcnow()
+    with database.SessionLocal() as db:
+        card_sideload = ExploreCard(
+            card_type="hero_story",
+            eyebrow="Sideload Only",
+            title="Sideload Only Hero",
+            subtitle="No store link",
+            target_devices_csv="phone,tablet,pc_2in1",
+            app_ids_json=json.dumps([sideload["id"]]),
+            action_label="安装",
+            action_target="explore-sideload",
+            sort_order=10,
+            is_published=True,
+            published_at=now,
+        )
+        card_mixed_sideload = ExploreCard(
+            card_type="app_list_shelf",
+            eyebrow="Mixed",
+            title="ExploreSideload & Friends",
+            subtitle="Contains an app without AppGallery/AppTest",
+            target_devices_csv="phone,tablet,pc_2in1",
+            app_ids_json=json.dumps([sideload["id"], ag_global["id"]]),
+            action_label="安装",
+            action_target="explore-sideload",
+            sort_order=20,
+            is_published=True,
+            published_at=now,
+        )
+        card_empty_banner = ExploreCard(
+            card_type="editorial_banner",
+            eyebrow="Developers",
+            title="GitHub Release One-Click Publish",
+            subtitle="No apps linked",
+            target_devices_csv="phone,tablet,pc_2in1",
+            app_ids_json="[]",
+            action_label="前往上传",
+            action_target="developer_upload",
+            sort_order=30,
+            is_published=True,
+            published_at=now,
+        )
+        card_global_ok = ExploreCard(
+            card_type="hero_story",
+            eyebrow="Official",
+            title="ExploreAgGlobal Spotlight",
+            subtitle="Global AppGallery",
+            target_devices_csv="phone,tablet,pc_2in1",
+            app_ids_json=json.dumps([ag_global["id"]]),
+            action_label="查看",
+            action_target="explore-ag-global",
+            sort_order=40,
+            is_published=True,
+            published_at=now,
+        )
+        card_overseas_only = ExploreCard(
+            card_type="spotlight_app",
+            eyebrow="Overseas",
+            title="ExploreAtOverseas Spotlight",
+            subtitle="Overseas AppTest only",
+            target_devices_csv="phone,tablet,pc_2in1",
+            app_ids_json=json.dumps([at_overseas["id"]]),
+            action_label="查看",
+            action_target="explore-at-overseas",
+            sort_order=50,
+            is_published=True,
+            published_at=now,
+        )
+        card_mixed_cn = ExploreCard(
+            card_type="collection_grid",
+            eyebrow="CN Collection",
+            title="Global + CN Collection",
+            subtitle="All available in CN, partially unavailable in US",
+            target_devices_csv="phone,tablet,pc_2in1",
+            app_ids_json=json.dumps([ag_global["id"], ag_cn["id"]]),
+            action_label="查看",
+            action_target="explore-ag-global",
+            sort_order=60,
+            is_published=True,
+            published_at=now,
+        )
+        unlinked_banner = StoreBanner(
+            scope="apps_top",
+            eyebrow="Promo",
+            title="Unlinked Banner",
+            subtitle="No app attached",
+            app_id=None,
+            sort_order=1,
+            is_published=True,
+        )
+        db.add_all(
+            [
+                card_sideload,
+                card_mixed_sideload,
+                card_empty_banner,
+                card_global_ok,
+                card_overseas_only,
+                card_mixed_cn,
+                unlinked_banner,
+            ]
+        )
+        db.commit()
+        ids = {
+            "sideload": card_sideload.id,
+            "mixed_sideload": card_mixed_sideload.id,
+            "empty_banner": card_empty_banner.id,
+            "global_ok": card_global_ok.id,
+            "overseas_only": card_overseas_only.id,
+            "mixed_cn": card_mixed_cn.id,
+            "unlinked_banner": unlinked_banner.id,
+        }
+
+    # 1. Default Qmart edition still serves all 6 curated cards
+    qmart_feed = api_client.get("/api/v1/explore/feed?edition=qmart&device=phone").json()
+    qmart_curated_ids = {c["id"] for c in qmart_feed["cards"] if c["id"] > 0}
+    assert {
+        ids["sideload"],
+        ids["mixed_sideload"],
+        ids["empty_banner"],
+        ids["global_ok"],
+        ids["overseas_only"],
+        ids["mixed_cn"],
+    }.issubset(qmart_curated_ids)
+
+    # 2. Open Core in US: ONLY global_ok & overseas_only curated cards survive;
+    #    sideload, mixed_sideload, empty_banner, and mixed_cn are ALL hidden!
+    oc_us = api_client.get(
+        "/api/v1/explore/feed?edition=open_core&os_family=harmonyos&device=phone",
+        headers={"CF-IPCountry": "US"},
+    )
+    assert oc_us.status_code == 200
+    oc_us_cards = oc_us.json()["cards"]
+    oc_us_curated_ids = {c["id"] for c in oc_us_cards if c["id"] > 0}
+    assert oc_us_curated_ids == {ids["global_ok"], ids["overseas_only"]}
+    # Every single returned card (curated + algorithmic) has >=1 app and EVERY app has AppGallery or AppTest
+    assert len(oc_us_cards) >= 2
+    for c in oc_us_cards:
+        assert len(c["apps"]) > 0
+        assert c["app_ids"] == [a["id"] for a in c["apps"]]
+        for a in c["apps"]:
+            assert a.get("appgallery_url") or a.get("apptest_url")
+            assert a["latest_version"] is None
+
+    # 3. Open Core in CN: ONLY global_ok & mixed_cn curated cards survive; overseas_only is hidden!
+    oc_cn = api_client.get(
+        "/api/v1/explore/feed?edition=open_core&os_family=harmonyos&device=phone",
+        headers={"CF-IPCountry": "CN"},
+    )
+    assert oc_cn.status_code == 200
+    oc_cn_curated_ids = {c["id"] for c in oc_cn.json()["cards"] if c["id"] > 0}
+    assert oc_cn_curated_ids == {ids["global_ok"], ids["mixed_cn"]}
+
+    # 4. Direct story & story.html endpoints return 404 for every hidden card (even with slugs hint!)
+    for hidden_key in ("sideload", "mixed_sideload", "empty_banner", "mixed_cn"):
+        cid = ids[hidden_key]
+        r_story = api_client.get(
+            f"/api/v1/explore/cards/{cid}/story?edition=open_core&os_family=harmonyos&slugs=explore-ag-global",
+            headers={"CF-IPCountry": "US"},
+        )
+        assert r_story.status_code == 404, f"card {hidden_key} leaked via /story: {r_story.text}"
+        r_html = api_client.get(
+            f"/api/v1/explore/cards/{cid}/story.html?edition=open_core&os_family=harmonyos",
+            headers={"CF-IPCountry": "US"},
+        )
+        assert r_html.status_code == 404, f"card {hidden_key} leaked via /story.html"
+
+    # Overseas card story is 200 in US and 404 in CN
+    assert (
+        api_client.get(
+            f"/api/v1/explore/cards/{ids['overseas_only']}/story?edition=open_core&os_family=harmonyos",
+            headers={"CF-IPCountry": "US"},
+        ).status_code
+        == 200
+    )
+    assert (
+        api_client.get(
+            f"/api/v1/explore/cards/{ids['overseas_only']}/story?edition=open_core&os_family=harmonyos",
+            headers={"CF-IPCountry": "CN"},
+        ).status_code
+        == 404
+    )
+
+    # 5. App Detail related collections strictly filter out mixed/ineligible Explore cards
+    rel_us = api_client.get(
+        "/api/v1/apps/explore-ag-global/related?edition=open_core&os_family=harmonyos",
+        headers={"CF-IPCountry": "US"},
+    )
+    assert rel_us.status_code == 200
+    rel_us_ids = {c["id"] for c in rel_us.json()["related_collections"]}
+    assert rel_us_ids == {ids["global_ok"]}
+
+    rel_cn = api_client.get(
+        "/api/v1/apps/explore-ag-global/related?edition=open_core&os_family=harmonyos",
+        headers={"CF-IPCountry": "CN"},
+    )
+    assert rel_cn.status_code == 200
+    rel_cn_ids = {c["id"] for c in rel_cn.json()["related_collections"]}
+    assert rel_cn_ids == {ids["global_ok"], ids["mixed_cn"]}
+
+    # Sideload-only app /related returns 404 in Open Core
+    assert (
+        api_client.get(
+            "/api/v1/apps/explore-sideload/related?edition=open_core&os_family=harmonyos",
+            headers={"CF-IPCountry": "US"},
+        ).status_code
+        == 404
+    )
+
+    # 6. Unlinked StoreBanner (app_id=None) is never returned in Open Core apps-home
+    home_us = api_client.get(
+        "/api/v1/store/apps-home?edition=open_core&os_family=harmonyos",
+        headers={"CF-IPCountry": "US"},
+    )
+    assert home_us.status_code == 200
+    banner_ids = {b["id"] for b in home_us.json()["hero_banners"]}
+    assert ids["unlinked_banner"] not in banner_ids
+    for b in home_us.json()["hero_banners"]:
+        assert b["app"] is not None
+        assert b["app"].get("appgallery_url") or b["app"].get("apptest_url")

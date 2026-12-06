@@ -27,7 +27,7 @@ from ..schemas import (
     StoreBannerUpdateRequest,
 )
 from ..serializers import resolve_developer_name, to_app_summary
-from .explore import _parse_app_ids, _serialize_card
+from .explore import _parse_app_ids, _serialize_card, is_explore_card_eligible_for_open_core
 
 router = APIRouter(tags=["storefront"])
 
@@ -106,8 +106,8 @@ def _serialize_banner(
             user_country=user_country,
             os_family=os_family,
         )
-        if is_open_core and app_out is None:
-            return None
+    if is_open_core and app_out is None:
+        return None
     cover = banner.cover_url
     if not cover and banner.app:
         imgs = [m for m in banner.app.media_items if m.media_kind == "image"]
@@ -474,6 +474,11 @@ def get_app_related(
     app = db.scalar(stmt)
     if app is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到已发布的应用")
+    if is_open_core and not evaluate_open_core_app(app, user_country, os_family=os_family)[0]:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="该应用在当前区域暂无可用的 AppGallery / AppTest 渠道",
+        )
 
     dev_name = resolve_developer_name(app)
 
@@ -496,7 +501,19 @@ def get_app_related(
         if is_open_core:
             ref_apps = [a for a in ref_apps if evaluate_open_core_app(a, user_country, os_family=os_family)[0]]
         apps_by_id = {a.id: a for a in ref_apps}
-        related_collections = [_serialize_card(c, apps_by_id, card_device) for c in matching_cards[:4]]
+        if is_open_core:
+            matching_cards = [c for c in matching_cards if is_explore_card_eligible_for_open_core(c, apps_by_id)]
+        related_collections = [
+            _serialize_card(
+                c,
+                apps_by_id,
+                card_device,
+                is_open_core=is_open_core,
+                user_country=user_country,
+                os_family=os_family,
+            )
+            for c in matching_cards[:4]
+        ]
 
     # 2. More apps by the same GitHub owner / claimed developer
     more_by_dev: list[AppListing] = []
