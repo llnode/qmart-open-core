@@ -1,0 +1,3815 @@
+import { bundleManager, common } from '@kit.AbilityKit';
+import { promptAction, uiMaterial } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import {
+  AppGalleryPillButton,
+  ExploreCardSection,
+  HeroStoryCard,
+  QmartAppIcon
+} from '../components/ExploreComponents';
+import { AppMediaManagerPanel } from '../components/AppMediaManagerPanel';
+import { AppThemeBackground } from '../components/AppThemeBackground';
+import { QmartGlassButton } from '../components/QmartGlassButton';
+import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
+import { StaffReviewHub } from '../components/StaffReviewHub';
+import { StoreHeroSwiper, TriadAppShelf, VerifiedShieldIcon } from '../components/StoreShelves';
+import { UpdatePushDialog } from '../components/UpdatePushDialog';
+import { isQmartWideUi, resolveEffectiveStoreDevice } from '../data/DisplayLayoutPolicy';
+import { LazyListDataSource } from '../data/LazyListDataSource';
+import { MediaPickerHelper } from '../data/MediaPickerHelper';
+import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
+import {
+  QmartApi,
+  QmartAppDetail,
+  QmartAppsHomeData,
+  QmartAppSummary,
+  QmartExploreCard,
+  QmartGoogleLoginStart,
+  QmartLatestSelfRelease,
+  QmartRegionInfo
+} from '../data/QmartApi';
+import {
+  QMART_DEFAULT_ACCENT,
+  QMART_DEFAULT_MATERIAL_INDEX,
+  QMART_DEFAULT_TAB_HEIGHT,
+  QmartAppearance
+} from '../data/QmartAppearance';
+import { QmartI18n } from '../data/QmartI18n';
+import { I18n } from '../data/I18n';
+import { QmartUpdateService } from '../data/QmartUpdateService';
+import { errorText } from '../jobs/ErrorText';
+import { WindowDisplayAdapter } from '../jobs/WindowDisplayAdapter';
+
+const DEFAULT_CATEGORIES: string[] = ['精选', '效率工具', '影音娱乐', '社交通讯', '阅读资讯', '开发调试', '系统增强', '生活服务', '游戏'];
+
+interface ExploreWideRow {
+  rowKey: string;
+  fixedHeight: number;
+  cards: QmartExploreCard[];
+}
+
+function isHeroVisualCardType(cardType: string): boolean {
+  return cardType === 'hero_story' || cardType === 'hero_multi_dock' || cardType === 'spotlight_app';
+}
+
+function isFullWidthWideCardType(cardType: string): boolean {
+  return cardType === 'screenshot_showcase' || cardType === 'horizontal_carousel' || cardType === 'editorial_banner';
+}
+
+/**
+ * Packs Explore cards into uniform-height AppGallery PC/Tablet rows so cards never leave jagged vertical holes:
+ * - Visual Hero cards (`hero_story`, `hero_multi_dock`, `spotlight_app`) pair 2-up (or 3-up on ultra-wide >= 1150vp) at equal 352vp height.
+ * - Wide showcase cards (`screenshot_showcase`, `horizontal_carousel`, `editorial_banner`) span full 100% width cleanly.
+ * - Grouped list / dual / collection cards (`app_list_shelf`, `rank_chart`, `collection_grid`, `two_column_pair`) pair 2-up at equal 374vp height.
+ */
+function buildWideExploreRows(cards: QmartExploreCard[], winWidth: number): ExploreWideRow[] {
+  const rows: ExploreWideRow[] = [];
+  const heroCols = winWidth >= 1180 ? 3 : 2;
+  let heroBuf: QmartExploreCard[] = [];
+  let pairBuf: QmartExploreCard[] = [];
+
+  const flushHero = (): void => {
+    while (heroBuf.length > 0) {
+      let take = heroCols;
+      if (heroBuf.length === 4) {
+        take = 2;
+      } else if (heroBuf.length < take) {
+        take = heroBuf.length;
+      }
+      const slice = heroBuf.slice(0, take);
+      heroBuf = heroBuf.slice(take);
+      rows.push({
+        rowKey: `hero-${slice.map((c: QmartExploreCard) => String(c.id)).join('_')}`,
+        fixedHeight: 0,
+        cards: slice
+      });
+    }
+  };
+
+  const flushPair = (): void => {
+    while (pairBuf.length > 0) {
+      const slice = pairBuf.slice(0, 2);
+      pairBuf = pairBuf.slice(2);
+      rows.push({
+        rowKey: `pair-${slice.map((c: QmartExploreCard) => String(c.id)).join('_')}`,
+        fixedHeight: slice.length === 2 ? 420 : 0,
+        cards: slice
+      });
+    }
+  };
+
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    if (isHeroVisualCardType(c.card_type)) {
+      flushPair();
+      heroBuf.push(c);
+    } else if (isFullWidthWideCardType(c.card_type)) {
+      flushHero();
+      flushPair();
+      rows.push({
+        rowKey: `full-${c.id}`,
+        fixedHeight: 0,
+        cards: [c]
+      });
+    } else {
+      flushHero();
+      pairBuf.push(c);
+      if (pairBuf.length >= 2) {
+        flushPair();
+      }
+    }
+  }
+  flushHero();
+  flushPair();
+  return rows;
+}
+
+function detectQmartDevice(windowWidthVp: number = 0, windowHeightVp: number = 0, displayWide: boolean = false): string {
+  return resolveEffectiveStoreDevice(String(deviceInfo.deviceType || ''), windowWidthVp, windowHeightVp, displayWide);
+}
+
+@Entry
+@Component
+struct QmartHome {
+  @StorageProp('darkMode') @Watch('rebuildSearchGlass') darkMode: boolean = false;
+  @StorageProp('statusBarInset') statusBarInset: number = 38;
+  @StorageProp('navigationBottomInset') navigationBottomInset: number = 20;
+  @StorageProp('windowWidth') @Watch('onViewportMetricsChanged') windowWidth: number = 412;
+  @StorageProp('windowHeight') @Watch('onViewportMetricsChanged') windowHeight: number = 820;
+  @StorageProp('qmartDisplayWide') @Watch('onViewportMetricsChanged') displayWide: boolean = false;
+  @StorageProp('qmartBigScreenLandscape') bigScreenLandscape: boolean = false;
+  @StorageProp('qmartExternalCastDetected') externalCastDetected: boolean = false;
+  @StorageProp('materialMode') @Watch('rebuildSearchGlass') materialMode: string = 'adaptive';
+  @StorageProp('qmartLocale') @Watch('onLocaleChanged') locale: string = 'zh-Hans';
+  @StorageProp('qmartRtl') isRtl: boolean = false;
+  @StorageProp('qmartTabHeight') tabHeight: number = QMART_DEFAULT_TAB_HEIGHT;
+  @StorageProp('qmartTabMaterial') @Watch('rebuildSearchGlass') tabMaterialIndex: number = QMART_DEFAULT_MATERIAL_INDEX;
+  @StorageProp('qmartAccent') @Watch('rebuildSearchGlass') accentColor: string = QMART_DEFAULT_ACCENT;
+  @StorageProp('qmartSelfUpdateAvailable') selfUpdateAvailable: boolean = false;
+  @StorageProp('qmartSelfUpdateVersion') selfUpdateVersion: string = '';
+  @StorageProp('qmartForegroundTick') @Watch('onAppForeground') foregroundTick: number = 0;
+  @StorageProp('qmartForeground') @Watch('onForegroundStateChanged') appForeground: boolean = true;
+  @StorageProp('qmartSwitchTab') @Watch('onExternalSwitchTab') pendingSwitchTab: number = -1;
+
+  @State currentTab: number = 0;
+  @State pageVisible: boolean = true;
+
+  // Store & Explore state
+  @State exploreCards: QmartExploreCard[] = [];
+  @State todayExploreCards: QmartExploreCard[] = [];
+  @State historyExploreCards: QmartExploreCard[] = [];
+  @State appsHome: QmartAppsHomeData | undefined = undefined;
+  @State apps: QmartAppSummary[] = [];
+  @State categories: string[] = DEFAULT_CATEGORIES;
+  @State selectedCategory: string = '精选';
+  @State searchOpen: boolean = false;
+  @State searchText: string = '';
+  @State tabBarMaterial: uiMaterial.ImmersiveMaterial | undefined = undefined;
+  @State installedTick: number = 0;
+  @State exploreDisplayCount: number = 0;
+  @State searchDisplayCount: number = 0;
+  private tabBeforeSearch: number = 0;
+  private explorePhoneDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
+  private exploreHistoryDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
+  private exploreWideDataSource: LazyListDataSource<ExploreWideRow> = new LazyListDataSource<ExploreWideRow>();
+  private searchAppsDataSource: LazyListDataSource<QmartAppSummary> = new LazyListDataSource<QmartAppSummary>();
+  @State loadingExplore: boolean = false;
+  @State loadingApps: boolean = false;
+  @State refreshingExplore: boolean = false;
+  @State refreshingApps: boolean = false;
+  @State viewportHeight: number = 820;
+  @State bannerError: string = '';
+  @State checkingUpdates: boolean = false;
+  @State showUpdatePushDialog: boolean = false;
+  @State regionInfo: QmartRegionInfo | undefined = undefined;
+  @State loadingRegion: boolean = false;
+
+  // In-app developer upload & Auth (Google Login + Email Login + Create Account)
+  @State devAuthMode: string = 'login'; // 'login' | 'register'
+  @State devEmail: string = '';
+  @State devUsername: string = '';
+  @State devRegDisplayName: string = '';
+  @State devGithubHandle: string = '';
+  @State devPassword: string = '';
+  @State devLoggedIn: boolean = false;
+  @State devDisplayName: string = '';
+  @State devUserEmail: string = '';
+  @State devUserRole: string = 'developer';
+  @State devWorkspaceTab: string = 'queues'; // 'queues' | 'apps' (for volunteer/admin)
+  @State staffReviewRefreshTick: number = 0;
+  @State googleTx: QmartGoogleLoginStart | undefined = undefined;
+  @State mySubmittedApps: QmartAppSummary[] = [];
+  @State devViewMode: string = 'workspace'; // 'workspace' | 'wizard'
+  @State wizardStep: number = 1; // 1 | 2 | 3
+  @State wizardApp: QmartAppDetail | undefined = undefined;
+  @State wizardLoadingApp: boolean = false;
+  @State wizardSavingLinks: boolean = false;
+  @State wizardSyncing: boolean = false;
+  @State wizardSubmitting: boolean = false;
+  @State wizardUploadingPkg: boolean = false;
+  @State wizardCuratedMode: boolean = true;
+  @State importRepo: string = '';
+  @State importPrefix: string = '';
+  @State importIncludePrerelease: boolean = false;
+  @State showAdvancedImportOptions: boolean = false;
+  @State importAppGalleryUrl: string = '';
+  @State importAppTestUrl: string = '';
+  @State wizardStoreAppGallery: string = '';
+  @State wizardStoreAppTest: string = '';
+  @State importCategory: string = '效率工具';
+  @State devBusy: boolean = false;
+  @State devMessage: string = '';
+  @State devMessageError: boolean = false;
+
+  private googlePollTimer: number = -1;
+  private googlePollInFlight: boolean = false;
+  private googlePollFailures: number = 0;
+  private startupCheckTimer: number = -1;
+  private lastDevAppsFetchAt: number = 0;
+  private tabController: TabsController = new TabsController();
+
+  @State selfUpdatePromptOpen: boolean = false;
+  @State selfUpdateRelease: QmartLatestSelfRelease | undefined = undefined;
+
+  private deviceKind: string = detectQmartDevice();
+  private lastLoadedExploreDevice: string = '';
+
+  private abilityContext(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  aboutToAppear(): void {
+    this.rebuildSearchGlass();
+    this.syncDevSessionFromStore(false);
+    this.loadStorefront();
+    this.loadRegionInfo();
+    // Single lightweight crowdsourced GitHub release probe per app open (deferred 3.5s, foreground only)
+    setTimeout(() => {
+      if (!this.pageVisible || !this.appForeground) {
+        return;
+      }
+      QmartUpdateService.probeOneReleaseOnLaunch(this.abilityContext()).catch(() => {});
+    }, 3500);
+    // Defer low-priority GitHub self-update check & anonymous telemetry heartbeat by 8s
+    this.startupCheckTimer = setTimeout(() => {
+      this.startupCheckTimer = -1;
+      if (!this.pageVisible || !this.appForeground) {
+        return;
+      }
+      this.runStartupUpdateChecks(false);
+      bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
+        .then((selfInfo: bundleManager.BundleInfo) => {
+          return QmartApi.sendClientHeartbeat(
+            this.abilityContext(),
+            this.effectiveDeviceKind(),
+            String(deviceInfo.marketName || deviceInfo.productModel || this.effectiveDeviceKind()),
+            String(selfInfo.versionName || '0.2.0'),
+            Number(selfInfo.versionCode || 100002),
+            String(deviceInfo.osFullName || ''),
+            this.locale
+          );
+        })
+        .catch(() => {
+          QmartApi.sendClientHeartbeat(
+            this.abilityContext(),
+            this.effectiveDeviceKind(),
+            String(deviceInfo.marketName || deviceInfo.productModel || this.effectiveDeviceKind()),
+            '0.2.0',
+            100002,
+            String(deviceInfo.osFullName || ''),
+            this.locale
+          ).catch(() => {});
+        });
+    }, 8000);
+  }
+
+  onBackPress(): boolean {
+    if (this.showUpdatePushDialog) {
+      this.showUpdatePushDialog = false;
+      return true;
+    }
+    if (this.selfUpdatePromptOpen) {
+      this.selfUpdatePromptOpen = false;
+      return true;
+    }
+    if (this.currentTab === 2 && this.devLoggedIn && this.devViewMode === 'wizard') {
+      this.closeDeveloperWizard();
+      return true;
+    }
+    if (this.searchOpen || this.searchText.trim().length > 0) {
+      this.closeSearch();
+      return true;
+    }
+    return false;
+  }
+
+  private onLocaleChanged(): void {
+    this.loadExplore();
+  }
+
+  private rebuildSearchGlass(): void {
+    this.tabBarMaterial = this.floatingTabMaterial();
+  }
+
+  private effectiveDeviceKind(): string {
+    return detectQmartDevice(this.windowWidth, this.windowHeight, this.displayWide);
+  }
+
+  private onViewportMetricsChanged(): void {
+    this.rebuildExploreDataSources();
+    const nextDev = this.effectiveDeviceKind();
+    if (this.lastLoadedExploreDevice.length > 0 && nextDev !== this.lastLoadedExploreDevice && !this.loadingExplore) {
+      this.deviceKind = nextDev;
+      this.loadExplore(false);
+    }
+  }
+
+  private rebuildExploreDataSources(): void {
+    const resolved = this.resolvedExploreCards();
+    this.exploreDisplayCount = resolved.length;
+    const phoneToday = this.todayExploreCards.length > 0 ? this.todayExploreCards : resolved;
+    this.explorePhoneDataSource.setItems(phoneToday);
+    this.exploreHistoryDataSource.setItems(this.historyExploreCards);
+    if (this.isWideScreen()) {
+      this.exploreWideDataSource.setItems(buildWideExploreRows(resolved, this.windowWidth));
+    } else {
+      this.exploreWideDataSource.setItems([]);
+    }
+  }
+
+  private openSearch(): void {
+    if (!this.searchOpen) {
+      this.tabBeforeSearch = this.currentTab;
+      this.searchOpen = true;
+    }
+    const focusSearch = (): void => {
+      try {
+        this.getUIContext().getFocusController().requestFocus('qmart_search_input');
+      } catch (_) {
+        // view may still be mounting
+      }
+    };
+    setTimeout(focusSearch, 40);
+    setTimeout(focusSearch, 160);
+  }
+
+  private submitSearch(): void {
+    if (this.currentTab !== 1) {
+      this.currentTab = 1;
+      try {
+        this.tabController.changeIndex(1);
+      } catch (_) {
+        // ignore if tab controller not mounted
+      }
+    }
+    this.loadApps();
+  }
+
+  private closeSearch(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_) {
+      // ignore focus clear error
+    }
+    this.searchOpen = false;
+    this.searchText = '';
+    const target = (this.tabBeforeSearch === 0 || this.tabBeforeSearch === 1) ? this.tabBeforeSearch : 0;
+    if (this.currentTab !== target) {
+      this.currentTab = target;
+      try {
+        this.tabController.changeIndex(target);
+      } catch (_) {
+        // ignore if tab controller not mounted
+      }
+    }
+    this.loadApps();
+  }
+
+  aboutToDisappear(): void {
+    this.pageVisible = false;
+    if (this.startupCheckTimer !== -1) {
+      clearTimeout(this.startupCheckTimer);
+      this.startupCheckTimer = -1;
+    }
+    this.stopGooglePolling();
+  }
+
+  private onForegroundStateChanged(): void {
+    if (!this.appForeground) {
+      if (this.startupCheckTimer !== -1) {
+        clearTimeout(this.startupCheckTimer);
+        this.startupCheckTimer = -1;
+      }
+      if (this.googlePollTimer !== -1) {
+        clearInterval(this.googlePollTimer);
+        this.googlePollTimer = -1;
+      }
+    } else if (this.googleTx && this.googlePollTimer === -1) {
+      this.pollGoogleLoginOnce(false);
+      this.googlePollTimer = setInterval(() => {
+        if (this.appForeground) {
+          this.pollGoogleLoginOnce(false);
+        }
+      }, 3000);
+    }
+  }
+
+  private onAppForeground(): void {
+    if (this.googleTx) {
+      this.pollGoogleLoginOnce(false);
+    }
+  }
+
+  private onExternalSwitchTab(): void {
+    const target = AppStorage.get<number>('qmartSwitchTab') ?? -1;
+    if (target >= 0 && target <= 3) {
+      AppStorage.setOrCreate<number>('qmartSwitchTab', -1);
+      this.switchTab(target);
+      try {
+        this.tabController.changeIndex(target);
+      } catch (_) {
+        // ignore if tab controller not mounted
+      }
+    }
+  }
+
+  private isDevStaff(): boolean {
+    return this.devLoggedIn && (this.devUserRole === 'admin' || this.devUserRole === 'volunteer');
+  }
+
+  private devRoleLabel(): string {
+    if (this.devUserRole === 'admin') {
+      return I18n.t('管理员');
+    }
+    if (this.devUserRole === 'volunteer') {
+      return I18n.t('社区志愿者');
+    }
+    return I18n.t('开发者');
+  }
+
+  private syncDevSessionFromStore(fetchApps: boolean = false): void {
+    const u = QmartApi.getDevUser();
+    if (QmartApi.hasDevToken() && u) {
+      this.devLoggedIn = true;
+      this.devDisplayName = u.display_name || u.username || u.email;
+      this.devUserEmail = u.email;
+      this.devUserRole = u.role || 'developer';
+      if (fetchApps && (Date.now() - this.lastDevAppsFetchAt) > 120000) {
+        this.loadMySubmittedApps();
+      }
+    }
+  }
+
+  private async loadMySubmittedApps(): Promise<void> {
+    if (!QmartApi.hasDevToken()) {
+      this.mySubmittedApps = [];
+      return;
+    }
+    this.lastDevAppsFetchAt = Date.now();
+    try {
+      this.mySubmittedApps = await QmartApi.getMyDeveloperApps();
+    } catch (_) {
+      // non-fatal
+    }
+  }
+
+  private async loadRegionInfo(): Promise<void> {
+    if (this.loadingRegion) {
+      return;
+    }
+    this.loadingRegion = true;
+    try {
+      this.regionInfo = await QmartApi.getRegionInfo();
+    } catch (_) {
+      // keep previous region info on transient error
+    } finally {
+      this.loadingRegion = false;
+    }
+  }
+
+  private openExternalUrl(url: string): void {
+    const clean = (url || '').trim();
+    if (!clean.startsWith('https://') && !clean.startsWith('http://')) {
+      return;
+    }
+    this.abilityContext().startAbility({
+      action: 'ohos.want.action.viewData',
+      uri: clean
+    }).catch((err: Error) => {
+      promptAction.showToast({ message: String(err.message || err) });
+    });
+  }
+
+  private async runStartupUpdateChecks(force: boolean = false): Promise<void> {
+    const ctx = this.abilityContext();
+    try {
+      const res = await QmartUpdateService.checkSelfUpdate(ctx, force);
+      if (res.hasUpdate && res.latest && res.latest.asset_url.length > 0) {
+        this.selfUpdateRelease = res.latest;
+        const promptedVer = AppStorage.get<string>('qmartPromptedSelfVer') ?? '';
+        if (promptedVer !== res.latest.version_name) {
+          AppStorage.setOrCreate<string>('qmartPromptedSelfVer', res.latest.version_name);
+          this.selfUpdatePromptOpen = true;
+        }
+      }
+    } catch (_) {
+      // non-fatal
+    }
+  }
+
+  private async handleCheckOpenCoreUpdatesNow(): Promise<void> {
+    if (this.checkingUpdates) {
+      return;
+    }
+    this.checkingUpdates = true;
+    try {
+      const res = await QmartUpdateService.checkSelfUpdate(this.abilityContext(), true);
+      if (res.hasUpdate && res.latest) {
+        this.selfUpdateRelease = res.latest;
+        this.selfUpdatePromptOpen = true;
+      } else {
+        const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+        promptAction.showToast({
+          message: isZh
+            ? `已是最新 Qmart Open Core (v${res.currentVersionName})`
+            : `Qmart Open Core v${res.currentVersionName} is up to date`
+        });
+      }
+    } catch (err) {
+      promptAction.showToast({
+        message: QmartI18n.tf('self_update_check_failed', { 'err': String(err) }, this.locale)
+      });
+    } finally {
+      this.checkingUpdates = false;
+    }
+  }
+
+  private stopGooglePolling(): void {
+    if (this.googlePollTimer !== -1) {
+      clearInterval(this.googlePollTimer);
+      this.googlePollTimer = -1;
+    }
+    this.googlePollInFlight = false;
+    this.googlePollFailures = 0;
+    this.googleTx = undefined;
+  }
+
+  private async pollGoogleLoginOnce(manual: boolean): Promise<void> {
+    if (!this.googleTx || this.googlePollInFlight) {
+      return;
+    }
+    if (this.googleTx.expires_at > 0 && Date.now() > this.googleTx.expires_at + 10000) {
+      this.stopGooglePolling();
+      this.devMessage = QmartI18n.t('auth_google_timeout', this.locale);
+      this.devMessageError = true;
+      return;
+    }
+    this.googlePollInFlight = true;
+    try {
+      const poll = await QmartApi.pollGoogleLogin(this.googleTx.transaction_id);
+      this.googlePollFailures = 0;
+      if (poll.status === 'complete' && poll.access_token && poll.user) {
+        this.stopGooglePolling();
+        await QmartApi.saveDevSession(this.abilityContext(), poll.access_token, poll.user);
+        this.devLoggedIn = true;
+        this.devDisplayName = poll.user.display_name || poll.user.username || poll.user.email;
+        this.devUserEmail = poll.user.email;
+        this.devUserRole = poll.user.role || 'developer';
+        if (this.devUserRole === 'admin' || this.devUserRole === 'volunteer') {
+          this.devWorkspaceTab = 'queues';
+        }
+        const welcome = QmartI18n.tf('auth_google_success_welcome', { 'name': this.devDisplayName }, this.locale);
+        this.devMessage = welcome;
+        this.devMessageError = false;
+        promptAction.showToast({ message: welcome });
+        this.loadMySubmittedApps();
+      } else if (manual) {
+        promptAction.showToast({ message: QmartI18n.t('auth_google_pending', this.locale) });
+      }
+    } catch (pollErr) {
+      const msg = String(pollErr);
+      const lower = msg.toLowerCase();
+      this.googlePollFailures += 1;
+      const terminal = msg.indexOf('已过期') >= 0 || msg.indexOf('不存在') >= 0 || msg.indexOf('已取消') >= 0 ||
+        lower.indexOf('expired') >= 0 || lower.indexOf('cancel') >= 0 || lower.indexOf('not found') >= 0 ||
+        msg.indexOf('(400)') >= 0;
+      if (terminal || this.googlePollFailures >= 20) {
+        this.stopGooglePolling();
+        this.devMessage = QmartI18n.tf('auth_google_incomplete', { 'err': msg }, this.locale);
+        this.devMessageError = true;
+      }
+    } finally {
+      this.googlePollInFlight = false;
+    }
+  }
+
+  private async handleStartGoogleLogin(): Promise<void> {
+    if (this.devBusy) {
+      return;
+    }
+    this.devBusy = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    this.stopGooglePolling();
+    try {
+      const started = await QmartApi.startGoogleLogin();
+      this.googleTx = started;
+      await this.abilityContext().startAbility({
+        action: 'ohos.want.action.viewData',
+        uri: started.authorization_url
+      });
+      this.devMessage = QmartI18n.t('auth_google_opened', this.locale);
+      this.googlePollTimer = setInterval(() => {
+        this.pollGoogleLoginOnce(false);
+      }, 2500);
+    } catch (err) {
+      this.devMessage = QmartI18n.tf('auth_google_start_failed', { 'err': String(err) }, this.locale);
+      this.devMessageError = true;
+    } finally {
+      this.devBusy = false;
+    }
+  }
+
+  private async handleEmailAuth(): Promise<void> {
+    if (this.devBusy) {
+      return;
+    }
+    const mail = this.devEmail.trim();
+    if (mail.length < 3 || this.devPassword.length < 8) {
+      this.devMessage = QmartI18n.t('auth_invalid_input', this.locale);
+      this.devMessageError = true;
+      return;
+    }
+    this.devBusy = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      const res = this.devAuthMode === 'register'
+        ? await QmartApi.registerDeveloper(
+          mail,
+          this.devUsername.trim() || mail.split('@')[0].replace(/[^a-zA-Z0-9_-]/g, ''),
+          this.devRegDisplayName.trim() || this.devUsername.trim() || mail.split('@')[0],
+          this.devPassword,
+          this.devGithubHandle.trim()
+        )
+        : await QmartApi.loginDeveloper(mail, this.devPassword);
+      await QmartApi.saveDevSession(this.abilityContext(), res.access_token, res.user);
+      this.devLoggedIn = true;
+      this.devDisplayName = res.user.display_name || res.user.username || res.user.email;
+      this.devUserEmail = res.user.email;
+      this.devUserRole = res.user.role || 'developer';
+      if (this.devUserRole === 'admin' || this.devUserRole === 'volunteer') {
+        this.devWorkspaceTab = 'queues';
+      }
+      this.devPassword = '';
+      this.devMessage = this.devAuthMode === 'register'
+        ? QmartI18n.tf('auth_register_welcome', { 'name': this.devDisplayName }, this.locale)
+        : QmartI18n.tf('auth_login_welcome', { 'name': this.devDisplayName }, this.locale);
+      this.loadMySubmittedApps();
+    } catch (err) {
+      this.devMessage = String(err);
+      this.devMessageError = true;
+    } finally {
+      this.devBusy = false;
+    }
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+    if (this.currentTab === 3) {
+      this.loadRegionInfo();
+    } else if (this.currentTab === 2) {
+      this.syncDevSessionFromStore(true);
+    }
+    if (this.googleTx) {
+      this.pollGoogleLoginOnce(false);
+    }
+    this.onExternalSwitchTab();
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
+  }
+
+  private async loadStorefront(forceRefresh: boolean = false): Promise<void> {
+    if (this.currentTab === 1) {
+      await this.loadApps(forceRefresh);
+    } else {
+      await this.loadExplore(forceRefresh);
+    }
+  }
+
+  private async loadExplore(forceRefresh: boolean = false): Promise<void> {
+    this.loadingExplore = true;
+    this.bannerError = '';
+    const targetDevice = this.effectiveDeviceKind();
+    this.deviceKind = targetDevice;
+    try {
+      const feed = await QmartApi.getExploreFeed(targetDevice, undefined, forceRefresh);
+      this.lastLoadedExploreDevice = targetDevice;
+      this.exploreCards = feed.cards;
+      this.todayExploreCards = feed.today_cards && feed.today_cards.length > 0
+        ? feed.today_cards
+        : feed.cards.filter((c: QmartExploreCard) => c.feed_bucket !== 'history_7d');
+      this.historyExploreCards = feed.history_cards
+        ? feed.history_cards
+        : feed.cards.filter((c: QmartExploreCard) => c.feed_bucket === 'history_7d');
+      if (feed.categories.length > 0) {
+        this.categories = ['精选', ...feed.categories];
+      }
+      this.rebuildExploreDataSources();
+    } catch (err) {
+      this.bannerError = QmartI18n.tf('explore_load_failed', { 'err': String(err) }, this.locale);
+    } finally {
+      this.loadingExplore = false;
+    }
+  }
+
+  private async loadApps(forceRefresh: boolean = false): Promise<void> {
+    this.loadingApps = true;
+    try {
+      const q = this.searchText.trim();
+      if (q.length > 0) {
+        const list = await QmartApi.listApps(q, '', '');
+        this.apps = list;
+        this.searchDisplayCount = list.length;
+        this.searchAppsDataSource.setItems(list);
+      } else {
+        const home = await QmartApi.getAppsHome('all', forceRefresh);
+        this.appsHome = home;
+        this.apps = home.worth_trying.length > 0 ? home.worth_trying : home.fresh_apps;
+        this.searchDisplayCount = 0;
+        this.searchAppsDataSource.setItems([]);
+        if (home.categories.length > 0) {
+          const cats: string[] = ['精选'];
+          for (let i = 0; i < home.categories.length; i++) {
+            cats.push(home.categories[i].name);
+          }
+          this.categories = cats;
+        }
+        if (this.exploreCards.length < 3) {
+          this.rebuildExploreDataSources();
+        }
+      }
+    } catch (_err) {
+      if (this.searchText.trim().length > 0) {
+        this.apps = [];
+        this.searchDisplayCount = 0;
+        this.searchAppsDataSource.setItems([]);
+      }
+    } finally {
+      this.loadingApps = false;
+    }
+  }
+
+  private devPublishedCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.mySubmittedApps.length; i++) {
+      if (this.mySubmittedApps[i].status === 'published') {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private devPendingCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.mySubmittedApps.length; i++) {
+      if (this.mySubmittedApps[i].status === 'pending_review') {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private devTotalDownloads(): number {
+    let total = 0;
+    for (let i = 0; i < this.mySubmittedApps.length; i++) {
+      total += this.mySubmittedApps[i].download_count || 0;
+    }
+    return total;
+  }
+
+  private formatCompactCount(n: number): string {
+    if (n >= 10000) {
+      return `${(n / 10000).toFixed(1)}w`;
+    }
+    if (n >= 1000) {
+      return `${(n / 1000).toFixed(1)}k`;
+    }
+    return String(n);
+  }
+
+  private devStatusLabel(status: string): string {
+    if (status === 'published') {
+      return I18n.t('已发布');
+    }
+    if (status === 'pending_review') {
+      return I18n.t('审核中');
+    }
+    if (status === 'rejected') {
+      return I18n.t('已驳回');
+    }
+    if (status === 'unpublished') {
+      return I18n.t('已下架');
+    }
+    return I18n.t('草稿');
+  }
+
+  private devStatusTextColor(status: string): string {
+    if (status === 'published') {
+      return '#0F9D58';
+    }
+    if (status === 'pending_review') {
+      return '#D97706';
+    }
+    if (status === 'rejected') {
+      return '#D93025';
+    }
+    if (status === 'unpublished') {
+      return this.darkMode ? '#9CA3AF' : '#64748B';
+    }
+    return this.accentColor;
+  }
+
+  private devStatusBgColor(status: string): string {
+    if (status === 'published') {
+      return this.darkMode ? '#142B1E' : '#ECFDF3';
+    }
+    if (status === 'pending_review') {
+      return this.darkMode ? '#33240C' : '#FFFBEB';
+    }
+    if (status === 'rejected') {
+      return this.darkMode ? '#331A1A' : '#FEF2F2';
+    }
+    if (status === 'unpublished') {
+      return this.darkMode ? '#26272C' : '#F1F5F9';
+    }
+    return this.darkMode ? '#172554' : '#EAF2FF';
+  }
+
+  private wizardScreenshotCount(deviceKey: string): number {
+    if (!this.wizardApp || !this.wizardApp.screenshots) {
+      return 0;
+    }
+    const items = this.wizardApp.screenshots[deviceKey];
+    return items ? items.length : 0;
+  }
+
+  private openNewAppWizard(): void {
+    this.wizardApp = undefined;
+    this.wizardStep = 1;
+    this.importRepo = '';
+    this.importPrefix = '';
+    this.importIncludePrerelease = false;
+    this.showAdvancedImportOptions = false;
+    this.importAppGalleryUrl = '';
+    this.importAppTestUrl = '';
+    this.wizardStoreAppGallery = '';
+    this.wizardStoreAppTest = '';
+    this.importCategory = '效率工具';
+    this.devMessage = '';
+    this.devMessageError = false;
+    this.devViewMode = 'wizard';
+  }
+
+  private async openExistingAppWizard(appId: number): Promise<void> {
+    if (this.wizardLoadingApp) {
+      return;
+    }
+    this.wizardLoadingApp = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      const detail = this.isDevStaff()
+        ? await QmartApi.getAdminAppDetail(appId)
+        : await QmartApi.getDeveloperApp(appId);
+      this.wizardApp = detail;
+      this.importRepo = detail.github_repo ?? '';
+      this.importPrefix = detail.release_tag_prefix ?? '';
+      this.importIncludePrerelease = detail.include_prerelease === true;
+      this.importCategory = detail.category || '效率工具';
+      this.wizardStoreAppGallery = detail.appgallery_url ?? '';
+      this.wizardStoreAppTest = detail.apptest_url ?? '';
+      this.wizardStep = 2;
+      this.devViewMode = 'wizard';
+    } catch (err) {
+      this.devMessage = I18n.t('加载应用详情失败：') + errorText(err);
+      this.devMessageError = true;
+    } finally {
+      this.wizardLoadingApp = false;
+    }
+  }
+
+  private closeDeveloperWizard(): void {
+    this.devViewMode = 'workspace';
+    this.wizardApp = undefined;
+    this.wizardStep = 1;
+    this.devMessage = '';
+    this.devMessageError = false;
+  }
+
+  private openWebDeveloperConsole(): void {
+    this.abilityContext().startAbility({
+      action: 'ohos.want.action.viewData',
+      uri: `${QmartApi.getBaseUrl()}/developer`
+    }).catch(() => {});
+  }
+
+  private async handleWizardImportGitHub(): Promise<void> {
+    if (this.devBusy) {
+      return;
+    }
+    const repo = this.importRepo.trim();
+    if (repo.length === 0) {
+      this.devMessage = I18n.t('请先输入 GitHub 仓库地址');
+      this.devMessageError = true;
+      return;
+    }
+    this.devBusy = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      const detail = (this.isDevStaff() && this.wizardCuratedMode)
+        ? await QmartApi.importFromGitHubAsStaff(
+          repo,
+          this.importCategory,
+          this.importPrefix.trim(),
+          this.importIncludePrerelease,
+          this.importAppGalleryUrl.trim(),
+          this.importAppTestUrl.trim()
+        )
+        : await QmartApi.importFromGitHub(
+          repo,
+          this.importCategory,
+          this.importPrefix.trim(),
+          this.importIncludePrerelease,
+          this.importAppGalleryUrl.trim(),
+          this.importAppTestUrl.trim()
+        );
+      this.wizardApp = detail;
+      this.wizardStoreAppGallery = detail.appgallery_url ?? this.importAppGalleryUrl.trim();
+      this.wizardStoreAppTest = detail.apptest_url ?? this.importAppTestUrl.trim();
+      this.wizardStep = 2;
+      this.devMessage = I18n.t('已解析包体，请核对信息并继续');
+      this.devMessageError = false;
+      this.loadMySubmittedApps();
+    } catch (err) {
+      this.devMessage = errorText(err);
+      this.devMessageError = true;
+    } finally {
+      this.devBusy = false;
+    }
+  }
+
+  private async handleWizardUploadLocalPackage(): Promise<void> {
+    if (this.devBusy || this.wizardUploadingPkg) {
+      return;
+    }
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      const picked = await MediaPickerHelper.pickPackageFile(this.abilityContext());
+      if (!picked) {
+        return;
+      }
+      this.wizardUploadingPkg = true;
+      const detail = await QmartApi.uploadAppPackage(
+        picked.filename,
+        picked.bytes,
+        this.importCategory,
+        '',
+        '',
+        this.importAppGalleryUrl.trim(),
+        this.importAppTestUrl.trim()
+      );
+      this.wizardApp = detail;
+      this.wizardStoreAppGallery = detail.appgallery_url ?? this.importAppGalleryUrl.trim();
+      this.wizardStoreAppTest = detail.apptest_url ?? this.importAppTestUrl.trim();
+      this.wizardStep = 2;
+      this.devMessage = I18n.t('本地安装包已解析，请继续完善资料与截图');
+      this.devMessageError = false;
+      this.loadMySubmittedApps();
+    } catch (err) {
+      this.devMessage = errorText(err);
+      this.devMessageError = true;
+    } finally {
+      this.wizardUploadingPkg = false;
+    }
+  }
+
+  private async handleWizardSyncGitHub(): Promise<void> {
+    if (!this.wizardApp || this.wizardSyncing) {
+      return;
+    }
+    this.wizardSyncing = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      await QmartApi.syncDeveloperAppGitHub(this.wizardApp.id);
+      const refreshed = await QmartApi.getDeveloperApp(this.wizardApp.id);
+      this.wizardApp = refreshed;
+      this.devMessage = I18n.t('已触发 GitHub Release 同步');
+      this.devMessageError = false;
+      this.loadMySubmittedApps();
+    } catch (err) {
+      this.devMessage = errorText(err);
+      this.devMessageError = true;
+    } finally {
+      this.wizardSyncing = false;
+    }
+  }
+
+  private async handleWizardSaveStoreLinks(): Promise<void> {
+    if (!this.wizardApp || this.wizardSavingLinks) {
+      return;
+    }
+    this.wizardSavingLinks = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      const updated = await QmartApi.updateAppStoreLinks(
+        this.wizardApp.id,
+        this.wizardStoreAppGallery.trim(),
+        this.wizardStoreAppTest.trim()
+      );
+      this.wizardApp = updated;
+      this.wizardStoreAppGallery = updated.appgallery_url ?? '';
+      this.wizardStoreAppTest = updated.apptest_url ?? '';
+      this.devMessage = I18n.t('已保存商店渠道链接');
+      this.devMessageError = false;
+      this.loadMySubmittedApps();
+    } catch (err) {
+      this.devMessage = errorText(err);
+      this.devMessageError = true;
+    } finally {
+      this.wizardSavingLinks = false;
+    }
+  }
+
+  private async handleWizardSubmitReview(): Promise<void> {
+    if (!this.wizardApp || this.wizardSubmitting) {
+      return;
+    }
+    this.wizardSubmitting = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      const submitted = await QmartApi.submitForReview(this.wizardApp.id);
+      this.wizardApp = submitted;
+      this.devMessage = I18n.t('已提交至管理员审核队列！');
+      this.devMessageError = false;
+      promptAction.showToast({ message: I18n.t('已提交至管理员审核队列！') });
+      this.loadMySubmittedApps();
+      this.staffReviewRefreshTick += 1;
+    } catch (err) {
+      this.devMessage = errorText(err);
+      this.devMessageError = true;
+    } finally {
+      this.wizardSubmitting = false;
+    }
+  }
+
+  private async handleWizardPublishDirectAsStaff(): Promise<void> {
+    if (!this.wizardApp || this.wizardSubmitting || !this.isDevStaff()) {
+      return;
+    }
+    this.wizardSubmitting = true;
+    this.devMessage = '';
+    this.devMessageError = false;
+    try {
+      const published = await QmartApi.publishAppAsStaff(this.wizardApp.id, '');
+      this.wizardApp = published;
+      this.devMessage = I18n.t('应用已直接审核通过并上架！');
+      this.devMessageError = false;
+      promptAction.showToast({ message: I18n.t('应用已直接审核通过并上架！') });
+      this.loadMySubmittedApps();
+      this.staffReviewRefreshTick += 1;
+    } catch (err) {
+      this.devMessage = errorText(err);
+      this.devMessageError = true;
+    } finally {
+      this.wizardSubmitting = false;
+    }
+  }
+
+  private openDetail(slug: string): void {
+    this.getUIContext().getRouter().pushUrl({
+      url: 'pages/QmartDetail',
+      params: { slug: slug }
+    }).catch((err: Error) => {
+      this.bannerError = QmartI18n.tf('open_detail_failed', { 'err': err.message }, this.locale);
+    });
+  }
+
+  private openStory(card: QmartExploreCard): void {
+    const slugs = card.apps.map((a: QmartAppSummary) => a.slug).join(',');
+    this.getUIContext().getRouter().pushUrl({
+      url: 'pages/QmartStoryDetail',
+      params: {
+        cardId: card.id,
+        title: card.title,
+        slugs: slugs
+      }
+    }).catch(() => {
+      if (card.apps.length > 0) {
+        this.openDetail(card.apps[0].slug);
+      }
+    });
+  }
+
+  private openCategory(category: string): void {
+    this.getUIContext().getRouter().pushUrl({
+      url: 'pages/QmartCategory',
+      params: { category: category }
+    }).catch((err: Error) => {
+      this.bannerError = QmartI18n.tf('open_category_failed', { 'err': err.message }, this.locale);
+    });
+  }
+
+  private handleExploreAction(target: string): void {
+    if (target === 'developer_upload') {
+      this.currentTab = 2;
+    } else if (target === 'downloads' || target === 'apps') {
+      this.currentTab = 1;
+    } else if (target.length > 0) {
+      this.openDetail(target);
+    }
+  }
+
+  private openPage(url: string): void {
+    this.getUIContext().getRouter().pushUrl({ url: url }).catch(() => {});
+  }
+
+  private resolvedExploreCards(): QmartExploreCard[] {
+    const out: QmartExploreCard[] = [];
+    const seenTypes: Set<string> = new Set<string>();
+    for (let i = 0; i < this.exploreCards.length; i++) {
+      const c = this.exploreCards[i];
+      seenTypes.add(c.card_type);
+      if (c.apps.length === 0 && c.card_type !== 'editorial_banner' && this.apps.length > 0) {
+        const subset = c.card_type === 'spotlight_app' ? this.apps.slice(0, 1) : this.apps.slice(0, 5);
+        const firstShots = subset[0].preview_screenshots;
+        const autoCover = c.cover_url && c.cover_url.length > 0
+          ? c.cover_url
+          : (firstShots && firstShots.length > 0 ? firstShots[0].url : subset[0].icon_url);
+        out.push({
+          id: c.id,
+          card_type: c.card_type,
+          eyebrow: c.eyebrow,
+          title: c.title,
+          subtitle: c.subtitle,
+          cover_url: autoCover,
+          accent_color: c.accent_color,
+          target_devices: c.target_devices,
+          app_ids: subset.map((a: QmartAppSummary) => a.id),
+          apps: subset,
+          action_label: c.action_label,
+          action_target: c.action_target || subset[0].slug,
+          sort_order: c.sort_order,
+          is_published: c.is_published
+        });
+      } else {
+        out.push(c);
+      }
+    }
+
+    // If the server only returned a sparse custom card, supplement with AppGallery-style
+    // sections from the live published catalog so Explore always feels rich and complete.
+    if (this.apps.length > 0 && out.length < 3) {
+      const primary = this.apps[0];
+      const shots = primary.preview_screenshots;
+      const heroCover = shots && shots.length > 0 ? shots[0].url : primary.icon_url;
+      if (!seenTypes.has('hero_story')) {
+        out.push({
+          id: -901,
+          card_type: 'hero_story',
+          eyebrow: QmartI18n.t('editorial_featured', this.locale),
+          title: QmartI18n.tf('fallback_hero_title', { 'name': primary.name }, this.locale),
+          subtitle: primary.subtitle || QmartI18n.t('fallback_hero_sub', this.locale),
+          cover_url: heroCover,
+          accent_color: '#172C53',
+          target_devices: ['phone', 'tablet', 'pc_2in1'],
+          app_ids: this.apps.slice(0, 5).map((a: QmartAppSummary) => a.id),
+          apps: this.apps.slice(0, 5),
+          action_label: QmartI18n.t('install', this.locale),
+          action_target: primary.slug,
+          sort_order: 20,
+          is_published: true
+        });
+      }
+      if (!seenTypes.has('app_list_shelf')) {
+        out.push({
+          id: -902,
+          card_type: 'app_list_shelf',
+          eyebrow: QmartI18n.t('recommend', this.locale),
+          title: QmartI18n.t('fallback_fresh_title', this.locale),
+          subtitle: QmartI18n.t('fallback_fresh_sub', this.locale),
+          cover_url: undefined,
+          accent_color: '#0A59F7',
+          target_devices: ['phone', 'tablet', 'pc_2in1'],
+          app_ids: this.apps.slice(0, 5).map((a: QmartAppSummary) => a.id),
+          apps: this.apps.slice(0, 5),
+          action_label: QmartI18n.t('install', this.locale),
+          action_target: 'downloads',
+          sort_order: 30,
+          is_published: true
+        });
+      }
+      if (!seenTypes.has('rank_chart')) {
+        out.push({
+          id: -903,
+          card_type: 'rank_chart',
+          eyebrow: QmartI18n.t('hot_ranking', this.locale),
+          title: QmartI18n.t('fallback_hot_title', this.locale),
+          subtitle: QmartI18n.t('fallback_hot_sub', this.locale),
+          cover_url: undefined,
+          accent_color: '#18181B',
+          target_devices: ['phone', 'tablet', 'pc_2in1'],
+          app_ids: this.apps.slice(0, 5).map((a: QmartAppSummary) => a.id),
+          apps: this.apps.slice(0, 5),
+          action_label: QmartI18n.t('all_rankings', this.locale),
+          action_target: 'downloads',
+          sort_order: 40,
+          is_published: true
+        });
+      }
+      if (!seenTypes.has('editorial_banner')) {
+        out.push({
+          id: -904,
+          card_type: 'editorial_banner',
+          eyebrow: QmartI18n.t('fallback_dev_badge', this.locale),
+          title: QmartI18n.t('fallback_dev_title', this.locale),
+          subtitle: QmartI18n.t('fallback_dev_sub', this.locale),
+          cover_url: undefined,
+          accent_color: '#0A59F7',
+          target_devices: ['phone', 'tablet', 'pc_2in1'],
+          app_ids: [],
+          apps: [],
+          action_label: QmartI18n.t('fallback_dev_cta', this.locale),
+          action_target: 'developer_upload',
+          sort_order: 50,
+          is_published: true
+        });
+      }
+    }
+    return out;
+  }
+
+  private featuredAppAsHeroCard(): QmartExploreCard | undefined {
+    if (this.apps.length === 0) {
+      return undefined;
+    }
+    const hero = this.apps[0];
+    return {
+      id: -101,
+      card_type: 'hero_story',
+      eyebrow: QmartI18n.t('featured_banner_badge', this.locale),
+      title: hero.name,
+      subtitle: hero.subtitle || QmartI18n.tf('featured_banner_sub', { 'cat': QmartI18n.tCategory(hero.category, this.locale) }, this.locale),
+      cover_url: hero.preview_screenshots && hero.preview_screenshots.length > 0
+        ? hero.preview_screenshots[0].url
+        : hero.icon_url,
+      accent_color: '#172C53',
+      target_devices: ['phone', 'tablet', 'pc_2in1'],
+      app_ids: [hero.id],
+      apps: [hero],
+      action_label: QmartI18n.t('install', this.locale),
+      action_target: hero.slug,
+      sort_order: 0,
+      is_published: true
+    };
+  }
+
+  private pageTitle(): string {
+    if (this.currentTab === 1) {
+      return QmartI18n.t('tab_apps', this.locale);
+    }
+    if (this.currentTab === 2) {
+      return QmartI18n.t('tab_upload', this.locale);
+    }
+    if (this.currentTab === 3) {
+      return QmartI18n.t('tab_me', this.locale);
+    }
+    return QmartI18n.t('tab_explore', this.locale);
+  }
+
+  private isWideScreen(): boolean {
+    return isQmartWideUi(this.windowWidth, this.windowHeight, this.displayWide);
+  }
+
+  private isCompactWideLandscape(): boolean {
+    return this.isWideScreen() && this.windowHeight > 0 && this.windowHeight < 500;
+  }
+
+  private floatingTabMaterial(): uiMaterial.ImmersiveMaterial | undefined {
+    if (!QmartAppearance.glassAvailable(this.materialMode)) {
+      return undefined;
+    }
+    try {
+      return QmartAppearance.createTabBarMaterial(this.tabMaterialIndex, this.accentColor, this.darkMode);
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  private floatingBarWidth(): number {
+    return this.isWideScreen() ? 312 : Math.min(310, Math.max(264, this.windowWidth - 40));
+  }
+
+  @Builder
+  private TopHeaderBar() {
+    if (this.searchOpen && (this.currentTab === 0 || this.currentTab === 1)) {
+      Row({ space: 10 }) {
+        QmartGlassButton({
+          symbol: $r('sys.symbol.chevron_left'),
+          fixedWidth: 40,
+          buttonHeight: 40,
+          iconSize: 20,
+          onTap: () => {
+            this.closeSearch();
+          }
+        })
+
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(16)
+            .fontColor([this.darkMode ? '#D1D5DB' : '#4B5563'])
+          TextInput({ text: this.searchText, placeholder: QmartI18n.t('search_placeholder', this.locale) })
+            .id('qmart_search_input')
+            .defaultFocus(true)
+            .focusable(true)
+            .enterKeyType(EnterKeyType.Search)
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(14)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+            .placeholderColor(this.darkMode ? '#9CA3AF' : '#6B7280')
+            .backgroundColor(Color.Transparent)
+            .padding({ left: 0, right: 0 })
+            .onAppear(() => {
+              try {
+                this.getUIContext().getFocusController().requestFocus('qmart_search_input');
+              } catch (_) {
+                // ignore
+              }
+            })
+            .onChange((val: string) => {
+              this.searchText = val;
+            })
+            .onSubmit(() => {
+              this.submitSearch();
+            })
+
+          if (this.searchText.length > 0) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(14)
+              .fontColor([this.darkMode ? '#D1D5DB' : '#666E7A'])
+              .onClick(() => {
+                this.searchText = '';
+                this.loadApps();
+                try {
+                  this.getUIContext().getFocusController().requestFocus('qmart_search_input');
+                } catch (_) {
+                  // ignore
+                }
+              })
+          }
+
+          Text(QmartI18n.t('search', this.locale))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.accentColor)
+            .padding({ left: 6, right: 4 })
+            .onClick(() => {
+              this.submitSearch();
+            })
+        }
+        .layoutWeight(1)
+        .height(42)
+        .padding({ left: 14, right: 14 })
+        .backgroundColor(this.darkMode ? '#E624262C' : '#F2FFFFFF')
+        .borderRadius(21)
+        .border({ width: 0.7, color: this.darkMode ? '#29FFFFFF' : '#1F000000' })
+        .shadow({ radius: 12, color: this.darkMode ? '#33000000' : '#14000000', offsetX: 0, offsetY: 3 })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: this.statusBarInset + 8, bottom: 10 })
+    } else if (this.currentTab === 2 && this.devLoggedIn && this.devViewMode === 'wizard') {
+      Row({ space: 10 }) {
+        QmartGlassButton({
+          symbol: $r('sys.symbol.chevron_left'),
+          fixedWidth: 40,
+          buttonHeight: 40,
+          iconSize: 20,
+          onTap: () => {
+            this.closeDeveloperWizard();
+          }
+        })
+
+        Text(this.wizardApp ? (I18n.t('管理 · ') + this.wizardApp.name) : I18n.t('上架新应用'))
+          .fontSize(21)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: this.statusBarInset + 10, bottom: 10 })
+    } else {
+      Row({ space: 10 }) {
+        Row({ space: 8 }) {
+          Text(this.pageTitle())
+            .fontSize(this.isCompactWideLandscape() ? 24 : 28)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+            .maxLines(1)
+
+          if ((this.currentTab === 0 || this.currentTab === 1) && this.regionInfo && this.regionInfo.country_code.length > 0) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.worldclock'))
+                .fontSize(11)
+                .fontColor([this.accentColor])
+              Text(this.regionInfo.country_code.toUpperCase())
+                .fontSize(11)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.accentColor)
+            }
+            .height(22)
+            .padding({ left: 8, right: 8 })
+            .borderRadius(11)
+            .backgroundColor(this.darkMode ? '#221E3A8A' : '#EBF2FF')
+            .border({ width: 0.6, color: this.darkMode ? '#443B82F6' : '#330A59F7' })
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+        .layoutWeight(1)
+
+        if (this.externalCastDetected || this.bigScreenLandscape) {
+          QmartGlassButton({
+            symbol: $r('sys.symbol.display'),
+            filled: this.bigScreenLandscape,
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 18,
+            onTap: () => {
+              WindowDisplayAdapter.toggleBigScreenLandscape();
+            }
+          })
+        }
+
+        if (this.currentTab === 0 || this.currentTab === 1) {
+          QmartGlassButton({
+            symbol: $r('sys.symbol.arrow_clockwise'),
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 18,
+            onTap: () => {
+              this.loadStorefront();
+              this.runStartupUpdateChecks(true);
+            }
+          })
+          QmartGlassButton({
+            symbol: $r('sys.symbol.magnifyingglass'),
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 19,
+            onTap: () => {
+              this.openSearch();
+            }
+          })
+        } else if (this.currentTab === 2 && this.devLoggedIn) {
+          QmartGlassButton({
+            symbol: $r('sys.symbol.arrow_clockwise'),
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 18,
+            onTap: () => {
+              this.loadMySubmittedApps();
+            }
+          })
+        } else if (this.currentTab === 3) {
+          QmartGlassButton({
+            symbol: $r('sys.symbol.gearshape'),
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 19,
+            onTap: () => this.openPage('pages/Settings')
+          })
+        }
+      }
+      .width('100%')
+      .padding({ left: 18, right: 16, top: this.statusBarInset + 10, bottom: 10 })
+    }
+  }
+
+  @Builder
+  private ExploreTabView() {
+    Refresh({ refreshing: $$this.refreshingExplore }) {
+      List({ space: 18 }) {
+        if (this.bannerError.length > 0) {
+          ListItem() {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+                .fontSize(18)
+                .fontColor(['#D93025'])
+              Text(this.bannerError)
+                .fontSize(13)
+                .fontColor('#D93025')
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(this.darkMode ? '#331A1A' : '#FEF2F2')
+            .borderRadius(16)
+          }
+        }
+
+        if (this.loadingExplore && this.exploreCards.length === 0) {
+          ListItem() {
+            Column({ space: 12 }) {
+              LoadingProgress().width(32).height(32).color(this.accentColor)
+              Text(QmartI18n.t('explore_loading', this.locale))
+                .fontSize(13)
+                .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+            }
+            .width('100%')
+            .padding({ top: 96, bottom: 96 })
+            .alignItems(HorizontalAlign.Center)
+          }
+        } else if (this.exploreDisplayCount === 0) {
+          ListItem() {
+            Column({ space: 12 }) {
+              Text(QmartI18n.t('explore_empty_title', this.locale))
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              Text(QmartI18n.t('explore_empty_desc', this.locale))
+                .fontSize(13)
+                .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+              QmartGlassButton({
+                label: QmartI18n.t('explore_refresh', this.locale),
+                filled: true,
+                buttonHeight: 38,
+                fontSize: 14,
+                onTap: () => this.loadStorefront()
+              })
+            }
+            .width('100%')
+            .padding(32)
+            .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+            .borderRadius(24)
+            .alignItems(HorizontalAlign.Center)
+          }
+        } else if (this.isWideScreen()) {
+          // Virtualized equal-height adaptive PC / Tablet rows
+          LazyForEach(this.exploreWideDataSource, (row: ExploreWideRow) => {
+            ListItem() {
+              Row({ space: 16 }) {
+                ForEach(row.cards, (card: QmartExploreCard) => {
+                  Column() {
+                    ExploreCardSection({
+                      card: card,
+                      fixedHeight: row.fixedHeight,
+                      onOpenApp: (slug: string) => this.openDetail(slug),
+                      onOpenStory: (c: QmartExploreCard) => this.openStory(c),
+                      onAction: (target: string) => this.handleExploreAction(target)
+                    })
+                  }
+                  .layoutWeight(1)
+                }, (card: QmartExploreCard) => `explore-wide-${this.locale}-${card.id}-${card.card_type}-${card.apps.length}-${card.title}`)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+            }
+          }, (row: ExploreWideRow) => `${this.locale}-${row.rowKey}-${row.cards.map((c: QmartExploreCard) => c.title).join('|')}`)
+        } else {
+          LazyForEach(this.explorePhoneDataSource, (card: QmartExploreCard) => {
+            ListItem() {
+              ExploreCardSection({
+                card: card,
+                onOpenApp: (slug: string) => this.openDetail(slug),
+                onOpenStory: (c: QmartExploreCard) => this.openStory(c),
+                onAction: (target: string) => this.handleExploreAction(target)
+              })
+            }
+          }, (card: QmartExploreCard) => `explore-today-${this.locale}-${card.id}-${card.card_type}-${card.apps.length}-${card.title}`)
+
+          if (this.historyExploreCards.length > 0) {
+            ListItem() {
+              Row({ space: 8 }) {
+                Text(QmartI18n.t('history_recs', this.locale))
+                  .fontSize(19)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              }
+              .width('100%')
+              .padding({ top: 10, left: 4, right: 4 })
+              .alignItems(VerticalAlign.Bottom)
+            }
+
+            LazyForEach(this.exploreHistoryDataSource, (card: QmartExploreCard) => {
+              ListItem() {
+                ExploreCardSection({
+                  card: card,
+                  onOpenApp: (slug: string) => this.openDetail(slug),
+                  onOpenStory: (c: QmartExploreCard) => this.openStory(c),
+                  onAction: (target: string) => this.handleExploreAction(target)
+                })
+              }
+            }, (card: QmartExploreCard) => `explore-hist-${this.locale}-${card.id}-${card.card_type}-${card.apps.length}-${card.title}`)
+          }
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .cachedCount(2)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .contentStartOffset(this.statusBarInset + 64)
+      .contentEndOffset(this.floatingTabBottomMargin() + this.tabHeight + 32)
+      .padding({ left: 16, right: 16 })
+    }
+    .width('100%')
+    .height('100%')
+    .onRefreshing(async () => {
+      await this.loadExplore(true);
+      this.refreshingExplore = false;
+    })
+  }
+
+  @Builder
+  private AppsTabView() {
+    Refresh({ refreshing: $$this.refreshingApps }) {
+      if (this.searchText.trim().length > 0) {
+        // Virtualized Search Results List
+        List({ space: 0 }) {
+          ListItem() {
+            Row() {
+              Column({ space: 2 }) {
+                Text(QmartI18n.tf('search_results_title', { 'q': this.searchText.trim() }, this.locale))
+                  .fontSize(20)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                Text(QmartI18n.tf('search_results_count', { 'count': String(this.searchDisplayCount) }, this.locale))
+                  .fontSize(12)
+                  .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 2, right: 2, bottom: 16 })
+          }
+
+          if (this.loadingApps && this.searchDisplayCount === 0) {
+            ListItem() {
+              Column({ space: 10 }) {
+                LoadingProgress().width(28).height(28).color('#0A59F7')
+                Text(QmartI18n.t('searching_apps', this.locale))
+                  .fontSize(13)
+                  .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+              }
+              .width('100%')
+              .padding(48)
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else if (this.searchDisplayCount === 0) {
+            ListItem() {
+              Column({ space: 10 }) {
+                Text(QmartI18n.t('search_empty_title', this.locale))
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.darkMode ? '#E5E7EB' : '#4B5563')
+                Text(QmartI18n.t('search_empty_desc', this.locale))
+                  .fontSize(12)
+                  .fontColor(this.darkMode ? '#8E8E93' : '#8E95A2')
+              }
+              .width('100%')
+              .padding(44)
+              .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+              .borderRadius(20)
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else {
+            LazyForEach(this.searchAppsDataSource, (app: QmartAppSummary, idx: number) => {
+              ListItem() {
+                Column() {
+                  Row({ space: 14 }) {
+                    QmartAppIcon({
+                      iconUrl: app.icon_url ?? '',
+                      fallbackText: app.name,
+                      iconSize: 56,
+                      iconRadius: 14
+                    })
+                    Column({ space: 3 }) {
+                      Row({ space: 0 }) {
+                        Text(app.name)
+                          .fontSize(16)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: '82%' })
+                        if (app.is_claimed) {
+                          VerifiedShieldIcon({ iconSize: 14 })
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+
+                      Text(app.subtitle || app.developer_name)
+                        .fontSize(12.5)
+                        .fontColor(this.darkMode ? '#9CA3AF' : '#7A828E')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
+
+                      Text(`★ ${(app.composite_rating ?? 4.0).toFixed(1)} · ${QmartI18n.tCategory(app.category, this.locale)}${app.latest_version ? ' · v' + app.latest_version : ''}`)
+                        .fontSize(11)
+                        .fontColor(this.darkMode ? '#6B7280' : '#9AA2B0')
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+
+                    AppGalleryPillButton({
+                      label: OpenCoreStoreActions.pillLabel(app, this.locale),
+                      darkSurface: false,
+                      darkMode: this.darkMode,
+                      onTap: () => {
+                        if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+                          OpenCoreStoreActions.openAppOfficialChannel(this.abilityContext(), app, this.locale);
+                        } else {
+                          this.openDetail(app.slug);
+                        }
+                      }
+                    })
+                  }
+                  .width('100%')
+                  .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                  .onClick(() => this.openDetail(app.slug))
+
+                  if (idx < this.searchDisplayCount - 1) {
+                    Divider()
+                      .strokeWidth(0.5)
+                      .color(this.darkMode ? '#2C2C2E' : '#ECEEF2')
+                      .margin({ left: 86, right: 16 })
+                  }
+                }
+                .width('100%')
+                .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+                .borderRadius({
+                  topLeft: idx === 0 ? 22 : 0,
+                  topRight: idx === 0 ? 22 : 0,
+                  bottomLeft: idx === this.searchDisplayCount - 1 ? 22 : 0,
+                  bottomRight: idx === this.searchDisplayCount - 1 ? 22 : 0
+                })
+              }
+            }, (app: QmartAppSummary, idx: number) => `app-search-${app.id}-${idx}-${this.installedTick}`)
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .cachedCount(6)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .contentStartOffset(this.statusBarInset + 64)
+        .contentEndOffset(this.floatingTabBottomMargin() + this.tabHeight + 32)
+        .padding({ left: 16, right: 16 })
+      } else {
+        List({ space: 20 }) {
+          // 1. Top Multi-Banner "重磅精选" Carousel (full-bleed with right-edge peek affordance)
+          if (this.appsHome && this.appsHome.hero_banners.length > 0) {
+            ListItem() {
+              StoreHeroSwiper({
+                banners: this.appsHome.hero_banners,
+                edgeInset: 16,
+                active: this.pageVisible && this.currentTab === 1,
+                installedTick: this.installedTick,
+                onOpenApp: (slug: string) => this.openDetail(slug)
+              })
+            }
+          } else if (this.featuredAppAsHeroCard()) {
+            ListItem() {
+              Column() {
+                HeroStoryCard({
+                  card: this.featuredAppAsHeroCard()!,
+                  onOpenApp: (slug: string) => this.openDetail(slug),
+                  onOpenStory: (c: QmartExploreCard) => this.openStory(c),
+                  onAction: (target: string) => this.handleExploreAction(target)
+                })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16 })
+            }
+          }
+
+          // 2. Category Pill Strip — tapping any category opens its dedicated Category Hub page
+          ListItem() {
+            Scroll() {
+              Row({ space: 10 }) {
+                ForEach(this.categories, (cat: string) => {
+                  Row({ space: 5 }) {
+                    if (cat === '精选') {
+                      SymbolGlyph($r('sys.symbol.star_fill'))
+                        .fontSize(14)
+                        .fontColor([Color.White])
+                    }
+                    Text(QmartI18n.tCategory(cat, this.locale))
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(
+                        cat === '精选'
+                          ? Color.White
+                          : (this.darkMode ? '#E5E7EB' : '#18181B')
+                      )
+                  }
+                  .height(38)
+                  .padding({ left: 16, right: 16 })
+                  .backgroundColor(
+                    cat === '精选'
+                      ? (this.darkMode ? this.accentColor : '#2B2D33')
+                      : (this.darkMode ? '#1C1C1E' : Color.White)
+                  )
+                  .borderRadius(19)
+                  .border({
+                    width: 0.5,
+                    color: cat === '精选' ? Color.Transparent : (this.darkMode ? '#2C2C2E' : '#14000000')
+                  })
+                  .onClick(() => {
+                    if (cat === '精选') {
+                      this.selectedCategory = '精选';
+                      this.loadApps(true);
+                    } else {
+                      this.openCategory(cat);
+                    }
+                  })
+                }, (cat: string) => `cat-pill-${cat}`)
+              }
+              .padding({ left: 16, right: 16, top: 2, bottom: 4 })
+            }
+            .align(Alignment.TopStart)
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+          }
+
+          if (this.loadingApps && !this.appsHome) {
+            ListItem() {
+              Column({ space: 10 }) {
+                LoadingProgress().width(30).height(30).color('#0A59F7')
+                Text(QmartI18n.t('apps_loading', this.locale))
+                  .fontSize(13)
+                  .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+              }
+              .width('100%')
+              .padding(52)
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else if (this.appsHome) {
+            // 3. "这些 App 值得一试" — 15 apps, 3 per block horizontal swipe
+            ListItem() {
+              TriadAppShelf({
+                title: QmartI18n.t('worth_trying', this.locale),
+                apps: this.appsHome.worth_trying,
+                showRank: false,
+                installedTick: this.installedTick,
+                onOpenApp: (slug: string) => this.openDetail(slug)
+              })
+            }
+
+            // 4. "新鲜 App" — 15 newest ingested apps, 3 per block horizontal swipe
+            ListItem() {
+              TriadAppShelf({
+                title: QmartI18n.t('fresh_apps', this.locale),
+                apps: this.appsHome.fresh_apps,
+                showRank: false,
+                installedTick: this.installedTick,
+                onOpenApp: (slug: string) => this.openDetail(slug)
+              })
+            }
+
+            // 5. "大家都在用的 App" — 15 hottest apps in store, 3 per block horizontal swipe
+            ListItem() {
+              TriadAppShelf({
+                title: QmartI18n.t('popular_apps', this.locale),
+                apps: this.appsHome.popular_apps,
+                showRank: true,
+                installedTick: this.installedTick,
+                onOpenApp: (slug: string) => this.openDetail(slug)
+              })
+            }
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .cachedCount(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .contentStartOffset(this.statusBarInset + 64)
+        .contentEndOffset(this.floatingTabBottomMargin() + this.tabHeight + 32)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .onRefreshing(async () => {
+      await this.loadApps(true);
+      this.refreshingApps = false;
+    })
+  }
+
+  @Builder
+  private DevInlineAlert() {
+    if (this.devMessage.length > 0) {
+      Row({ space: 10 }) {
+        SymbolGlyph(this.devMessageError ? $r('sys.symbol.exclamationmark_circle') : $r('sys.symbol.checkmark_circle_fill'))
+          .fontSize(16)
+          .fontColor([this.devMessageError ? '#D93025' : '#0F9D58'])
+        Text(this.devMessage)
+          .fontSize(13)
+          .lineHeight(19)
+          .fontColor(this.devMessageError ? '#D93025' : (this.darkMode ? '#D1FAE5' : '#065F46'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .backgroundColor(
+        this.devMessageError
+          ? (this.darkMode ? '#331A1A' : '#FEF2F2')
+          : (this.darkMode ? '#142B1E' : '#ECFDF3')
+      )
+      .borderRadius(14)
+    }
+  }
+
+  @Builder
+  private DevGuideStepRow(stepNumber: string, title: string, subtitle: string) {
+    Row({ space: 12 }) {
+      Column() {
+        Text(stepNumber)
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.accentColor)
+      }
+      .width(24)
+      .height(24)
+      .borderRadius(12)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.darkMode ? '#172554' : '#EAF2FF')
+
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+        Text(subtitle)
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  private DevThreeStepGuideCard() {
+    Column({ space: 14 }) {
+      Text(I18n.t('上架流程 · 3 步完成'))
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+        .width('100%')
+
+      this.DevGuideStepRow('1', I18n.t('来源与包体解析'), I18n.t('输入 GitHub 仓库，自动提取图标、包名、版本与权限'))
+      this.DevGuideStepRow('2', I18n.t('核对资料与渠道'), I18n.t('核对解析结果，补充应用市场 / AppTest 链接与三端媒体'))
+      this.DevGuideStepRow('3', I18n.t('提交管理员审核'), I18n.t('确认清单无误后提交审核，通过后全端公开上架'))
+    }
+    .width('100%')
+    .padding(18)
+    .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+    .borderRadius(22)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private DevChecklistRow(ok: boolean, label: string, value: string) {
+    Row({ space: 12 }) {
+      SymbolGlyph(ok ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.info_circle'))
+        .fontSize(18)
+        .fontColor([ok ? '#0F9D58' : (this.darkMode ? '#6B7280' : '#94A3B8')])
+      Column({ space: 2 }) {
+        Text(label)
+          .fontSize(12)
+          .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+        Text(value)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  private DevWizardStepChip(stepNum: number, label: string) {
+    Row({ space: 4 }) {
+      if (this.wizardStep > stepNum && (stepNum === 1 || this.wizardApp !== undefined)) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(11)
+          .fontColor(['#0F9D58'])
+      }
+      Text(label)
+        .fontSize(12)
+        .fontWeight(this.wizardStep === stepNum ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(
+          this.wizardStep === stepNum
+            ? Color.White
+            : (this.wizardStep > stepNum
+              ? '#0F9D58'
+              : (this.darkMode ? '#9CA3AF' : '#64748B'))
+        )
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .layoutWeight(1)
+    .height(34)
+    .padding({ left: 8, right: 8 })
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(
+      this.wizardStep === stepNum
+        ? this.accentColor
+        : (this.wizardStep > stepNum
+          ? (this.darkMode ? '#142B1E' : '#ECFDF3')
+          : (this.darkMode ? '#26272C' : '#F3F5F8'))
+    )
+    .borderRadius(17)
+    .opacity((stepNum > 1 && this.wizardApp === undefined) ? 0.45 : 1)
+    .onClick(() => {
+      if (stepNum === 1 || this.wizardApp !== undefined) {
+        this.wizardStep = stepNum;
+        this.devMessage = '';
+      }
+    })
+  }
+
+  @Builder
+  private DeveloperAuthView() {
+    Column({ space: 14 }) {
+      // Compact Developer Brand Card
+      Row({ space: 12 }) {
+        Column() {
+          SymbolGlyph($r('sys.symbol.square_stack_3d_fill'))
+            .fontSize(24)
+            .fontColor([Color.White])
+        }
+        .width(46)
+        .height(46)
+        .borderRadius(14)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .linearGradient({
+          angle: 135,
+          colors: [[this.accentColor, 0.0], ['#3B82F6', 1.0]]
+        })
+
+        Column({ space: 3 }) {
+          Text(I18n.t('开发者工作台'))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+          Text(I18n.t('免费托管 · 自动解析 · 全端分发'))
+            .fontSize(12)
+            .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding(18)
+      .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+      .borderRadius(22)
+
+      // Unified Auth Card
+      Column({ space: 14 }) {
+        QmartGlassButton({
+          label: QmartI18n.t('google_signin', this.locale),
+          symbol: $r('sys.symbol.globe_badge_heart'),
+          filled: false,
+          fillWidth: true,
+          buttonHeight: 46,
+          fontSize: 15,
+          busy: this.devBusy && this.googleTx !== undefined,
+          enabledState: !this.devBusy,
+          onTap: () => this.handleStartGoogleLogin()
+        })
+
+        if (this.googleTx !== undefined) {
+          Row({ space: 10 }) {
+            LoadingProgress().width(18).height(18).color(this.accentColor)
+            Text(QmartI18n.t('auth_google_waiting', this.locale))
+              .fontSize(12.5)
+              .fontColor(this.darkMode ? '#CBD5E1' : '#334155')
+              .layoutWeight(1)
+            Text(QmartI18n.t('refresh', this.locale))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.accentColor)
+              .onClick(() => {
+                this.pollGoogleLoginOnce(true);
+              })
+            Text(QmartI18n.t('auth_google_reopen', this.locale))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.accentColor)
+              .onClick(() => {
+                if (this.googleTx) {
+                  this.abilityContext().startAbility({
+                    action: 'ohos.want.action.viewData',
+                    uri: this.googleTx.authorization_url
+                  }).catch(() => {});
+                }
+              })
+            Text(QmartI18n.t('cancel', this.locale))
+              .fontSize(12.5)
+              .fontColor('#D93025')
+              .onClick(() => this.stopGooglePolling())
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .backgroundColor(this.darkMode ? '#26272C' : '#F3F6FB')
+          .borderRadius(14)
+        }
+
+        Row({ space: 10 }) {
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#E5E7EB').layoutWeight(1)
+          Text(I18n.t('或使用邮箱账号'))
+            .fontSize(11.5)
+            .fontColor(this.darkMode ? '#8E8E93' : '#94A3B8')
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#E5E7EB').layoutWeight(1)
+        }
+        .width('100%')
+
+        // Ergonomic Segmented Switcher
+        Row({ space: 4 }) {
+          Column() {
+            Text(QmartI18n.t('email_signin', this.locale))
+              .fontSize(13.5)
+              .fontWeight(this.devAuthMode === 'login' ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(
+                this.devAuthMode === 'login'
+                  ? (this.darkMode ? '#F5F7FA' : '#18181B')
+                  : (this.darkMode ? '#9CA3AF' : '#64748B')
+              )
+          }
+          .layoutWeight(1)
+          .height(36)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(this.devAuthMode === 'login' ? (this.darkMode ? '#3A3A3C' : Color.White) : Color.Transparent)
+          .borderRadius(12)
+          .onClick(() => {
+            this.devAuthMode = 'login';
+            this.devMessage = '';
+          })
+
+          Column() {
+            Text(QmartI18n.t('create_account', this.locale))
+              .fontSize(13.5)
+              .fontWeight(this.devAuthMode === 'register' ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(
+                this.devAuthMode === 'register'
+                  ? (this.darkMode ? '#F5F7FA' : '#18181B')
+                  : (this.darkMode ? '#9CA3AF' : '#64748B')
+              )
+          }
+          .layoutWeight(1)
+          .height(36)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(this.devAuthMode === 'register' ? (this.darkMode ? '#3A3A3C' : Color.White) : Color.Transparent)
+          .borderRadius(12)
+          .onClick(() => {
+            this.devAuthMode = 'register';
+            this.devMessage = '';
+          })
+        }
+        .width('100%')
+        .padding(4)
+        .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+        .borderRadius(16)
+
+        // Labeled Inputs
+        Column({ space: 6 }) {
+          Text(this.devAuthMode === 'register' ? I18n.t('邮箱地址') : I18n.t('账号 / 邮箱'))
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+          TextInput({
+            text: this.devEmail,
+            placeholder: this.devAuthMode === 'register'
+              ? QmartI18n.t('auth_email_placeholder', this.locale)
+              : QmartI18n.t('auth_account_placeholder', this.locale)
+          })
+            .height(46)
+            .fontSize(14)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+            .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+            .borderRadius(14)
+            .padding({ left: 14, right: 14 })
+            .onChange((val: string) => {
+              this.devEmail = val;
+            })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.devAuthMode === 'register') {
+          Column({ space: 6 }) {
+            Text(I18n.t('用户名'))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+            TextInput({ text: this.devUsername, placeholder: QmartI18n.t('auth_username_placeholder', this.locale) })
+              .height(46)
+              .fontSize(14)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+              .borderRadius(14)
+              .padding({ left: 14, right: 14 })
+              .onChange((val: string) => {
+                this.devUsername = val;
+              })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 6 }) {
+            Text(I18n.t('开发者展示名'))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+            TextInput({ text: this.devRegDisplayName, placeholder: QmartI18n.t('auth_display_name_placeholder', this.locale) })
+              .height(46)
+              .fontSize(14)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+              .borderRadius(14)
+              .padding({ left: 14, right: 14 })
+              .onChange((val: string) => {
+                this.devRegDisplayName = val;
+              })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 6 }) {
+            Text(I18n.t('GitHub 用户名（可选）'))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+            TextInput({ text: this.devGithubHandle, placeholder: QmartI18n.t('auth_github_placeholder', this.locale) })
+              .height(46)
+              .fontSize(14)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+              .borderRadius(14)
+              .padding({ left: 14, right: 14 })
+              .onChange((val: string) => {
+                this.devGithubHandle = val;
+              })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+
+        Column({ space: 6 }) {
+          Text(I18n.t('密码'))
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+          TextInput({ text: this.devPassword, placeholder: QmartI18n.t('auth_password_placeholder', this.locale) })
+            .type(InputType.Password)
+            .height(46)
+            .fontSize(14)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+            .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+            .borderRadius(14)
+            .padding({ left: 14, right: 14 })
+            .onChange((val: string) => {
+              this.devPassword = val;
+            })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        this.DevInlineAlert()
+
+        QmartGlassButton({
+          label: this.devBusy
+            ? QmartI18n.t('processing', this.locale)
+            : (this.devAuthMode === 'register'
+              ? QmartI18n.t('create_account', this.locale)
+              : QmartI18n.t('email_signin', this.locale)),
+          filled: true,
+          fillWidth: true,
+          buttonHeight: 46,
+          fontSize: 15,
+          busy: this.devBusy && this.googleTx === undefined,
+          enabledState: !this.devBusy,
+          onTap: () => this.handleEmailAuth()
+        })
+      }
+      .width('100%')
+      .padding(18)
+      .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+      .borderRadius(22)
+
+      // Concise 3-step overview below Auth card
+      this.DevThreeStepGuideCard()
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private DeveloperWorkspaceView() {
+    Column({ space: 14 }) {
+      // 1. Account Header + Primary "+ Publish New App" CTA (No inline add-app form!)
+      Column({ space: 16 }) {
+        Row({ space: 12 }) {
+          Column() {
+            Text(this.devDisplayName.length > 0 ? this.devDisplayName.substring(0, 1).toUpperCase() : 'D')
+              .fontSize(18)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Color.White)
+          }
+          .width(44)
+          .height(44)
+          .borderRadius(22)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .linearGradient({
+            angle: 135,
+            colors: [[this.accentColor, 0.0], ['#3B82F6', 1.0]]
+          })
+
+          Column({ space: 2 }) {
+            Row({ space: 6 }) {
+              Text(this.devDisplayName)
+                .fontSize(16.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.devRoleLabel())
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.isDevStaff() ? '#0F9D58' : this.accentColor)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .backgroundColor(
+                  this.isDevStaff()
+                    ? (this.darkMode ? '#0F2E1E' : '#ECFDF5')
+                    : (this.darkMode ? '#172554' : '#EAF2FF')
+                )
+                .borderRadius(8)
+            }
+            Text(this.devUserEmail || 'Qmart Developer')
+              .fontSize(12)
+              .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          QmartGlassButton({
+            label: QmartI18n.t('sign_out', this.locale),
+            buttonHeight: 32,
+            fontSize: 12.5,
+            onTap: () => {
+              QmartApi.clearDevSession(this.abilityContext());
+              this.devLoggedIn = false;
+              this.devDisplayName = '';
+              this.devUserEmail = '';
+              this.devUserRole = 'developer';
+              this.mySubmittedApps = [];
+              this.devViewMode = 'workspace';
+              this.wizardApp = undefined;
+              this.devMessage = '';
+            }
+          })
+        }
+        .width('100%')
+
+        QmartGlassButton({
+          label: I18n.t('上架新应用'),
+          symbol: $r('sys.symbol.plus'),
+          filled: true,
+          fillWidth: true,
+          buttonHeight: 46,
+          fontSize: 15,
+          onTap: () => this.openNewAppWizard()
+        })
+      }
+      .width('100%')
+      .padding(18)
+      .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+      .borderRadius(22)
+
+      // 1.5 Volunteer / Admin Mode Switcher (Pending Queues vs My Apps)
+      if (this.isDevStaff()) {
+        Row({ space: 8 }) {
+          Row() {
+            Text(I18n.t('待审核队列'))
+              .fontSize(13.5)
+              .fontWeight(this.devWorkspaceTab === 'queues' ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.devWorkspaceTab === 'queues' ? Color.White : (this.darkMode ? '#CBD5E1' : '#334155'))
+          }
+          .layoutWeight(1)
+          .height(38)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(14)
+          .backgroundColor(this.devWorkspaceTab === 'queues' ? this.accentColor : Color.Transparent)
+          .onClick(() => {
+            this.devWorkspaceTab = 'queues';
+          })
+
+          Row() {
+            Text(I18n.t('我的应用'))
+              .fontSize(13.5)
+              .fontWeight(this.devWorkspaceTab === 'apps' ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.devWorkspaceTab === 'apps' ? Color.White : (this.darkMode ? '#CBD5E1' : '#334155'))
+          }
+          .layoutWeight(1)
+          .height(38)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(14)
+          .backgroundColor(this.devWorkspaceTab === 'apps' ? this.accentColor : Color.Transparent)
+          .onClick(() => {
+            this.devWorkspaceTab = 'apps';
+            this.loadMySubmittedApps();
+          })
+        }
+        .width('100%')
+        .padding(5)
+        .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+        .borderRadius(18)
+      }
+
+      if (this.isDevStaff() && this.devWorkspaceTab === 'queues') {
+        StaffReviewHub({
+          refreshTrigger: this.staffReviewRefreshTick,
+          onOpenAppDetail: (slug: string) => this.openDetail(slug),
+          onOpenWizardForApp: (appId: number) => this.openExistingAppWizard(appId)
+        })
+      } else {
+      // 2. 4-Metric Developer Overview Strip (aligned with Web Store /developer KPIs)
+      Row() {
+        Column({ space: 4 }) {
+          Text(String(this.mySubmittedApps.length))
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+          Text(I18n.t('应用总数'))
+            .fontSize(11.5)
+            .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Divider().vertical(true).height(28).strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#E5E7EB')
+
+        Column({ space: 4 }) {
+          Text(String(this.devPublishedCount()))
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#0F9D58')
+          Text(I18n.t('已发布'))
+            .fontSize(11.5)
+            .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Divider().vertical(true).height(28).strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#E5E7EB')
+
+        Column({ space: 4 }) {
+          Text(String(this.devPendingCount()))
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#D97706')
+          Text(I18n.t('审核中'))
+            .fontSize(11.5)
+            .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Divider().vertical(true).height(28).strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#E5E7EB')
+
+        Column({ space: 4 }) {
+          Text(this.formatCompactCount(this.devTotalDownloads()))
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.accentColor)
+          Text(I18n.t('累计下载'))
+            .fontSize(11.5)
+            .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .padding({ top: 16, bottom: 16, left: 6, right: 6 })
+      .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+      .borderRadius(20)
+
+      this.DevInlineAlert()
+
+      // 3. Concise 3-Step Publishing Guide (Read-only guide; wizard opens ONLY when clicking "+ Publish New App")
+      this.DevThreeStepGuideCard()
+
+      // 4. My Apps Management List
+      Column({ space: 0 }) {
+        Row({ space: 8 }) {
+          Text(QmartI18n.tf('upload_my_apps', { 'count': String(this.mySubmittedApps.length) }, this.locale))
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+            .layoutWeight(1)
+
+          if (this.wizardLoadingApp) {
+            LoadingProgress().width(18).height(18).color(this.accentColor)
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 16, bottom: 10 })
+
+        if (this.mySubmittedApps.length === 0) {
+          Column({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.square_stack_3d_fill'))
+              .fontSize(28)
+              .fontColor([this.darkMode ? '#4B5563' : '#CBD5E1'])
+            Text(I18n.t('暂无已提交应用'))
+              .fontSize(14.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkMode ? '#D1D5DB' : '#334155')
+            Text(I18n.t('点击上方「上架新应用」，3 步完成鸿蒙应用上架'))
+              .fontSize(12.5)
+              .textAlign(TextAlign.Center)
+              .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+          }
+          .width('100%')
+          .padding({ left: 20, right: 20, top: 18, bottom: 24 })
+          .alignItems(HorizontalAlign.Center)
+        } else {
+          ForEach(this.mySubmittedApps, (item: QmartAppSummary, idx: number) => {
+            Column() {
+              Row({ space: 12 }) {
+                QmartAppIcon({
+                  iconUrl: item.icon_url ?? '',
+                  fallbackText: item.name,
+                  iconSize: 46,
+                  iconRadius: 12
+                })
+                Column({ space: 3 }) {
+                  Text(item.name)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(
+                    (item.latest_version ? `v${item.latest_version} · ` : '') + item.bundle_name
+                  )
+                    .fontSize(11.5)
+                    .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                Text(this.devStatusLabel(item.status))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.devStatusTextColor(item.status))
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .backgroundColor(this.devStatusBgColor(item.status))
+                  .borderRadius(10)
+
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(15)
+                  .fontColor([this.darkMode ? '#6B7280' : '#B0B7C3'])
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .onClick(() => {
+                this.openExistingAppWizard(item.id);
+              })
+
+              if (idx < this.mySubmittedApps.length - 1) {
+                Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 74 })
+              }
+            }
+          }, (item: QmartAppSummary) => `my-sub-${item.id}-${item.status}-${item.latest_version ?? ''}`)
+        }
+      }
+      .width('100%')
+      .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+      .borderRadius(20)
+
+      // 5. Compact Web Developer Console Entry
+      Row({ space: 12 }) {
+        SymbolGlyph($r('sys.symbol.globe_badge_heart'))
+          .fontSize(20)
+          .fontColor([this.accentColor])
+        Column({ space: 2 }) {
+          Text(I18n.t('Web 开发者控制台'))
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+          Text(I18n.t('三端截图上传、Markdown 介绍与高级管理'))
+            .fontSize(12)
+            .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        SymbolGlyph($r('sys.symbol.arrow_up_right'))
+          .fontSize(15)
+          .fontColor([this.darkMode ? '#8E8E93' : '#94A3B8'])
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+      .borderRadius(20)
+      .onClick(() => this.openWebDeveloperConsole())
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private DeveloperWizardView() {
+    Column({ space: 14 }) {
+      // 1. Interactive 3-Step Progress Stepper (aligned 1:1 with Web Store AppListingWizard)
+      Row({ space: 8 }) {
+        this.DevWizardStepChip(1, I18n.t('1. 来源解析'))
+        this.DevWizardStepChip(2, I18n.t('2. 资料渠道'))
+        this.DevWizardStepChip(3, I18n.t('3. 提交审核'))
+      }
+      .width('100%')
+      .padding(8)
+      .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+      .borderRadius(22)
+
+      this.DevInlineAlert()
+
+      if (this.wizardStep === 1) {
+        // STEP 1: Import from GitHub & Auto-Parse HAP/APP
+        Column({ space: 14 }) {
+          Column({ space: 4 }) {
+            Text(I18n.t('来源与包体解析'))
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+            Text(I18n.t('输入 GitHub 仓库，自动提取图标、包名、版本与权限'))
+              .fontSize(12.5)
+              .lineHeight(18)
+              .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          // Required: GitHub Repo
+          Column({ space: 6 }) {
+            Text(I18n.t('GitHub 仓库地址 *'))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+            TextInput({ text: this.importRepo, placeholder: QmartI18n.t('upload_repo_placeholder', this.locale) })
+              .height(46)
+              .fontSize(14)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+              .borderRadius(14)
+              .padding({ left: 14, right: 14 })
+              .onChange((val: string) => {
+                this.importRepo = val;
+              })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          // Category selector
+          Column({ space: 8 }) {
+            Text(I18n.t('应用分类'))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+            Scroll() {
+              Row({ space: 8 }) {
+                ForEach(DEFAULT_CATEGORIES.slice(1), (cat: string) => {
+                  Text(QmartI18n.tCategory(cat, this.locale))
+                    .fontSize(12.5)
+                    .fontWeight(this.importCategory === cat ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.importCategory === cat ? Color.White : (this.darkMode ? '#D1D5DB' : '#374151'))
+                    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .backgroundColor(this.importCategory === cat ? this.accentColor : (this.darkMode ? '#26272C' : '#F2F4F7'))
+                    .borderRadius(14)
+                    .onClick(() => {
+                      this.importCategory = cat;
+                    })
+                }, (cat: string) => `wiz-cat-${cat}`)
+              }
+            }
+            .align(Alignment.TopStart)
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          // Collapsible Advanced Options (keeps Step 1 clean and uncluttered)
+          Column({ space: 12 }) {
+            Row({ space: 8 }) {
+              Text(I18n.t('高级选项（Tag 前缀 / 预览版 / 商店链接）'))
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.darkMode ? '#CBD5E1' : '#475569')
+                .layoutWeight(1)
+              SymbolGlyph(this.showAdvancedImportOptions ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+                .fontSize(14)
+                .fontColor([this.darkMode ? '#8E8E93' : '#94A3B8'])
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
+            .onClick(() => {
+              this.showAdvancedImportOptions = !this.showAdvancedImportOptions;
+            })
+
+            if (this.showAdvancedImportOptions) {
+              Column({ space: 12 }) {
+                Column({ space: 6 }) {
+                  Text(I18n.t('Release Tag 前缀（可选）'))
+                    .fontSize(12)
+                    .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+                  TextInput({ text: this.importPrefix, placeholder: QmartI18n.t('upload_tag_prefix_placeholder', this.locale) })
+                    .height(44)
+                    .fontSize(13.5)
+                    .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                    .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                    .borderRadius(12)
+                    .padding({ left: 14, right: 14 })
+                    .onChange((val: string) => {
+                      this.importPrefix = val;
+                    })
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+
+                Row({ space: 10 }) {
+                  Text(I18n.t('包含 Pre-release 预览版'))
+                    .fontSize(13.5)
+                    .fontColor(this.darkMode ? '#E5E7EB' : '#334155')
+                    .layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.importIncludePrerelease })
+                    .selectedColor(this.accentColor)
+                    .onChange((isOn: boolean) => {
+                      this.importIncludePrerelease = isOn;
+                    })
+                }
+                .width('100%')
+
+                Column({ space: 6 }) {
+                  Text(I18n.t('华为应用市场链接（可选）'))
+                    .fontSize(12)
+                    .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+                  TextInput({ text: this.importAppGalleryUrl, placeholder: QmartI18n.t('store_links_appgallery_placeholder', this.locale) })
+                    .height(44)
+                    .fontSize(13.5)
+                    .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                    .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                    .borderRadius(12)
+                    .padding({ left: 14, right: 14 })
+                    .onChange((val: string) => {
+                      this.importAppGalleryUrl = val;
+                    })
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+
+                Column({ space: 6 }) {
+                  Text(I18n.t('AppTest 邀测链接（可选）'))
+                    .fontSize(12)
+                    .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+                  TextInput({ text: this.importAppTestUrl, placeholder: QmartI18n.t('store_links_apptest_placeholder', this.locale) })
+                    .height(44)
+                    .fontSize(13.5)
+                    .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                    .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                    .borderRadius(12)
+                    .padding({ left: 14, right: 14 })
+                    .onChange((val: string) => {
+                      this.importAppTestUrl = val;
+                    })
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+            }
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .backgroundColor(this.darkMode ? '#222328' : '#F8FAFC')
+          .borderRadius(16)
+
+          if (this.isDevStaff()) {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(I18n.t('标记为社区收录应用'))
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.darkMode ? '#E5E7EB' : '#18181B')
+                Text(I18n.t('允许原作者日后认领归属，不占用个人开发者名额'))
+                  .fontSize(11.5)
+                  .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.wizardCuratedMode })
+                .selectedColor(this.accentColor)
+                .onChange((isOn: boolean) => {
+                  this.wizardCuratedMode = isOn;
+                })
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .backgroundColor(this.darkMode ? '#222328' : '#F0F6FF')
+            .borderRadius(14)
+          }
+
+          QmartGlassButton({
+            label: this.devBusy ? QmartI18n.t('upload_fetching', this.locale) : I18n.t('抓取 Release 并自动解析'),
+            filled: true,
+            fillWidth: true,
+            buttonHeight: 46,
+            fontSize: 15,
+            busy: this.devBusy,
+            enabledState: !this.devBusy && !this.wizardUploadingPkg && this.importRepo.trim().length > 0,
+            onTap: () => this.handleWizardImportGitHub()
+          })
+
+          QmartGlassButton({
+            label: this.wizardUploadingPkg ? I18n.t('上传解析安装包中…') : I18n.t('或选择本地 .hap / .app 包直接上传'),
+            symbol: $r('sys.symbol.folder'),
+            filled: false,
+            fillWidth: true,
+            buttonHeight: 44,
+            fontSize: 13.5,
+            busy: this.wizardUploadingPkg,
+            enabledState: !this.devBusy && !this.wizardUploadingPkg,
+            onTap: () => this.handleWizardUploadLocalPackage()
+          })
+        }
+        .width('100%')
+        .padding(18)
+        .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+        .borderRadius(22)
+      } else if (this.wizardStep === 2 && this.wizardApp !== undefined) {
+        // STEP 2: Review Parsed Metadata, Sync GitHub, Edit Store Links & Media Summary
+        Column({ space: 14 }) {
+          // 2A. Parsed App Identity & Release Summary Card
+          Column({ space: 14 }) {
+            Row({ space: 12 }) {
+              QmartAppIcon({
+                iconUrl: this.wizardApp.icon_url ?? '',
+                fallbackText: this.wizardApp.name,
+                iconSize: 54,
+                iconRadius: 14
+              })
+              Column({ space: 4 }) {
+                Row({ space: 8 }) {
+                  Text(this.wizardApp.name)
+                    .fontSize(17)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+
+                  Text(this.devStatusLabel(this.wizardApp.status))
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.devStatusTextColor(this.wizardApp.status))
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .backgroundColor(this.devStatusBgColor(this.wizardApp.status))
+                    .borderRadius(10)
+                }
+                .width('100%')
+
+                Text(this.wizardApp.bundle_name)
+                  .fontSize(12)
+                  .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+            }
+            .width('100%')
+
+            // Parsed metadata chips
+            Row({ space: 8 }) {
+              Text(this.wizardApp.latest_version ? `v${this.wizardApp.latest_version}` : I18n.t('暂无'))
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentColor)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .backgroundColor(this.darkMode ? '#172554' : '#EAF2FF')
+                .borderRadius(10)
+
+              if (this.wizardApp.min_api_version && this.wizardApp.min_api_version > 0) {
+                Text(`API ${this.wizardApp.min_api_version}+`)
+                  .fontSize(12)
+                  .fontColor(this.darkMode ? '#CBD5E1' : '#334155')
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                  .borderRadius(10)
+              }
+
+              Text(`${this.wizardApp.releases.length} ${I18n.t('个版本')}`)
+                .fontSize(12)
+                .fontColor(this.darkMode ? '#CBD5E1' : '#334155')
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                .borderRadius(10)
+
+              Text(`${this.wizardApp.permissions.length} ${I18n.t('项权限')}`)
+                .fontSize(12)
+                .fontColor(this.darkMode ? '#CBD5E1' : '#334155')
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                .borderRadius(10)
+            }
+            .width('100%')
+
+            if (this.wizardApp.github_repo && this.wizardApp.github_repo.length > 0) {
+              QmartGlassButton({
+                label: this.wizardSyncing ? I18n.t('同步中…') : I18n.t('同步最新 Release'),
+                symbol: $r('sys.symbol.arrow_clockwise'),
+                filled: false,
+                fillWidth: true,
+                buttonHeight: 40,
+                fontSize: 13.5,
+                busy: this.wizardSyncing,
+                enabledState: !this.wizardSyncing,
+                onTap: () => this.handleWizardSyncGitHub()
+              })
+            }
+          }
+          .width('100%')
+          .padding(18)
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(22)
+
+          // 2B. Store Distribution Links (AppGallery + AppTest)
+          Column({ space: 12 }) {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.link'))
+                .fontSize(17)
+                .fontColor([this.accentColor])
+              Text(I18n.t('商店渠道链接'))
+                .fontSize(15.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+            }
+            .width('100%')
+
+            Column({ space: 6 }) {
+              Text(I18n.t('华为应用市场链接（可选）'))
+                .fontSize(12)
+                .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+              TextInput({ text: this.wizardStoreAppGallery, placeholder: QmartI18n.t('store_links_appgallery_placeholder', this.locale) })
+                .height(44)
+                .fontSize(13.5)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                .borderRadius(12)
+                .padding({ left: 14, right: 14 })
+                .onChange((val: string) => {
+                  this.wizardStoreAppGallery = val;
+                })
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+
+            Column({ space: 6 }) {
+              Text(I18n.t('AppTest 邀测链接（可选）'))
+                .fontSize(12)
+                .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+              TextInput({ text: this.wizardStoreAppTest, placeholder: QmartI18n.t('store_links_apptest_placeholder', this.locale) })
+                .height(44)
+                .fontSize(13.5)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                .borderRadius(12)
+                .padding({ left: 14, right: 14 })
+                .onChange((val: string) => {
+                  this.wizardStoreAppTest = val;
+                })
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+
+            QmartGlassButton({
+              label: this.wizardSavingLinks ? I18n.t('保存中…') : I18n.t('保存渠道链接'),
+              filled: false,
+              fillWidth: true,
+              buttonHeight: 40,
+              fontSize: 13.5,
+              customTint: this.accentColor,
+              busy: this.wizardSavingLinks,
+              enabledState: !this.wizardSavingLinks,
+              onTap: () => this.handleWizardSaveStoreLinks()
+            })
+          }
+          .width('100%')
+          .padding(18)
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(22)
+
+          // 2C. Native Multi-Device Screenshots, App Icon & Hero Cover Manager
+          Column({ space: 12 }) {
+            Text(I18n.t('三端截图、图标与顶部背景图'))
+              .fontSize(15.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .width('100%')
+
+            AppMediaManagerPanel({
+              app: this.wizardApp,
+              asStaff: this.isDevStaff(),
+              allowIconAndHero: true,
+              onAppUpdated: (updated: QmartAppDetail) => {
+                this.wizardApp = updated;
+              }
+            })
+          }
+          .width('100%')
+          .padding(18)
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(22)
+
+          // Step 2 Bottom Actions
+          Row({ space: 10 }) {
+            Row() {
+              QmartGlassButton({
+                label: I18n.t('上一步'),
+                filled: false,
+                fillWidth: true,
+                buttonHeight: 46,
+                fontSize: 14,
+                onTap: () => {
+                  this.wizardStep = 1;
+                  this.devMessage = '';
+                }
+              })
+            }.layoutWeight(1)
+
+            Row() {
+              QmartGlassButton({
+                label: I18n.t('下一步：核验并提交'),
+                filled: true,
+                fillWidth: true,
+                buttonHeight: 46,
+                fontSize: 14.5,
+                onTap: () => {
+                  this.wizardStep = 3;
+                  this.devMessage = '';
+                }
+              })
+            }.layoutWeight(2)
+          }
+          .width('100%')
+        }
+        .width('100%')
+      } else if (this.wizardStep === 3 && this.wizardApp !== undefined) {
+        // STEP 3: Pre-Submission Checklist & Final Review Submission
+        Column({ space: 14 }) {
+          Column({ space: 4 }) {
+            Text(I18n.t('上架前核验清单'))
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .width('100%')
+              .margin({ bottom: 6 })
+
+            this.DevChecklistRow(
+              this.wizardApp.name.length > 0 && this.wizardApp.bundle_name.length > 0,
+              I18n.t('应用标识'),
+              `${this.wizardApp.name} · ${this.wizardApp.bundle_name}`
+            )
+            Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5')
+            this.DevChecklistRow(
+              this.wizardApp.releases.length > 0,
+              I18n.t('安装包与版本'),
+              `${this.wizardApp.latest_version ? 'v' + this.wizardApp.latest_version : I18n.t('暂无')} · ${this.wizardApp.releases.length} ${I18n.t('个版本')}`
+            )
+            Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5')
+            this.DevChecklistRow(
+              true,
+              I18n.t('分类与当前状态'),
+              `${QmartI18n.tCategory(this.wizardApp.category, this.locale)} · ${this.devStatusLabel(this.wizardApp.status)}`
+            )
+            Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5')
+            this.DevChecklistRow(
+              (this.wizardScreenshotCount('phone') + this.wizardScreenshotCount('tablet') + this.wizardScreenshotCount('pc_2in1')) > 0,
+              I18n.t('三端媒体截图'),
+              `${I18n.t('手机')} ${this.wizardScreenshotCount('phone')} · ${I18n.t('平板')} ${this.wizardScreenshotCount('tablet')} · PC ${this.wizardScreenshotCount('pc_2in1')}`
+            )
+          }
+          .width('100%')
+          .padding(18)
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(22)
+
+          if (this.wizardApp.status === 'published') {
+            Column({ space: 12 }) {
+              Row({ space: 10 }) {
+                SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                  .fontSize(20)
+                  .fontColor(['#0F9D58'])
+                Text(I18n.t('已正式上架，公开可见'))
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#0F9D58')
+              }
+              .width('100%')
+
+              QmartGlassButton({
+                label: I18n.t('查看应用商店详情页'),
+                filled: true,
+                fillWidth: true,
+                buttonHeight: 46,
+                fontSize: 15,
+                onTap: () => {
+                  if (this.wizardApp) {
+                    this.openDetail(this.wizardApp.slug);
+                  }
+                }
+              })
+
+              QmartGlassButton({
+                label: I18n.t('返回工作台'),
+                filled: false,
+                fillWidth: true,
+                buttonHeight: 42,
+                fontSize: 14,
+                onTap: () => this.closeDeveloperWizard()
+              })
+            }
+            .width('100%')
+            .padding(18)
+            .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+            .borderRadius(22)
+          } else if (this.wizardApp.status === 'pending_review') {
+            Column({ space: 12 }) {
+              Row({ space: 10 }) {
+                SymbolGlyph($r('sys.symbol.info_circle'))
+                  .fontSize(20)
+                  .fontColor(['#D97706'])
+                Text(I18n.t('正在等待管理员审核'))
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#D97706')
+              }
+              .width('100%')
+
+              if (this.isDevStaff()) {
+                QmartGlassButton({
+                  label: this.wizardSubmitting ? I18n.t('上架中…') : I18n.t('直接审核通过并上架'),
+                  filled: true,
+                  fillWidth: true,
+                  buttonHeight: 46,
+                  fontSize: 15,
+                  customTint: '#0F9D58',
+                  busy: this.wizardSubmitting,
+                  enabledState: !this.wizardSubmitting,
+                  onTap: () => this.handleWizardPublishDirectAsStaff()
+                })
+              }
+
+              QmartGlassButton({
+                label: I18n.t('返回工作台'),
+                filled: !this.isDevStaff(),
+                fillWidth: true,
+                buttonHeight: 44,
+                fontSize: 14.5,
+                onTap: () => this.closeDeveloperWizard()
+              })
+            }
+            .width('100%')
+            .padding(18)
+            .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+            .borderRadius(22)
+          } else {
+            Column({ space: 10 }) {
+              if (this.isDevStaff()) {
+                QmartGlassButton({
+                  label: this.wizardSubmitting ? I18n.t('上架中…') : I18n.t('直接审核通过并上架'),
+                  filled: true,
+                  fillWidth: true,
+                  buttonHeight: 46,
+                  fontSize: 15,
+                  customTint: '#0F9D58',
+                  busy: this.wizardSubmitting,
+                  enabledState: !this.wizardSubmitting,
+                  onTap: () => this.handleWizardPublishDirectAsStaff()
+                })
+              }
+
+              Row({ space: 10 }) {
+                Row() {
+                  QmartGlassButton({
+                    label: I18n.t('上一步'),
+                    filled: false,
+                    fillWidth: true,
+                    buttonHeight: 46,
+                    fontSize: 14,
+                    onTap: () => {
+                      this.wizardStep = 2;
+                      this.devMessage = '';
+                    }
+                  })
+                }.layoutWeight(1)
+
+                Row() {
+                  QmartGlassButton({
+                    label: this.wizardSubmitting
+                      ? I18n.t('提交中…')
+                      : (this.isDevStaff() ? I18n.t('提交进入待审核队列') : I18n.t('提交管理员审核')),
+                    filled: !this.isDevStaff(),
+                    fillWidth: true,
+                    buttonHeight: 46,
+                    fontSize: 14.5,
+                    busy: this.wizardSubmitting,
+                    enabledState: !this.wizardSubmitting,
+                    onTap: () => this.handleWizardSubmitReview()
+                  })
+                }.layoutWeight(2)
+              }
+              .width('100%')
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private DeveloperUploadTabView() {
+    Scroll() {
+      Column() {
+        Column({ space: 14 }) {
+          if (!this.devLoggedIn) {
+            this.DeveloperAuthView()
+          } else if (this.devViewMode === 'wizard') {
+            this.DeveloperWizardView()
+          } else {
+            this.DeveloperWorkspaceView()
+          }
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 680 })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+      .padding({
+        left: 16,
+        right: 16,
+        top: this.statusBarInset + 64,
+        bottom: this.floatingTabBottomMargin() + this.tabHeight + 32
+      })
+    }
+    .align(Alignment.TopStart)
+    .width('100%')
+    .height('100%')
+    .scrollBar(BarState.Off)
+  }
+
+  @Builder
+  private MeListRow(icon: Resource, title: string, value: string, onTap: () => void) {
+    Row({ space: 14 }) {
+      SymbolGlyph(icon)
+        .fontSize(21)
+        .fontColor([this.darkMode ? '#D1D5DB' : '#2B2D33'])
+      Text(title)
+        .fontSize(16)
+        .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+        .layoutWeight(1)
+      if (value.length > 0) {
+        Text(value)
+          .fontSize(13)
+          .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+      }
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(16)
+        .fontColor([this.darkMode ? '#6B7280' : '#B0B7C3'])
+    }
+    .width('100%')
+    .height(54)
+    .padding({ left: 16, right: 16 })
+    .onClick(() => onTap())
+  }
+
+  @Builder
+  private MyTabView() {
+    Scroll() {
+      Column() {
+        Column({ space: 14 }) {
+        // 1. Qmart Open Core Regional Compliance & Identity Card
+        Column({ space: 12 }) {
+          Row({ space: 14 }) {
+            Column() {
+              SymbolGlyph($r('sys.symbol.worldclock'))
+                .fontSize(26)
+                .fontColor([Color.White])
+            }
+            .width(52)
+            .height(52)
+            .borderRadius(26)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .linearGradient({
+              angle: 135,
+              colors: [['#0A59F7', 0.0], ['#3B82F6', 1.0]]
+            })
+
+            Column({ space: 3 }) {
+              Row({ space: 6 }) {
+                Text('Qmart Open Core')
+                  .fontSize(18)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                  .maxLines(1)
+                Text(this.regionInfo?.country_code ? this.regionInfo.country_code.toUpperCase() : 'GLOBAL')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.accentColor)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .borderRadius(9)
+                  .backgroundColor(this.darkMode ? '#1E293B' : '#EBF2FF')
+              }
+              .alignItems(VerticalAlign.Center)
+
+              Text(
+                (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
+                  ? '全球合规开源应用目录 · 仅跳转官方 AppGallery / AppTest'
+                  : 'Global Open-Source Catalog · Official AppGallery / AppTest Only'
+              )
+                .fontSize(12)
+                .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+                .maxLines(2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            QmartGlassButton({
+              symbol: $r('sys.symbol.arrow_clockwise'),
+              fixedWidth: 36,
+              buttonHeight: 36,
+              iconSize: 16,
+              busy: this.loadingRegion,
+              onTap: () => {
+                this.loadRegionInfo();
+                this.loadStorefront(true);
+              }
+            })
+          }
+          .width('100%')
+
+          Text(
+            this.regionInfo?.notice ||
+            ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
+              ? '当前客户端已移除签名、侧载与无线调试组件，严格依据您所在 IP 区域筛选华为应用市场（AppGallery）与邀测（AppTest）可用应用。'
+              : 'This Open Core build contains zero signing, sideloading, or wireless-debug code and only lists HarmonyOS apps available in your IP region via AppGallery or AppTest.')
+          )
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(this.darkMode ? '#A1A8B3' : '#64748B')
+            .width('100%')
+        }
+        .width('100%')
+        .padding(16)
+        .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+        .borderRadius(20)
+
+        // 2. New Open Core GitHub Release Notice (opens browser only; zero sideloading)
+        if (this.selfUpdateAvailable && this.selfUpdateRelease) {
+          Row({ space: 12 }) {
+            SymbolGlyph($r('sys.symbol.arrow_up_circle'))
+              .fontSize(22)
+              .fontColor([this.accentColor])
+            Column({ space: 2 }) {
+              Text(QmartI18n.tf('self_update_available', { 'version': this.selfUpdateVersion }, this.locale))
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              Text(
+                (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
+                  ? '前往 GitHub 查看 Qmart Open Core 新版本发布页'
+                  : 'View new Qmart Open Core release on GitHub'
+              )
+                .fontSize(12)
+                .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+                .maxLines(2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            AppGalleryPillButton({
+              label: 'GitHub',
+              filled: true,
+              darkMode: this.darkMode,
+              onTap: () => {
+                this.openExternalUrl(this.selfUpdateRelease?.asset_url || 'https://github.com/llnode/qmart-open-core/releases');
+              }
+            })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(20)
+        }
+
+        // 3. Primary Tools & Preferences Grouped Card
+        Column({ space: 0 }) {
+          this.MeListRow(
+            $r('sys.symbol.bell'),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '更新推送通知 (MeoW / WebPush)' : 'Update Push Alerts (MeoW / WebPush)',
+            '',
+            () => {
+              this.showUpdatePushDialog = true;
+            }
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.square_stack_3d_fill'),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '开发者与社区志愿审核' : 'Developer & Volunteer Review',
+            this.devLoggedIn ? this.devDisplayName : '',
+            () => {
+              this.switchTab(2);
+              try {
+                this.tabController.changeIndex(2);
+              } catch (_) {}
+            }
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.arrow_clockwise'),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '检查 Open Core 版本更新' : 'Check Open Core Releases',
+            this.checkingUpdates ? '…' : (this.selfUpdateAvailable ? `v${this.selfUpdateVersion}` : ''),
+            () => this.handleCheckOpenCoreUpdatesNow()
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.gearshape'),
+            QmartI18n.t('settings', this.locale),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '外观 / 图标 / 24语言 / 匿名统计' : 'Appearance / Icons / Privacy',
+            () => this.openPage('pages/Settings')
+          )
+        }
+        .width('100%')
+        .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+        .borderRadius(20)
+
+        // 4. Compliance, Legal & Open-Source Governance Card
+        Column({ space: 0 }) {
+          this.MeListRow(
+            $r('sys.symbol.doc_text'),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'Qmart Open Core 使用条款' : 'Qmart Open Core Terms of Service',
+            '',
+            () => this.openExternalUrl('https://mart.qabc.net/open-core/terms')
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.checkmark_shield'),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'Qmart Open Core 隐私政策' : 'Qmart Open Core Privacy Policy',
+            '',
+            () => this.openExternalUrl('https://mart.qabc.net/open-core/privacy')
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.exclamationmark_circle'),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'DMCA / 权利人与下架申诉' : 'DMCA & Takedown Channel',
+            '',
+            () => this.openExternalUrl('https://mart.qabc.net/dmca')
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.link'),
+            'GitHub (Apache-2.0)',
+            'llnode/qmart-open-core',
+            () => this.openExternalUrl('https://github.com/llnode/qmart-open-core')
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.info_circle'),
+            QmartI18n.t('me_device_service', this.locale),
+            `${deviceInfo.productModel || this.effectiveDeviceKind()}`,
+            () => {
+              promptAction.showToast({ message: `Qmart Open Core 0.2.0 · API ${QmartApi.getBaseUrl()}` });
+            }
+          )
+        }
+        .width('100%')
+        .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+        .borderRadius(20)
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: this.isWideScreen() ? 860 : '100%' })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+      .padding({
+        left: 16,
+        right: 16,
+        top: this.statusBarInset + 64,
+        bottom: this.floatingTabBottomMargin() + this.tabHeight + 32
+      })
+    }
+    .align(Alignment.TopStart)
+    .width('100%')
+    .height('100%')
+    .scrollBar(BarState.Off)
+  }
+
+  @Builder
+  private DockTabItem(index: number, label: string, activeIcon: Resource, inactiveIcon: Resource, badgeCount: number = 0) {
+    Column({ space: this.tabHeight <= 48 ? 1 : 3 }) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        SymbolGlyph(this.currentTab === index ? activeIcon : inactiveIcon)
+          .fontSize(this.tabHeight <= 48 ? 20 : 22)
+          .fontColor([
+            this.currentTab === index
+              ? this.accentColor
+              : (this.darkMode ? '#9CA3AF' : '#6B7280')
+          ])
+        if (badgeCount > 0) {
+          Text(badgeCount > 99 ? '99+' : String(badgeCount))
+            .fontSize(9)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .backgroundColor('#EF4444')
+            .borderRadius(8)
+            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+            .margin({ right: -8, top: -4 })
+        }
+      }
+      if (this.tabHeight >= 52) {
+        Text(label)
+          .fontSize(10)
+          .fontWeight(this.currentTab === index ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(
+            this.currentTab === index
+              ? this.accentColor
+              : (this.darkMode ? '#9CA3AF' : '#6B7280')
+          )
+          .maxLines(1)
+      }
+    }
+    .width('100%')
+    .height(this.tabHeight)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  private floatingTabBottomMargin(): number {
+    // Sit cleanly just above the HarmonyOS gesture indicator bar (~8-13vp) without floating too high:
+    // ~22vp on phones (when indicator inset is ~28vp), ~8-14vp on car/PC/windowed mode.
+    if (this.navigationBottomInset > 0) {
+      return Math.max(this.isCompactWideLandscape() ? 8 : 16, Math.round(this.navigationBottomInset) - 6);
+    }
+    if (this.isCompactWideLandscape()) {
+      return 8;
+    }
+    return this.isWideScreen() ? 14 : 20;
+  }
+
+  private switchTab(index: number): void {
+    this.currentTab = index;
+    if (index === 0) {
+      if (this.exploreCards.length === 0) {
+        this.loadExplore();
+      }
+    } else if (index === 1) {
+      if (!this.appsHome && this.searchText.trim().length === 0) {
+        this.loadApps();
+      }
+    } else if (index === 2) {
+      this.syncDevSessionFromStore(true);
+    } else if (index === 3) {
+      this.loadRegionInfo();
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      AppThemeBackground()
+
+      // Full-bleed tab body scrolling beneath top header & native HarmonyOS API 26 Liquid Glass Tab Bar
+      if (this.currentTab === 0) {
+        this.ExploreTabView()
+      } else if (this.currentTab === 1) {
+        this.AppsTabView()
+      } else if (this.currentTab === 2) {
+        this.DeveloperUploadTabView()
+      } else {
+        this.MyTabView()
+      }
+
+      // Smooth feathered status-bar gradient blur (Qly/Qwitter style — NO opaque top header background!)
+      QmartStatusBarBlurOverlay({
+        statusBarInset: this.statusBarInset,
+        extraHeight: 50
+      })
+
+      // Completely transparent Top Floating Header (controls use Liquid Glass!)
+      Column() {
+        this.TopHeaderBar()
+      }
+      .width('100%')
+      .backgroundColor(Color.Transparent)
+
+      // TRUE HarmonyOS API 26 System Liquid Glass & Immersive Light Floating Tab Bar (Default 56vp, 48/56/64vp in Settings!)
+      if (this.tabBarMaterial !== undefined) {
+        Tabs({ barPosition: BarPosition.End, index: this.currentTab, controller: this.tabController }) {
+          TabContent() {}.tabBar(this.DockTabItem(0, QmartI18n.t('tab_explore', this.locale), $r('sys.symbol.compass_circle_fill'), $r('sys.symbol.compass_circle_fill'), 0))
+          TabContent() {}.tabBar(this.DockTabItem(1, QmartI18n.t('tab_apps', this.locale), $r('sys.symbol.bag_fill'), $r('sys.symbol.bag_fill'), 0))
+          TabContent() {}.tabBar(this.DockTabItem(2, QmartI18n.t('tab_upload', this.locale), $r('sys.symbol.square_stack_3d_fill'), $r('sys.symbol.square_stack_3d_fill'), 0))
+          TabContent() {}.tabBar(this.DockTabItem(3, QmartI18n.t('tab_me', this.locale), $r('sys.symbol.person_fill'), $r('sys.symbol.person_fill'), this.selfUpdateAvailable ? 1 : 0))
+        }
+        .width('100%')
+        .height(this.tabHeight + this.floatingTabBottomMargin() + 8)
+        .scrollable(false)
+        .animationMode(AnimationMode.NO_ANIMATION)
+        .animationDuration(0)
+        .barMode(BarMode.Fixed)
+        .barHeight(this.tabHeight)
+        .barOverlap(true)
+        .barFloatingStyle({
+          barWidth: {
+            smallBarWidth: this.floatingBarWidth(),
+            mediumBarWidth: this.floatingBarWidth(),
+            largeBarWidth: this.floatingBarWidth()
+          },
+          barSideMargin: 16,
+          barBottomMargin: this.floatingTabBottomMargin(),
+          maskHeight: 0,
+          maskColor: Color.Transparent,
+          systemMaterial: this.tabBarMaterial
+        })
+        .backgroundColor(Color.Transparent)
+        .barBackgroundColor(Color.Transparent)
+        .onChange((idx: number) => this.switchTab(idx))
+        .position({ x: 0, y: '100%' })
+        .translate({ y: '-100%' })
+        .hitTestBehavior(HitTestMode.Transparent)
+      } else {
+        // Fallback frosted floating pill bar when system liquid glass is disabled or unsupported
+        Row() {
+          Row({ space: 4 }) {
+            Column() {
+              this.DockTabItem(0, QmartI18n.t('tab_explore', this.locale), $r('sys.symbol.compass_circle_fill'), $r('sys.symbol.compass_circle_fill'), 0)
+            }.layoutWeight(1).onClick(() => this.switchTab(0))
+            Column() {
+              this.DockTabItem(1, QmartI18n.t('tab_apps', this.locale), $r('sys.symbol.bag_fill'), $r('sys.symbol.bag_fill'), 0)
+            }.layoutWeight(1).onClick(() => this.switchTab(1))
+            Column() {
+              this.DockTabItem(2, QmartI18n.t('tab_upload', this.locale), $r('sys.symbol.square_stack_3d_fill'), $r('sys.symbol.square_stack_3d_fill'), 0)
+            }.layoutWeight(1).onClick(() => this.switchTab(2))
+            Column() {
+              this.DockTabItem(3, QmartI18n.t('tab_me', this.locale), $r('sys.symbol.person_fill'), $r('sys.symbol.person_fill'), this.selfUpdateAvailable ? 1 : 0)
+            }.layoutWeight(1).onClick(() => this.switchTab(3))
+          }
+          .width(this.floatingBarWidth())
+          .height(this.tabHeight)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor(this.darkMode ? '#EB1C1C1E' : '#F2FFFFFF')
+          .borderRadius(Math.round(this.tabHeight / 2))
+          .border({ width: 0.8, color: this.darkMode ? '#2EFFFFFF' : '#1A000000' })
+          .shadow({ radius: 10, color: this.darkMode ? '#33000000' : '#14000000', offsetX: 0, offsetY: 3 })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ bottom: this.floatingTabBottomMargin() })
+        .position({ x: 0, y: '100%' })
+        .translate({ y: '-100%' })
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+
+      // Automatic Qmart Open Core GitHub Release Notice (opens GitHub Release page in browser only)
+      if (this.selfUpdatePromptOpen && this.selfUpdateRelease) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#80000000')
+            .onClick(() => {
+              this.selfUpdatePromptOpen = false;
+            })
+
+          Column({ space: 14 }) {
+            Row({ space: 10 }) {
+              Text(`Qmart Open Core v${this.selfUpdateRelease.version_name}`)
+                .fontSize(19)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                .layoutWeight(1)
+              QmartGlassButton({
+                symbol: $r('sys.symbol.xmark'),
+                fixedWidth: 32,
+                buttonHeight: 32,
+                iconSize: 15,
+                onTap: () => {
+                  this.selfUpdatePromptOpen = false;
+                }
+              })
+            }
+            .width('100%')
+
+            Text(
+              (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
+                ? '检测到 Qmart Open Core 在 GitHub 发布了新版本。本版本不包含内置侧载功能，点击下方前往 GitHub 发布页获取。'
+                : 'A newer Qmart Open Core release is available on GitHub. Open the official GitHub Releases page to view it.'
+            )
+              .fontSize(13.5)
+              .lineHeight(21)
+              .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
+              .width('100%')
+
+            QmartGlassButton({
+              label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '前往 GitHub 查看发布页' : 'Open GitHub Releases',
+              filled: true,
+              fillWidth: true,
+              buttonHeight: 44,
+              fontSize: 14.5,
+              onTap: () => {
+                this.selfUpdatePromptOpen = false;
+                this.openExternalUrl(this.selfUpdateRelease?.asset_url || 'https://github.com/llnode/qmart-open-core/releases');
+              }
+            })
+          }
+          .width('calc(100% - 40vp)')
+          .constraintSize({ maxWidth: 420 })
+          .padding(20)
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(24)
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      if (this.showUpdatePushDialog) {
+        UpdatePushDialog({
+          onClose: () => {
+            this.showUpdatePushDialog = false;
+          }
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
+    .backgroundColor(this.darkMode ? '#000000' : '#F1F3F5')
+    .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+      const w = Number(size.width);
+      const h = Number(size.height);
+      if (w > 200 && Math.abs(w - this.windowWidth) > 2) {
+        AppStorage.setOrCreate<number>('windowWidth', w);
+      }
+      if (h > 200 && Math.abs(h - this.viewportHeight) > 2) {
+        this.viewportHeight = h;
+      }
+      if (h > 200 && Math.abs(h - this.windowHeight) > 2) {
+        AppStorage.setOrCreate<number>('windowHeight', h);
+      }
+    })
+  }
+}

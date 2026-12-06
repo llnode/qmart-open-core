@@ -718,6 +718,7 @@ def get_explore_card_story(
         theme=theme,
         mode=mode,
         lang=loc,
+        open_core=is_open_core,
     )
     return ExploreCardStoryOut(**payload)
 

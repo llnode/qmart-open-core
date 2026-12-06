@@ -4,10 +4,11 @@
     "type": "entry",
     "description": "$string:module_desc",
     "mainElement": "EntryAbility",
-    "deviceTypes": ["phone", "tablet", "2in1"],
+    "deviceTypes": ["phone", "tablet", "2in1", "tv", "car"],
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
+    "metadata": [{ "name": "ohos.arkui.UIMaterial.state", "value": "enable" }],
     "abilities": [
       {
         "name": "EntryAbility",
@@ -21,7 +22,16 @@
         "launchType": "singleton",
         "orientation": "follow_desktop",
         "supportWindowMode": ["fullscreen", "split", "floating"],
+        "preferMultiWindowOrientation": "landscape_auto",
+        "metadata": [
+          { "name": "ohos.ability.window.supportWindowModeInFreeMultiWindow", "value": "fullscreen,split,floating" }
+        ],
         "skills": [
+          {
+            "actions": ["ohos.want.action.viewData"],
+            "entities": ["entity.system.browsable", "entity.system.default"],
+            "uris": [{ "scheme": "qmart-opencore" }]
+          },
           {
             "entities": ["entity.system.home"],
             "actions": ["action.system.home"]
@@ -30,7 +40,8 @@
       }
     ],
     "requestPermissions": [
-      { "name": "ohos.permission.INTERNET" }
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.GET_NETWORK_INFO" }
     ]
   }
 }

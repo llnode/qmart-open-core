@@ -1,7 +1,10 @@
 {
   "src": [
-    "pages/OpenCoreHome",
-    "pages/OpenCoreDetail",
-    "pages/OpenCoreSettings"
+    "pages/QmartHome",
+    "pages/QmartDetail",
+    "pages/QmartCategory",
+    "pages/QmartRanking",
+    "pages/QmartStoryDetail",
+    "pages/Settings"
   ]
 }

@@ -1,7 +1,16 @@
 {
   "string": [
-    { "name": "module_desc", "value": "Qmart Open Core Apache-2.0 Open Catalog" },
-    { "name": "EntryAbility_desc", "value": "Qmart Open Core Entry" },
-    { "name": "EntryAbility_label", "value": "Qmart Open Core" }
+    {
+      "name": "module_desc",
+      "value": "Qmart Open Core 开源鸿蒙应用目录"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Qmart Open Core 开源合规应用目录（仅跳转官方 AppGallery / AppTest）"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Qmart Open Core"
+    }
   ]
 }

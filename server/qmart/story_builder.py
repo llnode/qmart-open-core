@@ -278,6 +278,7 @@ def _render_app_download_row(
     base_url: str,
     mode: str,
     lang: str = "zh-Hans",
+    open_core: bool = False,
 ) -> str:
     """Render a clean Qmart native App List Row (matches Apps tab & Detail shelves — NO nested card!)."""
     loc = normalize_lang(lang)
@@ -315,8 +316,22 @@ def _render_app_download_row(
         icon_html = f'<div class="app-row-icon app-row-icon-fallback">{initial}</div>'
 
     detail_href = f"qmart://app/{html.escape(app.slug)}" if mode == "native" else f"/apps/{html.escape(app.slug)}"
-    install_href = f"qmart://install/{html.escape(app.slug)}" if mode == "native" else f"/apps/{html.escape(app.slug)}#install"
-    install_lbl = html.escape(ui_t("install", loc))
+    if open_core:
+        ag_url = (getattr(app, "appgallery_url", None) or "").strip()
+        at_url = (getattr(app, "apptest_url", None) or "").strip()
+        is_zh_lbl = loc in ("zh-Hans", "zh-Hant")
+        if ag_url:
+            install_lbl = "AppGallery"
+            install_href = f"qmart://install/{html.escape(app.slug)}" if mode == "native" else html.escape(ag_url)
+        elif at_url:
+            install_lbl = "邀测" if is_zh_lbl else "AppTest"
+            install_href = f"qmart://install/{html.escape(app.slug)}" if mode == "native" else html.escape(at_url)
+        else:
+            install_lbl = "查看" if is_zh_lbl else "View"
+            install_href = detail_href
+    else:
+        install_href = f"qmart://install/{html.escape(app.slug)}" if mode == "native" else f"/apps/{html.escape(app.slug)}#install"
+        install_lbl = html.escape(ui_t("install", loc))
 
     return f"""
     <div class="app-list-row">
@@ -446,6 +461,7 @@ def _expand_custom_story_tokens(
     base_url: str,
     mode: str,
     lang: str = "zh-Hans",
+    open_core: bool = False,
 ) -> str:
     loc = normalize_lang(lang)
     by_key: dict[str, AppListing] = {}
@@ -457,7 +473,7 @@ def _expand_custom_story_tokens(
         app = by_key.get(m.group(1).strip().lower())
         if not app:
             return ""
-        return _render_app_download_row(app, base_url=base_url, mode=mode, lang=loc)
+        return _render_app_download_row(app, base_url=base_url, mode=mode, lang=loc, open_core=open_core)
 
     def _replace_shots(m: re.Match[str]) -> str:
         app = by_key.get(m.group(1).strip().lower())
@@ -520,6 +536,7 @@ def _render_dynamic_app_section(
     base_url: str,
     mode: str,
     lang: str = "zh-Hans",
+    open_core: bool = False,
 ) -> str:
     """Build a deeply individualized, non-templated story section for an app in the requested language."""
     loc = normalize_lang(lang)
@@ -656,7 +673,7 @@ def _render_dynamic_app_section(
             f'<p class="app-meta-footnote">{html.escape(" · ".join(meta_bits))}{sep_end}</p>'
         )
 
-    parts.append(_render_app_download_row(app, base_url=base_url, mode=mode, lang=loc))
+    parts.append(_render_app_download_row(app, base_url=base_url, mode=mode, lang=loc, open_core=open_core))
     return f'<section class="story-section">{"".join(parts)}</section>'
 
 
@@ -706,6 +723,7 @@ def build_explore_story_html(
     mode: str = "native",
     base_url: str | None = None,
     lang: str = "zh-Hans",
+    open_core: bool = False,
 ) -> dict[str, Any]:
     """Build a frameless, magazine-quality HTML5 editorial story page localized to `lang`."""
     loc = normalize_lang(lang)
@@ -753,10 +771,11 @@ def build_explore_story_html(
             base_url=resolved_base,
             mode=mode,
             lang=loc,
+            open_core=open_core,
         )
         if "app-list-row" not in body_sections_html and apps:
             rows_tail = "".join(
-                _render_app_download_row(a, base_url=resolved_base, mode=mode, lang=loc) for a in apps
+                _render_app_download_row(a, base_url=resolved_base, mode=mode, lang=loc, open_core=open_core) for a in apps
             )
             body_sections_html += f'<div class="app-tail-group">{rows_tail}</div>'
     else:
@@ -787,6 +806,7 @@ def build_explore_story_html(
                     base_url=resolved_base,
                     mode=mode,
                     lang=loc,
+                    open_core=open_core,
                 )
             )
         if not apps and card.card_type == "editorial_banner":

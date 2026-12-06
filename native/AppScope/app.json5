@@ -2,9 +2,34 @@
   "app": {
     "bundleName": "org.qmart.opencore",
     "vendor": "qmart",
-    "versionCode": 100001,
-    "versionName": "0.1.0",
+    "versionCode": 100002,
+    "versionName": "0.2.0",
     "icon": "$media:app_icon",
-    "label": "$string:app_name"
+    "label": "$string:app_name",
+    "alternateIcons": [
+      { "name": "pearl_sunset_orange", "icon": "$media:app_icon_02" },
+      { "name": "pearl_champagne",     "icon": "$media:app_icon_03" },
+      { "name": "pearl_cyber_blue",    "icon": "$media:app_icon_04" },
+      { "name": "pearl_emerald_cyan",  "icon": "$media:app_icon_05" },
+      { "name": "pearl_sakura_violet", "icon": "$media:app_icon_06" },
+      { "name": "pearl_aurora",        "icon": "$media:app_icon_07" },
+      { "name": "pearl_sunset",        "icon": "$media:app_icon_08" },
+      { "name": "chrome_mercury",      "icon": "$media:app_icon_09" },
+      { "name": "chrome_gold",         "icon": "$media:app_icon_10" },
+      { "name": "chrome_crimson",      "icon": "$media:app_icon_11" },
+      { "name": "chrome_cobalt",       "icon": "$media:app_icon_12" },
+      { "name": "chrome_amber_rose",   "icon": "$media:app_icon_13" },
+      { "name": "chrome_mint_teal",    "icon": "$media:app_icon_14" },
+      { "name": "chrome_nebula",       "icon": "$media:app_icon_15" },
+      { "name": "chrome_prism",        "icon": "$media:app_icon_16" },
+      { "name": "ring_obsidian",       "icon": "$media:app_icon_17" },
+      { "name": "ring_amber",          "icon": "$media:app_icon_18" },
+      { "name": "ring_sapphire",       "icon": "$media:app_icon_19" },
+      { "name": "ring_gold_bronze",    "icon": "$media:app_icon_20" },
+      { "name": "ring_ice_violet",     "icon": "$media:app_icon_21" },
+      { "name": "ring_jade_blue",      "icon": "$media:app_icon_22" },
+      { "name": "ring_aurora_tri",     "icon": "$media:app_icon_23" },
+      { "name": "ring_harmony_tri",    "icon": "$media:app_icon_24" }
+    ]
   }
 }

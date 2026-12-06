@@ -26,7 +26,7 @@
 
 - `server/` — FastAPI + SQLAlchemy Open Core catalog backend (`QMART_EDITION=open_core`, IP regional filter, pure-Python RS256 GitHub Actions OIDC claim endpoint `/api/v1/claims/oidc`, DMCA/EU DSA takedown workflow `/api/v1/takedowns`, 7-day telemetry IP auto-purge).
 - `web/` — Next.js storefront, bilingual Open Core Terms (`/open-core/terms`), Privacy (`/open-core/privacy`), and DMCA portal (`/dmca`).
-- `native/` — Pure-ArkTS HarmonyOS / OpenHarmony client (`org.qmart.opencore`) using only `ohos.permission.INTERNET`, zero native signing libraries, IP-filtered AppGallery/AppTest redirection, crowdsourced release checks, and privacy controls.
+- `native/` — Pure-ArkTS HarmonyOS / OpenHarmony client (`org.qmart.opencore`) sharing the full 4-tab storefront UI (`Explore`, `Apps`, `Developer`, `Me`, Liquid Glass floating tab bar, 24 languages, 24 selectable icons, responsive Phone/Tablet/2-in-1 layouts), using only `ohos.permission.INTERNET` and `ohos.permission.GET_NETWORK_INFO`, zero native `.so` or signing libraries, IP-filtered AppGallery/AppTest redirection, crowdsourced release checks, and privacy controls.
 - `.github/workflows/qmart-open-core-publish.yml` — Reusable zero-secret GitHub Actions OIDC workflow for open-source maintainers to claim their app and sync regional AppGallery/AppTest metadata.
 
 ## Zero-Secret Developer Claim & Sync via GitHub Actions OIDC
