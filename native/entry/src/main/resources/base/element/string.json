@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "Qmart Open Core Apache-2.0 Open Catalog" },
+    { "name": "EntryAbility_desc", "value": "Qmart Open Core Entry" },
+    { "name": "EntryAbility_label", "value": "Qmart Open Core" }
+  ]
+}

@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+node_modules/
+.next/
+.hvigor/
+oh_modules/
+entry/build/
+build/
+.DS_Store
+*.log
+.env

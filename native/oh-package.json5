@@ -1,0 +1,8 @@
+{
+  "modelVersion": "26.0.0",
+  "name": "qmart-open-core",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "dependencies": {},
+  "devDependencies": {}
+}

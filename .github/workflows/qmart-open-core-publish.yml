@@ -1,0 +1,96 @@
+name: Qmart Open Core OIDC Claim & Publish
+
+on:
+  workflow_call:
+    inputs:
+      app_slug:
+        description: "Target app slug in Qmart Open Core"
+        required: true
+        type: string
+      api_base:
+        description: "Qmart Open Core API base URL"
+        required: false
+        default: "https://mart.qabc.net"
+        type: string
+      audience:
+        description: "GitHub OIDC audience"
+        required: false
+        default: "qmart-open-core"
+        type: string
+      tag_name:
+        description: "Release tag to sync (defaults to github.ref_name on tag/release events)"
+        required: false
+        default: ""
+        type: string
+      appgallery_url:
+        description: "Official Huawei AppGallery URL (optional)"
+        required: false
+        default: ""
+        type: string
+      apptest_url:
+        description: "Official Huawei AppTest URL (optional)"
+        required: false
+        default: ""
+        type: string
+      appgallery_regions:
+        description: "Comma-separated AppGallery regions (e.g. GLOBAL, CN, OVERSEAS, CN,HK,SG)"
+        required: false
+        default: ""
+        type: string
+      apptest_regions:
+        description: "Comma-separated AppTest regions (e.g. GLOBAL, CN, OVERSEAS)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  oidc-claim-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request GitHub OIDC JWT and sync with Qmart Open Core
+        env:
+          API_BASE: ${{ inputs.api_base }}
+          AUDIENCE: ${{ inputs.audience }}
+          APP_SLUG: ${{ inputs.app_slug }}
+          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
+          APPGALLERY_URL: ${{ inputs.appgallery_url }}
+          APPTEST_URL: ${{ inputs.apptest_url }}
+          APPGALLERY_REGIONS: ${{ inputs.appgallery_regions }}
+          APPTEST_REGIONS: ${{ inputs.apptest_regions }}
+        run: |
+          OIDC_TOKEN=$(curl -fsSL \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${AUDIENCE}" \
+            | python3 -c "import json,sys; print(json.load(sys.stdin)['value'])")
+
+          PAYLOAD=$(python3 - <<'PY'
+          import json, os
+          def split_regions(raw):
+              vals = [x.strip().upper() for x in raw.replace(";", ",").split(",") if x.strip()]
+              return vals if vals else None
+          body = {
+              "app_slug": os.environ["APP_SLUG"],
+              "oidc_token": os.environ["OIDC_TOKEN"],
+          }
+          if os.environ.get("TAG_NAME"):
+              body["tag_name"] = os.environ["TAG_NAME"]
+          if os.environ.get("APPGALLERY_URL"):
+              body["appgallery_url"] = os.environ["APPGALLERY_URL"]
+          if os.environ.get("APPTEST_URL"):
+              body["apptest_url"] = os.environ["APPTEST_URL"]
+          if os.environ.get("APPGALLERY_REGIONS"):
+              body["appgallery_regions"] = split_regions(os.environ["APPGALLERY_REGIONS"])
+          if os.environ.get("APPTEST_REGIONS"):
+              body["apptest_regions"] = split_regions(os.environ["APPTEST_REGIONS"])
+          print(json.dumps(body))
+          PY
+          )
+
+          curl -fsSL -X POST \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "${API_BASE%/}/api/v1/claims/oidc"

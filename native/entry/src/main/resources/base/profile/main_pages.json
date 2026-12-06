@@ -1,0 +1,7 @@
+{
+  "src": [
+    "pages/OpenCoreHome",
+    "pages/OpenCoreDetail",
+    "pages/OpenCoreSettings"
+  ]
+}
