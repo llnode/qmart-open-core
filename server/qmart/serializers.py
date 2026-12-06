@@ -33,15 +33,35 @@ def normalize_huawei_store_url(raw: str | None) -> str | None:
     return None
 
 
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.S)
+_PLACEHOLDER_URL_MARKERS = (
+    "id=com.example.",
+    "id=org.example.",
+    "id=your.",
+    "id=your_",
+    "example.app",
+    "...",
+    "<",
+    ">",
+)
+
+
+def _is_placeholder_store_url(url: str) -> bool:
+    low = url.lower()
+    return any(marker in low for marker in _PLACEHOLDER_URL_MARKERS)
+
+
 def extract_huawei_store_links(text: str | None) -> tuple[str | None, str | None]:
     """Extract verified Huawei AppGallery detail URL and AppTest invite URL from app text."""
     if not text:
         return None, None
+    # Ignore example/template URLs inside fenced markdown code blocks
+    scrubbed = _FENCED_CODE_RE.sub("", text)
     appgallery_url: str | None = None
     apptest_url: str | None = None
-    for match in _URL_RE.findall(text):
+    for match in _URL_RE.findall(scrubbed):
         cleaned = normalize_huawei_store_url(match)
-        if not cleaned:
+        if not cleaned or _is_placeholder_store_url(cleaned):
             continue
         low = cleaned.lower()
         if "appgallery.huawei.com" not in low:

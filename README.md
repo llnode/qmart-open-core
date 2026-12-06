@@ -46,8 +46,9 @@ jobs:
     uses: llnode/qmart-open-core/.github/workflows/qmart-open-core-publish.yml@main
     with:
       app_slug: your-app-slug
-      appgallery_url: "https://appgallery.huawei.com/app/detail?id=com.example.app"
-      appgallery_regions: "GLOBAL"
+      # Optional: provide your real Huawei AppGallery / AppTest URL once published
+      # appgallery_url: "<your-appgallery-detail-url>"
+      # appgallery_regions: "GLOBAL"
 ```
 
 ## Legal & Governance
