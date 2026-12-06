@@ -8,7 +8,7 @@
 
 ## Architectural Boundaries
 
-**Qmart Open Core** is strictly separated from signing and sideloading tools so it can operate lawfully worldwide and align with open-source foundation governance:
+**Qmart Open Core** focuses strictly on open-source application discovery and metadata stewardship, separated cleanly from signing and sideloading tools:
 
 | Capability | Qmart Open Core (`org.qmart.opencore`) |
 | --- | --- |

@@ -39,10 +39,6 @@ Significant architectural, privacy, regional-filtering, or governance changes re
 - Backward-compatibility and security implications.
 - Open community comment window of at least 7 calendar days.
 
-## 4. Open Foundation Alignment
-
-This governance model, Apache-2.0 licensing, DCO enforcement, and neutral moderation architecture are intentionally structured to support future contribution to or collaboration with vendor-neutral open-source foundations such as the **Eclipse Foundation (Oniro Working Group)** or the **OpenAtom Foundation**.
-
-## 5. Code of Conduct & Transparency
+## 4. Code of Conduct & Transparency
 
 All maintainers and volunteers must act in good faith, avoid conflicts of interest, document moderation decisions in the immutable audit log, and uphold a welcoming, harassment-free environment.
