@@ -66,23 +66,33 @@ interface ExploreWideRow {
 }
 
 function isHeroVisualCardType(cardType: string): boolean {
-  return cardType === 'hero_story' || cardType === 'hero_multi_dock' || cardType === 'spotlight_app';
+  return cardType === 'hero_story' || cardType === 'hero_multi_dock' || cardType === 'spotlight_app' || cardType === 'video_spotlight';
 }
 
 function isFullWidthWideCardType(cardType: string): boolean {
   return cardType === 'screenshot_showcase' || cardType === 'horizontal_carousel' || cardType === 'editorial_banner';
 }
 
+function isCompactWideCardType(cardType: string): boolean {
+  return cardType === 'compact_app_card';
+}
+
+function isTallPairWideCardType(cardType: string): boolean {
+  return cardType === 'app_list_shelf' || cardType === 'collection_grid' || cardType === 'two_column_pair' || cardType === 'rank_chart';
+}
+
 /**
  * Packs Explore cards into uniform-height AppGallery PC/Tablet rows so cards never leave jagged vertical holes:
- * - Visual Hero cards (`hero_story`, `hero_multi_dock`, `spotlight_app`) pair 2-up (or 3-up on ultra-wide >= 1150vp) at equal 352vp height.
- * - Wide showcase cards (`screenshot_showcase`, `horizontal_carousel`, `editorial_banner`) span full 100% width cleanly.
- * - Grouped list / dual / collection cards (`app_list_shelf`, `rank_chart`, `collection_grid`, `two_column_pair`) pair 2-up at equal 374vp height.
+ * - Visual Hero cards (`hero_story`, `hero_multi_dock`, `spotlight_app`, `video_spotlight`) pair 2-up (or 3-up on ultra-wide >= 1180vp) at equal 352vp height.
+ * - Compact single-app banners (`compact_app_card`) pair only with other compact cards 2-up (or span 100% width solo) at 178vp height.
+ * - Wide showcase cards (`screenshot_showcase`, `horizontal_carousel`, `editorial_banner`, or unknown fallback cards) span full 100% width cleanly.
+ * - Grouped list / dual / collection cards (`app_list_shelf`, `rank_chart`, `collection_grid`, `two_column_pair`) pair 2-up at equal 420vp height.
  */
 function buildWideExploreRows(cards: QmartExploreCard[], winWidth: number): ExploreWideRow[] {
   const rows: ExploreWideRow[] = [];
   const heroCols = winWidth >= 1180 ? 3 : 2;
   let heroBuf: QmartExploreCard[] = [];
+  let compactBuf: QmartExploreCard[] = [];
   let pairBuf: QmartExploreCard[] = [];
 
   const flushHero = (): void => {
@@ -97,6 +107,18 @@ function buildWideExploreRows(cards: QmartExploreCard[], winWidth: number): Expl
       heroBuf = heroBuf.slice(take);
       rows.push({
         rowKey: `hero-${slice.map((c: QmartExploreCard) => String(c.id)).join('_')}`,
+        fixedHeight: 0,
+        cards: slice
+      });
+    }
+  };
+
+  const flushCompact = (): void => {
+    while (compactBuf.length > 0) {
+      const slice = compactBuf.slice(0, 2);
+      compactBuf = compactBuf.slice(2);
+      rows.push({
+        rowKey: `compact-${slice.map((c: QmartExploreCard) => String(c.id)).join('_')}`,
         fixedHeight: 0,
         cards: slice
       });
@@ -118,10 +140,26 @@ function buildWideExploreRows(cards: QmartExploreCard[], winWidth: number): Expl
   for (let i = 0; i < cards.length; i++) {
     const c = cards[i];
     if (isHeroVisualCardType(c.card_type)) {
+      flushCompact();
       flushPair();
       heroBuf.push(c);
+    } else if (isCompactWideCardType(c.card_type)) {
+      flushHero();
+      flushPair();
+      compactBuf.push(c);
+      if (compactBuf.length >= 2) {
+        flushCompact();
+      }
+    } else if (isTallPairWideCardType(c.card_type)) {
+      flushHero();
+      flushCompact();
+      pairBuf.push(c);
+      if (pairBuf.length >= 2) {
+        flushPair();
+      }
     } else if (isFullWidthWideCardType(c.card_type)) {
       flushHero();
+      flushCompact();
       flushPair();
       rows.push({
         rowKey: `full-${c.id}`,
@@ -130,13 +168,17 @@ function buildWideExploreRows(cards: QmartExploreCard[], winWidth: number): Expl
       });
     } else {
       flushHero();
-      pairBuf.push(c);
-      if (pairBuf.length >= 2) {
-        flushPair();
-      }
+      flushCompact();
+      flushPair();
+      rows.push({
+        rowKey: `full-${c.id}`,
+        fixedHeight: 0,
+        cards: [c]
+      });
     }
   }
   flushHero();
+  flushCompact();
   flushPair();
   return rows;
 }

@@ -2078,6 +2078,7 @@ export struct VideoSpotlightCard {
 @Component
 export struct CompactAppCard {
   @Prop card: QmartExploreCard;
+  @Prop fixedHeight: number = 0;
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('windowWidth') windowWidth: number = 412;
   @StorageProp('windowHeight') windowHeight: number = 820;
@@ -2118,8 +2119,9 @@ export struct CompactAppCard {
     if (urls.length === 0) {
       return [];
     }
+    const tileCount = this.isWide() ? 16 : 6;
     const filled: string[] = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < tileCount; i++) {
       filled.push(urls[i % urls.length]);
     }
     return filled;
@@ -2283,7 +2285,7 @@ export struct CompactAppCard {
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
-    .height(this.isWide() ? 178 : 164)
+    .height(this.fixedHeight > 0 ? this.fixedHeight : (this.isWide() ? 178 : 164))
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
     .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E293B'))
@@ -2318,7 +2320,7 @@ export struct ExploreCardSection {
       } else if (this.card.card_type === 'video_spotlight') {
         VideoSpotlightCard({ card: this.card, onOpenApp: this.onOpenApp, onOpenStory: this.onOpenStory, onAction: this.onAction })
       } else if (this.card.card_type === 'compact_app_card') {
-        CompactAppCard({ card: this.card, onOpenApp: this.onOpenApp, onAction: this.onAction })
+        CompactAppCard({ card: this.card, fixedHeight: this.fixedHeight, onOpenApp: this.onOpenApp, onAction: this.onAction })
       } else if (this.card.card_type === 'spotlight_app') {
         SpotlightAppCard({ card: this.card, onOpenApp: this.onOpenApp, onOpenStory: this.onOpenStory, onAction: this.onAction })
       } else if (this.card.card_type === 'screenshot_showcase') {

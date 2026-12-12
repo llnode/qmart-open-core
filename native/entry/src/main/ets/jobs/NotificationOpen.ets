@@ -150,7 +150,12 @@ export class NotificationOpen {
   private static routing: boolean = false;
 
   static receive(want: Want): boolean {
-    const uri = String(want.uri ?? '');
+    let uri = String(want.uri ?? '').trim();
+    if (uri.length === 0 && want.parameters) {
+      const params = want.parameters as Record<string, Object>;
+      const candidate = params['targetUrl'] ?? params['url'] ?? params['deep_link'] ?? params['target_url'] ?? '';
+      uri = String(candidate ?? '').trim();
+    }
     const target = NotificationTarget.parse(uri);
     if (!target) {
       return false;

@@ -1220,7 +1220,7 @@ def build_explore_story_html(
   .hero-copy {{
     position: relative;
     z-index: 2;
-    max-width: 960px;
+    max-width: 768px;
     width: 100%;
     margin: 0 auto;
     padding: 136px 24px 30px;
@@ -1266,12 +1266,23 @@ def build_explore_story_html(
   }}
   .lead-paragraph,
   .article-shell p,
+  .article-shell h1,
+  .article-shell h2,
+  .article-shell h3,
+  .article-shell h4,
+  .article-shell ul,
+  .article-shell ol,
+  .article-shell blockquote,
+  .article-shell pre,
+  .article-shell hr,
+  .article-shell figure:not(.ui-slice),
   .app-heading,
   .story-whisper,
   .editorial-accent,
   .feature-list,
   .story-divider,
   .app-list-row,
+  .app-tail-group,
   .story-footer {{
     max-width: 720px;
     margin-left: auto;
@@ -1292,8 +1303,9 @@ def build_explore_story_html(
   .story-section {{
     margin: 0 0 16px;
   }}
+  .article-shell h2,
   .app-heading {{
-    margin-top: 0;
+    margin-top: 38px;
     margin-bottom: 16px;
     font-family: var(--font-latin);
     font-size: clamp(22px, 2.7vw, 28px);
@@ -1301,6 +1313,55 @@ def build_explore_story_html(
     font-weight: 700;
     color: var(--ink);
     letter-spacing: -0.01em;
+  }}
+  .story-section > .app-heading:first-child,
+  .story-divider + .app-heading {{
+    margin-top: 0;
+  }}
+  .article-shell h3 {{
+    margin-top: 28px;
+    margin-bottom: 12px;
+    font-family: var(--font-latin);
+    font-size: clamp(18px, 2.1vw, 22px);
+    line-height: 1.38;
+    font-weight: 700;
+    color: var(--ink);
+  }}
+  .article-shell h4 {{
+    margin-top: 22px;
+    margin-bottom: 10px;
+    font-size: 16.5px;
+    line-height: 1.45;
+    font-weight: 600;
+    color: var(--ink);
+  }}
+  .article-shell ul:not(.feature-list),
+  .article-shell ol {{
+    margin-top: 16px;
+    margin-bottom: 22px;
+    padding-left: 22px;
+    color: var(--body);
+  }}
+  .article-shell blockquote {{
+    margin-top: 24px;
+    margin-bottom: 24px;
+    padding: 4px 0 4px 18px;
+    border-left: 2.5px solid var(--accent);
+    color: var(--ink);
+  }}
+  .article-shell pre {{
+    margin-top: 20px;
+    margin-bottom: 20px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--hairline);
+    overflow-x: auto;
+  }}
+  .article-shell hr {{
+    border: 0;
+    border-top: 1px solid var(--hairline);
+    margin-top: 40px;
+    margin-bottom: 32px;
   }}
   /* Standard Chinese body prose uses crisp native system default font */
   .article-shell p {{
@@ -1439,7 +1500,7 @@ def build_explore_story_html(
 
   /* Native Qmart App List Row at end of each app story (matches Apps tab & Detail shelves) */
   .app-list-row {{
-    margin: 26px 0 8px;
+    margin: 26px auto 8px;
     padding: 14px 0;
     border-top: 1px solid var(--hairline);
     border-bottom: 1px solid var(--hairline);

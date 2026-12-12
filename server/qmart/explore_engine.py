@@ -321,7 +321,7 @@ def build_algorithmic_explore_cards(
         slot_card_type = (
             "video_spotlight" if (idx == 0 and slot_video_url)
             else "hero_story" if idx == 0
-            else "compact_app_card"
+            else ("spotlight_app" if device in ("tablet", "pc_2in1") else "compact_app_card")
         )
         cards.append(
             ExploreCardOut(
