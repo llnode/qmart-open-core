@@ -1,13 +1,23 @@
+/**
+ * Qmart Open Core — Category Full Ranking Chart Page.
+ *
+ * Displays up to 100 ranked apps for a category (switchable between Top Downloads
+ * and Top Rated) using a virtualized `LazyForEach` list, with one-tap navigation to
+ * official Huawei AppGallery / AppTest channels or the in-app detail screen.
+ */
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { AppGalleryPillButton, QmartAppIcon } from '../components/ExploreComponents';
 import { QmartGlassButton } from '../components/QmartGlassButton';
+import { isQmartPc2in1Device, QMART_PC_DECOR_RIGHT_INSET, QmartPcShell, safeQmartBack } from '../components/QmartPcSidebar';
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
 import { VerifiedShieldIcon } from '../components/StoreShelves';
 import { LazyListDataSource } from '../data/LazyListDataSource';
 import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
 import { QmartApi, QmartAppSummary } from '../data/QmartApi';
+import { QMART_DEFAULT_ACCENT } from '../data/QmartAppearance';
 import { QmartI18n } from '../data/QmartI18n';
+import { errorText } from '../jobs/ErrorText';
 
 interface RankingRouteParams {
   category?: string;
@@ -24,6 +34,7 @@ interface RankedAppRow {
 struct QmartRanking {
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
   @StorageProp('statusBarInset') statusBarInset: number = 38;
   @StorageProp('navigationBottomInset') navigationBottomInset: number = 20;
 
@@ -36,8 +47,11 @@ struct QmartRanking {
   @State errorText: string = '';
 
   private rankDataSource: LazyListDataSource<RankedAppRow> = new LazyListDataSource<RankedAppRow>();
+  private loadToken: number = 0;
+  private disposed: boolean = false;
 
   aboutToAppear(): void {
+    this.disposed = false;
     const params = this.getUIContext().getRouter().getParams() as RankingRouteParams | undefined;
     if (params?.category && params.category.length > 0) {
       this.categoryName = params.category;
@@ -50,11 +64,27 @@ struct QmartRanking {
     this.loadRanking();
   }
 
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.loadToken += 1;
+  }
+
+  onBackPress(): boolean {
+    safeQmartBack(this.getUIContext());
+    return true;
+  }
+
   private async loadRanking(): Promise<void> {
+    const token = ++this.loadToken;
+    const requestedBy = this.rankBy;
     this.loading = true;
     this.errorText = '';
     try {
-      const list = await QmartApi.getCategoryRanking(this.categoryName, this.rankBy, 'all', 100);
+      const raw = await QmartApi.getCategoryRanking(this.categoryName, requestedBy, 'all', 100);
+      if (this.disposed || token !== this.loadToken || this.rankBy !== requestedBy) {
+        return;
+      }
+      const list = OpenCoreStoreActions.filterEligibleApps(raw);
       const rows: RankedAppRow[] = [];
       for (let i = 0; i < list.length; i++) {
         rows.push({ rank: i + 1, app: list[i] });
@@ -62,9 +92,13 @@ struct QmartRanking {
       this.appsCount = rows.length;
       this.rankDataSource.setItems(rows);
     } catch (err) {
-      this.errorText = QmartI18n.tf('rank_load_failed', { 'err': String(err) }, this.locale);
+      if (!this.disposed && token === this.loadToken) {
+        this.errorText = QmartI18n.tf('rank_load_failed', { 'err': errorText(err) }, this.locale);
+      }
     } finally {
-      this.loading = false;
+      if (!this.disposed && token === this.loadToken) {
+        this.loading = false;
+      }
     }
   }
 
@@ -72,8 +106,8 @@ struct QmartRanking {
     this.getUIContext().getRouter().pushUrl({
       url: 'pages/QmartDetail',
       params: { slug: slug }
-    }).catch((err: Error) => {
-      promptAction.showToast({ message: QmartI18n.tf('open_detail_failed', { 'err': err.message }, this.locale) });
+    }).catch((err: Object) => {
+      promptAction.showToast({ message: QmartI18n.tf('open_detail_failed', { 'err': errorText(err) }, this.locale) });
     });
   }
 
@@ -101,8 +135,8 @@ struct QmartRanking {
       }
       .layoutWeight(1)
       .height(38)
-      .backgroundColor(this.rankBy === 'downloads' ? '#0A59F7' : (this.darkMode ? '#1C1C1E' : Color.White))
-      .border({ width: 0.6, color: this.rankBy === 'downloads' ? '#0A59F7' : (this.darkMode ? '#2C2C2E' : '#1A000000') })
+      .backgroundColor(this.rankBy === 'downloads' ? this.accentColor : (this.darkMode ? '#1C1C1E' : Color.White))
+      .border({ width: 0.6, color: this.rankBy === 'downloads' ? this.accentColor : (this.darkMode ? '#2C2C2E' : '#1A000000') })
       .onClick(() => {
         if (this.rankBy !== 'downloads') {
           this.rankBy = 'downloads';
@@ -118,8 +152,8 @@ struct QmartRanking {
       }
       .layoutWeight(1)
       .height(38)
-      .backgroundColor(this.rankBy === 'rating' ? '#0A59F7' : (this.darkMode ? '#1C1C1E' : Color.White))
-      .border({ width: 0.6, color: this.rankBy === 'rating' ? '#0A59F7' : (this.darkMode ? '#2C2C2E' : '#1A000000') })
+      .backgroundColor(this.rankBy === 'rating' ? this.accentColor : (this.darkMode ? '#1C1C1E' : Color.White))
+      .border({ width: 0.6, color: this.rankBy === 'rating' ? this.accentColor : (this.darkMode ? '#2C2C2E' : '#1A000000') })
       .onClick(() => {
         if (this.rankBy !== 'rating') {
           this.rankBy = 'rating';
@@ -131,7 +165,9 @@ struct QmartRanking {
   }
 
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
+    Column() {
+      QmartPcShell({ activePage: 'ranking', activeCategory: this.categoryName }) {
+        Stack({ alignContent: Alignment.TopStart }) {
       Refresh({ refreshing: $$this.refreshing }) {
         List({ space: 0 }) {
           ListItem() {
@@ -155,7 +191,7 @@ struct QmartRanking {
           if (this.loading) {
             ListItem() {
               Column({ space: 12 }) {
-                LoadingProgress().width(30).height(30).color('#0A59F7')
+                LoadingProgress().width(30).height(30).color(this.accentColor)
                 Text(QmartI18n.t('rank_loading', this.locale))
                   .fontSize(13)
                   .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
@@ -245,13 +281,6 @@ struct QmartRanking {
                   .width('100%')
                   .padding({ left: 14, right: 14, top: 12, bottom: 12 })
                   .onClick(() => this.openDetail(row.app.slug))
-
-                  if (row.rank < this.appsCount) {
-                    Divider()
-                      .strokeWidth(0.5)
-                      .color(this.darkMode ? '#2C2C2E' : '#ECEEF2')
-                      .margin({ left: 106, right: 14 })
-                  }
                 }
                 .width('100%')
                 .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
@@ -262,7 +291,7 @@ struct QmartRanking {
                   bottomRight: row.rank === this.appsCount ? 20 : 0
                 })
               }
-            }, (row: RankedAppRow) => `rank-${this.rankBy}-${row.rank}-${row.app.id}-${this.installedTick}`)
+            }, (row: RankedAppRow) => `rank-${this.rankBy}-${this.locale}-${this.appsCount}-${row.rank}-${row.app.id}-${row.app.latest_version ?? ''}-${this.installedTick}`)
           }
         }
         .width('100%')
@@ -278,7 +307,9 @@ struct QmartRanking {
       .height('100%')
       .onRefreshing(async () => {
         await this.loadRanking();
-        this.refreshing = false;
+        if (!this.disposed) {
+          this.refreshing = false;
+        }
       })
 
       QmartStatusBarBlurOverlay({
@@ -290,11 +321,12 @@ struct QmartRanking {
       Row({ space: 12 }) {
         QmartGlassButton({
           symbol: $r('sys.symbol.chevron_left'),
+          liquidGlass: true,
           fixedWidth: 40,
           buttonHeight: 40,
           iconSize: 20,
           onTap: () => {
-            this.getUIContext().getRouter().back();
+            safeQmartBack(this.getUIContext());
           }
         })
 
@@ -306,11 +338,20 @@ struct QmartRanking {
           .layoutWeight(1)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.statusBarInset + 8, bottom: 10 })
+      .padding({
+        left: 16,
+        right: isQmartPc2in1Device() ? QMART_PC_DECOR_RIGHT_INSET : 16,
+        top: this.statusBarInset + 8,
+        bottom: 10
+      })
       .backgroundColor(Color.Transparent)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.darkMode ? '#000000' : '#F1F3F5')
+      }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkMode ? '#000000' : '#F1F3F5')
   }
 }

@@ -177,9 +177,9 @@ export struct AppBackgroundDialog {
           .border({ width: 0.6, color: dark ? '#29FFFFFF' : '#1F000000' })
         Row({ space: 6 }) {
           Image($r('app.media.app_icon')).width(24).height(24).borderRadius(6).interpolation(ImageInterpolation.High)
-          Text('Qmart').fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(Palette.forMode(dark).text)
+          Text('Qmart Open Core').fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(Palette.forMode(dark).text)
             .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(QmartI18n.t('install', this.locale))
+          Text('AppGallery')
             .fontSize(9.5).fontWeight(FontWeight.Medium).fontColor(Color.White)
             .padding({ left: 7, right: 7, top: 3, bottom: 3 })
             .backgroundColor(this.accentColor).borderRadius(9)

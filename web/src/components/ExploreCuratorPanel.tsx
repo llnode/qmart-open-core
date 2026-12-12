@@ -1,5 +1,15 @@
 "use client";
 
+/**
+ * Qmart Open Core — Editorial Explore Feed Curation & Ordering Panel (`ExploreCuratorPanel`).
+ *
+ * Role & Architecture:
+ * - Used by both super admins and Community Volunteers (`require_staff`) to author, schedule,
+ *   drag-and-drop reorder, and publish editorial Explore cards (`today` vs `history_7d` buckets).
+ * - Supports all 10 editorial card layouts, cover uploads, associated app selection, and live
+ *   story HTML editing; server-side HTML sanitization and sandboxed iframe rendering protect readers.
+ */
+
 import React, { useEffect, useMemo, useState } from "react";
 import { apiFetch, AppSummary, mediaUrl } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
@@ -75,7 +85,7 @@ export default function ExploreCuratorPanel({
       {
         value: "hero_story",
         label: ct("1. 今日焦点故事大卡 (Hero Story)"),
-        description: ct("全出血大图 + 单品底部毛玻璃安装条（AppGallery / App Store Today 风格）"),
+        description: ct("全出血大图 + 单品底部毛玻璃入口条（AppGallery / App Store Today 风格）"),
       },
       {
         value: "hero_multi_dock",
@@ -85,7 +95,7 @@ export default function ExploreCuratorPanel({
       {
         value: "spotlight_app",
         label: ct("3. 重磅单品聚焦卡 (Spotlight Banner)"),
-        description: ct("AppGallery「万宗紫微」氛围模糊底 + 居中大图标 + 底部毛玻璃安装按钮"),
+        description: ct("AppGallery「万宗紫微」氛围模糊底 + 居中大图标 + 底部毛玻璃直达按钮"),
       },
       {
         value: "screenshot_showcase",
@@ -144,17 +154,25 @@ export default function ExploreCuratorPanel({
     setPosDrafts(nextPos);
   };
 
-  const loadCards = async () => {
+  const loadCards = async (isCancelled?: () => boolean) => {
     const list = await apiFetch<ExploreCardItem[]>(
       `/api/v1/admin/explore/cards?lang=${encodeURIComponent(locale)}`,
       {},
       token
     );
+    if (isCancelled?.()) return;
     syncCardsState(list);
   };
 
   useEffect(() => {
-    loadCards().catch(() => undefined);
+    let cancelled = false;
+    loadCards(() => cancelled).catch((err) => {
+      if (cancelled) return;
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载探索推荐卡片失败") });
+    });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, locale]);
 
@@ -332,6 +350,7 @@ export default function ExploreCuratorPanel({
     setMsg(null);
     setBusy(true);
     try {
+      const parsedSort = Number(sortOrder);
       await apiFetch<ExploreCardItem>(
         "/api/v1/admin/explore/cards",
         {
@@ -343,7 +362,7 @@ export default function ExploreCuratorPanel({
             subtitle,
             app_ids: selectedAppIds,
             target_devices: ["phone", "tablet", "pc_2in1"],
-            sort_order: Number(sortOrder) || 1,
+            sort_order: Number.isFinite(parsedSort) && parsedSort >= 0 ? Math.min(9999, Math.round(parsedSort)) : 1,
             is_published: isPublished,
           }),
         },
@@ -461,6 +480,9 @@ export default function ExploreCuratorPanel({
   };
 
   const handleDelete = async (card: ExploreCardItem) => {
+    if (!window.confirm(ct("确认删除探索卡片「{title}」吗？此操作不可撤销。", { title: card.title }))) {
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -601,7 +623,7 @@ export default function ExploreCuratorPanel({
                     fontSize: 15,
                     lineHeight: 1.2,
                     marginTop: 2,
-                    color: liveSection === "today" ? "var(--blue)" : "var(--ink)",
+                    color: liveSection === "today" ? "var(--blue)" : "var(--text)",
                   }}
                 >
                   #{formatNumber(card.display_position || indexInSection + 1)}
@@ -701,7 +723,7 @@ export default function ExploreCuratorPanel({
               {card.apps.length > 0 && (
                 <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 3 }}>
                   {ct("关联应用（{count} 款）：", { count: formatNumber(card.apps.length) })}
-                  <span style={{ color: "var(--ink)" }}>{appNamesPreview}</span>
+                  <span style={{ color: "var(--text)" }}>{appNamesPreview}</span>
                   {card.apps.length > 4 ? " …" : ""}
                 </div>
               )}
@@ -1081,6 +1103,8 @@ export default function ExploreCuratorPanel({
                   <input
                     className="input"
                     type="number"
+                    min={0}
+                    max={9999}
                     value={sortOrder}
                     onChange={(e) => setSortOrder(e.target.value)}
                   />

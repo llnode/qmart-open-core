@@ -1,5 +1,16 @@
 "use client";
 
+/**
+ * Qmart Open Core — Super-Admin Cloudflare Email Settings & Template Preview Panel.
+ *
+ * Architecture & Self-Hosting Invariants:
+ * - Strictly backed by `require_admin` endpoints (`/api/v1/admin/email-settings*`).
+ * - Uses generic RFC-2606 placeholder defaults (`example.com`, `noreply@example.com`) so
+ *   self-hosted deployments never accidentally inherit reference-instance sender addresses.
+ * - Renders live HTML email previews inside a zero-privilege `sandbox=""` iframe and exposes
+ *   explicit opt-in test delivery plus recent delivery audit logs.
+ */
+
 import React, { useEffect, useState } from "react";
 import {
   AdminEmailPreview,
@@ -23,10 +34,10 @@ export default function AdminEmailSettingsPanel({ token }: { token: string }) {
   // Editable form state
   const [accountId, setAccountId] = useState("");
   const [newApiToken, setNewApiToken] = useState("");
-  const [sendingDomain, setSendingDomain] = useState("mart.qabc.net");
-  const [fromEmail, setFromEmail] = useState("support@mart.qabc.net");
+  const [sendingDomain, setSendingDomain] = useState("example.com");
+  const [fromEmail, setFromEmail] = useState("noreply@example.com");
   const [fromName, setFromName] = useState("Qmart");
-  const [replyToEmail, setReplyToEmail] = useState("support@mart.qabc.net");
+  const [replyToEmail, setReplyToEmail] = useState("noreply@example.com");
   const [defaultLocale, setDefaultLocale] = useState("auto");
   const [autoSendOnPublish, setAutoSendOnPublish] = useState(false);
   const [autoSendOnClaim, setAutoSendOnClaim] = useState(false);
@@ -46,31 +57,37 @@ export default function AdminEmailSettingsPanel({ token }: { token: string }) {
   const applySettings = (res: AdminEmailSettings) => {
     setSettings(res);
     setAccountId(res.cloudflare_account_id || "");
-    setSendingDomain(res.sending_domain || "mart.qabc.net");
-    setFromEmail(res.from_email || "support@mart.qabc.net");
+    setSendingDomain(res.sending_domain || "example.com");
+    setFromEmail(res.from_email || "noreply@example.com");
     setFromName(res.from_name || "Qmart");
-    setReplyToEmail(res.reply_to_email || "support@mart.qabc.net");
+    setReplyToEmail(res.reply_to_email || "noreply@example.com");
     setDefaultLocale(res.default_locale || "auto");
     setAutoSendOnPublish(Boolean(res.auto_send_on_publish));
     setAutoSendOnClaim(Boolean(res.auto_send_on_claim));
   };
 
-  const loadSettings = async () => {
+  const loadSettings = async (isCancelled?: () => boolean): Promise<AdminEmailSettings | null> => {
     setLoading(true);
     try {
       const res = await apiFetch<AdminEmailSettings>("/api/v1/admin/email-settings", {}, token);
+      if (isCancelled?.()) return null;
       applySettings(res);
+      return res;
     } catch (err) {
-      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载邮件配置失败") });
+      if (!isCancelled?.()) {
+        setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载邮件配置失败") });
+      }
+      return null;
     } finally {
-      setLoading(false);
+      if (!isCancelled?.()) setLoading(false);
     }
   };
 
   const loadPreview = async (
     loc = previewLocale,
     featured = previewFeatured,
-    tplKey: "app_published" | "app_claimed" = previewTemplateKey
+    tplKey: "app_published" | "app_claimed" = previewTemplateKey,
+    isCancelled?: () => boolean
   ) => {
     setPreviewBusy(true);
     try {
@@ -86,21 +103,30 @@ export default function AdminEmailSettingsPanel({ token }: { token: string }) {
         },
         token
       );
+      if (isCancelled?.()) return;
       setPreview(res);
     } catch {
       // Ignore transient preview errors
     } finally {
-      setPreviewBusy(false);
+      if (!isCancelled?.()) setPreviewBusy(false);
     }
   };
 
   useEffect(() => {
-    loadSettings();
+    let cancelled = false;
+    loadSettings(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   useEffect(() => {
-    loadPreview(previewLocale, previewFeatured, previewTemplateKey);
+    let cancelled = false;
+    loadPreview(previewLocale, previewFeatured, previewTemplateKey, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, previewLocale, previewFeatured, previewTemplateKey]);
 
@@ -147,14 +173,15 @@ export default function AdminEmailSettingsPanel({ token }: { token: string }) {
         { method: "POST" },
         token
       );
-      if (res.discovered_account_id) {
+      const refreshed = await loadSettings();
+      // Preserve discovered_account_id if server config has not persisted it yet
+      if (res.discovered_account_id && !refreshed?.cloudflare_account_id) {
         setAccountId(res.discovered_account_id);
       }
       setMsg({
         type: res.valid ? "success" : "error",
         text: res.detail || (res.valid ? ct("Cloudflare API Token 验证通过") : ct("Cloudflare API Token 验证失败")),
       });
-      await loadSettings();
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("验证失败") });
     } finally {
@@ -281,7 +308,7 @@ export default function AdminEmailSettingsPanel({ token }: { token: string }) {
                 required
                 value={sendingDomain}
                 onChange={(e) => setSendingDomain(e.target.value)}
-                placeholder="mart.qabc.net"
+                placeholder="example.com"
               />
             </div>
 
@@ -293,7 +320,7 @@ export default function AdminEmailSettingsPanel({ token }: { token: string }) {
                 required
                 value={fromEmail}
                 onChange={(e) => setFromEmail(e.target.value)}
-                placeholder="support@mart.qabc.net"
+                placeholder="noreply@example.com"
               />
             </div>
 
@@ -315,7 +342,7 @@ export default function AdminEmailSettingsPanel({ token }: { token: string }) {
                 type="email"
                 value={replyToEmail}
                 onChange={(e) => setReplyToEmail(e.target.value)}
-                placeholder="support@mart.qabc.net"
+                placeholder="noreply@example.com"
               />
             </div>
 

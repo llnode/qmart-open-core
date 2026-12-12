@@ -46,7 +46,7 @@ export class AppBackgroundPreferences {
   static async load(context: common.UIAbilityContext): Promise<void> {
     const value = new AppBackground();
     try {
-      const store = await preferences.getPreferences(context, 'qingqi-settings');
+      const store = await preferences.getPreferences(context, 'qmart-opencore-settings');
       const theme = String(await store.get('appBackgroundTheme', 'default'));
       const fit = String(await store.get('appBackgroundFit', 'cover'));
       const name = String(await store.get('appBackgroundPhoto', ''));
@@ -76,7 +76,7 @@ export class AppBackgroundPreferences {
     if (theme === 'photo' && (!value.uri || !await fileIo.access(context.filesDir + '/' + value.photo))) {
       throw new Error(I18n.t('无法读取所选图片'));
     }
-    const store = await preferences.getPreferences(context, 'qingqi-settings');
+    const store = await preferences.getPreferences(context, 'qmart-opencore-settings');
     await store.put('appBackgroundTheme', value.theme);
     await store.put('appBackgroundFit', value.fit);
     await store.put('appBackgroundPhoto', value.photo);

@@ -7,11 +7,18 @@ from qmart.serializers import extract_huawei_store_links
 def test_extract_huawei_store_links_distinguishes_appgallery_and_apptest():
     ag, at = extract_huawei_store_links(
         "下载方式：\n"
-        "- AppGallery: https://appgallery.huawei.com/app/detail?id=com.example.demo&amp;channelId=SHARE\n"
+        "- AppGallery: https://appgallery.huawei.com/app/detail?id=org.qmart.demo&amp;channelId=SHARE\n"
         "- AppTest: https://appgallery.huawei.com/link/invite-test-wap?taskId=abc&invitationCode=xyz**\n"
     )
-    assert ag == "https://appgallery.huawei.com/app/detail?id=com.example.demo&channelId=SHARE"
+    assert ag == "https://appgallery.huawei.com/app/detail?id=org.qmart.demo&channelId=SHARE"
     assert at == "https://appgallery.huawei.com/link/invite-test-wap?taskId=abc&invitationCode=xyz"
+
+    # Documentation placeholder URLs (id=com.example.*) MUST be rejected
+    ag_placeholder, at_placeholder = extract_huawei_store_links(
+        "- AppGallery: https://appgallery.huawei.com/app/detail?id=com.example.demo&amp;channelId=SHARE\n"
+    )
+    assert ag_placeholder is None
+    assert at_placeholder is None
 
     ag2, at2 = extract_huawei_store_links("官网 https://appgallery.huawei.com/")
     assert ag2 is None
@@ -75,7 +82,9 @@ def test_client_heartbeat_and_admin_install_stats(api_client, monkeypatch):
     assert hb2.status_code == 200
     assert hb2.json()["launch_count"] == 2
     assert hb2.json()["client_ip"] == "113.88.12.99"
-    assert hb2.json()["country_code"] == "CN"
+    # Response does not echo previously stored country (prevents cross-device IDOR);
+    # persisted DB row still retains "CN" as asserted below in admin stats.
+    assert hb2.json()["country_code"] == ""
 
     # Device 2: non-Cloudflare XFF resolves via GeoIP fallback
     hb3 = api_client.post(

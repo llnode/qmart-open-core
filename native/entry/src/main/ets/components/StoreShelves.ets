@@ -3,7 +3,14 @@ import { isQmartWideUi } from '../data/DisplayLayoutPolicy';
 import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
 import { QmartApi, QmartAppSummary, QmartStoreBanner } from '../data/QmartApi';
 import { QmartI18n } from '../data/QmartI18n';
-import { AppGalleryPillButton, QmartAppIcon } from './ExploreComponents';
+import {
+  AppGalleryPillButton,
+  exploreCardRimColor,
+  exploreStageBgStops,
+  fullBleedExploreTonalHex,
+  fullBleedUnifiedOverlayStops,
+  QmartAppIcon
+} from './ExploreComponents';
 
 export interface TriadAppBlock {
   blockIndex: number;
@@ -30,11 +37,12 @@ export struct VerifiedShieldIcon {
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('qmartAccent') accent: string = '#0A59F7';
   @Prop iconSize: number = 14;
+  @Prop onDarkSurface: boolean = false;
 
   build() {
     SymbolGlyph($r('sys.symbol.checkmark_shield_fill'))
       .fontSize(this.iconSize)
-      .fontColor([this.accent || '#0A59F7'])
+      .fontColor([this.onDarkSurface ? '#93C5FD' : (this.accent || '#0A59F7')])
       .margin({ left: 10 })
   }
 }
@@ -92,6 +100,7 @@ export struct StoreHeroSwiper {
   @StorageProp('windowHeight') windowHeight: number = 820;
   @StorageProp('qmartDisplayWide') displayWide: boolean = false;
   @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   onOpenApp: (slug: string) => void = () => {};
 
   private isWide(): boolean {
@@ -129,28 +138,42 @@ export struct StoreHeroSwiper {
     return b.cover_url ?? '';
   }
 
+  private eligibleBanners(): QmartStoreBanner[] {
+    return OpenCoreStoreActions.filterEligibleBanners(this.banners);
+  }
+
   build() {
-    if (this.banners.length > 0) {
+    if (this.eligibleBanners().length > 0) {
       Swiper() {
-        ForEach(this.banners, (b: QmartStoreBanner) => {
-          // Full-bleed continuous artwork extending 100% edge-to-edge behind the frosted bottom app dock
+        ForEach(this.eligibleBanners(), (b: QmartStoreBanner) => {
+          // Full-bleed continuous studio artwork spanning 100% of banner behind headline + translucent brand-tinted app dock
           Stack({ alignContent: Alignment.BottomStart }) {
             Column()
               .width('100%')
               .height('100%')
               .linearGradient({
                 angle: 150,
-                colors: [[this.safeAccent(b.accent_color), 0.0], ['#0B1324', 1.0]]
+                colors: exploreStageBgStops(b.accent_color, this.darkMode, '#0A59F7')
               })
 
             if (this.hasWideCover(b)) {
-              Image(QmartApi.resolveUrl(b.cover_url))
-                .width('100%')
-                .height('100%')
-                .sourceSize({ width: 760, height: 420 })
-                .syncLoad(false)
-                .autoResize(true)
-                .objectFit(ImageFit.Cover)
+              if (this.fullHdImages) {
+                Image(QmartApi.resolveUrl(b.cover_url))
+                  .width('100%')
+                  .height('100%')
+                  .syncLoad(false)
+                  .autoResize(false)
+                  .interpolation(ImageInterpolation.Medium)
+                  .objectFit(ImageFit.Cover)
+              } else {
+                Image(QmartApi.resolveUrl(b.cover_url))
+                  .width('100%')
+                  .height('100%')
+                  .sourceSize({ width: 760, height: 420 })
+                  .syncLoad(false)
+                  .autoResize(true)
+                  .objectFit(ImageFit.Cover)
+              }
             } else if (this.showcaseIconUrl(b).length > 0) {
               Column() {
                 QmartAppIcon({
@@ -168,23 +191,13 @@ export struct StoreHeroSwiper {
               .padding({ top: this.isWide() ? 42 : 34 })
             }
 
-            // Smooth full-card atmospheric scrim melting cleanly into the bottom app dock
-            Column()
-              .width('100%')
-              .height('100%')
-              .linearGradient({
-                angle: 180,
-                colors: [['#00000000', 0.0], ['#12000000', 0.36], ['#8A0A1224', 0.66], ['#FF0A1224', 0.84], ['#FF0A1224', 1.0]]
-              })
-
-            // Bottom-anchored title + flush app dock sharing exact outer corner radius (20vp)
             Column({ space: 0 }) {
               Column({ space: 4 }) {
                 if (b.eyebrow.length > 0) {
                   Text(b.eyebrow)
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#CCFFFFFF')
+                    .fontColor('#EBF2FF')
                     .maxLines(1)
                 }
                 Text(b.title)
@@ -193,16 +206,13 @@ export struct StoreHeroSwiper {
                   .fontColor(Color.White)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
-              .padding({ left: 18, right: 18, bottom: 12 })
+              .padding({ left: 18, right: 18, top: 48, bottom: 10 })
 
               if (b.app) {
-                Divider()
-                  .strokeWidth(0.5)
-                  .color('#26FFFFFF')
-
                 Row({ space: 12 }) {
                   QmartAppIcon({
                     iconUrl: b.app.icon_url ?? '',
@@ -221,7 +231,7 @@ export struct StoreHeroSwiper {
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     Text(b.app.subtitle || `${b.app.developer_name} · ★ ${(b.app.composite_rating ?? 4.0).toFixed(1)}`)
                       .fontSize(12)
-                      .fontColor('#CCFFFFFF')
+                      .fontColor('#EBFFFFFF')
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                   }
@@ -247,40 +257,41 @@ export struct StoreHeroSwiper {
                 .width('100%')
                 .height(74)
                 .padding({ left: 16, right: 16 })
-                .backgroundColor('#F00A1224')
-                .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: 20, bottomRight: 20 })
-                .clip(true)
               }
             }
             .width('100%')
+            .linearGradient({
+              angle: 180,
+              colors: fullBleedUnifiedOverlayStops(b.accent_color, this.darkMode, '#0A59F7', false)
+            })
 
             Column()
               .width('100%')
               .height('100%')
               .borderRadius(20)
-              .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+              .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
               .hitTestBehavior(HitTestMode.None)
           }
           .width('100%')
           .height(b.app ? this.totalHeight() : this.stageHeight())
           .borderRadius(20)
           .clip(true)
-          .backgroundColor('#0A1224')
+          .backgroundColor(fullBleedExploreTonalHex(b.accent_color, this.darkMode, '#0A59F7'))
           .onClick(() => {
             if (b.app) {
               this.onOpenApp(b.app.slug);
             }
           })
-        }, (b: QmartStoreBanner) => `hero-banner-${b.id}`)
+        }, (b: QmartStoreBanner) => `hero-banner-${b.id}-${b.title}-${b.cover_url ?? ''}-${b.accent_color ?? ''}-${b.app?.id ?? 0}-${b.app?.latest_version ?? ''}`)
       }
       .width('100%')
       .cachedCount(1)
-      .displayCount(this.isWide() && this.banners.length >= 2 ? 2 : 1)
+      .displayCount(this.isWide() && this.eligibleBanners().length >= 2 ? 2 : 1)
       .prevMargin(Math.max(0, this.edgeInset - 14))
-      .nextMargin(this.banners.length > (this.isWide() ? 2 : 1) ? (this.isWide() ? 52 : 36) : Math.max(0, this.edgeInset - 14))
+      .nextMargin(this.eligibleBanners().length > (this.isWide() ? 2 : 1) ? (this.isWide() ? 52 : 36) : Math.max(0, this.edgeInset - 14))
       .autoPlay(false)
-      .loop(this.banners.length > (this.isWide() ? 2 : 1))
-      .indicator(this.banners.length > (this.isWide() ? 2 : 1))
+      .loop(this.eligibleBanners().length > (this.isWide() ? 2 : 1))
+      .indicator(this.eligibleBanners().length > (this.isWide() ? 2 : 1))
       .itemSpace(14)
     }
   }
@@ -303,6 +314,7 @@ export struct TriadAppShelf {
   @StorageProp('windowHeight') windowHeight: number = 820;
   @StorageProp('qmartDisplayWide') displayWide: boolean = false;
   @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @StorageProp('qmartAccent') accentColor: string = '#0A59F7';
   @State private blocks: TriadAppBlock[] = [];
   onOpenApp: (slug: string) => void = () => {};
   onMore?: () => void = undefined;
@@ -312,7 +324,7 @@ export struct TriadAppShelf {
   }
 
   private rebuildBlocks(): void {
-    this.blocks = chunkIntoTriads(this.apps);
+    this.blocks = chunkIntoTriads(OpenCoreStoreActions.filterEligibleApps(this.apps));
   }
 
   private visibleCols(): number {
@@ -416,16 +428,9 @@ export struct TriadAppShelf {
           .width('100%')
           .padding({ top: 10, bottom: 10 })
           .onClick(() => this.onOpenApp(app.slug))
-
-          if (idx < blk.items.length - 1) {
-            Divider()
-              .strokeWidth(0.5)
-              .color(this.darkMode ? '#2C2C2E' : '#ECEEF2')
-              .margin({ left: this.showRank ? 84 : 62 })
-          }
         }
         .width('100%')
-      }, (app: QmartAppSummary) => `triad-app-${this.title}-${app.id}`)
+      }, (app: QmartAppSummary, idx: number) => `triad-app-${this.title}-${blk.blockIndex}-${idx}-${app.id}-${app.latest_version ?? ''}-${app.appgallery_url ?? ''}-${app.apptest_url ?? ''}`)
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 4, bottom: 4 })
@@ -446,8 +451,12 @@ export struct TriadAppShelf {
     return this.darkMode ? '#8E8E93' : '#9AA2B0';
   }
 
+  private blockSignature(blk: TriadAppBlock): string {
+    return blk.items.map((a: QmartAppSummary) => `${a.id}:${a.latest_version ?? ''}`).join(',');
+  }
+
   build() {
-    if (this.apps.length > 0) {
+    if (this.blocks.length > 0) {
       Column({ space: 10 }) {
         // Section header
         Row({ space: 8 }) {
@@ -471,11 +480,11 @@ export struct TriadAppShelf {
                 Text(this.moreLabel)
                   .fontSize(13)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#0A59F7')
+                  .fontColor(this.accentColor)
               }
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(16)
-                .fontColor(['#0A59F7'])
+                .fontColor([this.accentColor])
             }
             .padding({ left: 10, right: 8, top: 5, bottom: 5 })
             .backgroundColor(this.darkMode ? '#1C2438' : '#EAF2FF')
@@ -500,7 +509,7 @@ export struct TriadAppShelf {
               .width('100%')
               .justifyContent(FlexAlign.Start)
               .alignItems(HorizontalAlign.Start)
-            }, (blk: TriadAppBlock) => `triad-blk-${this.title}-${blk.blockIndex}`)
+            }, (blk: TriadAppBlock) => `triad-blk-${this.title}-${blk.blockIndex}-${this.blockSignature(blk)}`)
           }
           .width('100%')
           .cachedCount(1)
@@ -520,7 +529,7 @@ export struct TriadAppShelf {
                 this.TriadBlockCard(blk)
               }
               .width(this.blockWidth())
-            }, (blk: TriadAppBlock) => `triad-static-${this.title}-${blk.blockIndex}`)
+            }, (blk: TriadAppBlock) => `triad-static-${this.title}-${blk.blockIndex}-${this.blockSignature(blk)}`)
           }
           .width('100%')
           .justifyContent(FlexAlign.Start)

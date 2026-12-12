@@ -1,20 +1,43 @@
-"""RFC 8291 WebPush (VAPID) and HarmonyOS MeoW push dispatch & update notification service."""
+"""RFC 8291 WebPush (VAPID) and HarmonyOS MeoW push dispatch & update notification service.
+
+Security & Open Core invariants:
+  - WebPush SSRF protection (`A2-02`): `validate_webpush_endpoint()` requires `https://`,
+    rejects embedded URL credentials (`user:pass@`), resolves target hostnames via DNS,
+    and blocks loopback, RFC 1918 private, link-local (169.254.0.0/16, fe80::/10),
+    multicast, reserved, and non-global IP addresses. Enforced both on subscription and
+    immediately before outbound dispatch (defending against DNS rebinding), with an
+    explicit 8-second HTTP timeout.
+  - Published-only alerts & Open Core deep links (`A2-09`, `A6-13`):
+    `notify_subscribers_of_app_update()` refuses unpublished/taken-down apps and emits
+    `config.APP_DEEP_LINK_SCHEME` (`qmart-opencore://` in Open Core).
+"""
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import re
+import socket
 import threading
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+try:
+    import requests as _requests
+
+    _RequestsSessionBase: type = _requests.Session
+except ImportError:  # pragma: no cover
+    _requests = None  # type: ignore[assignment]
+    _RequestsSessionBase = object
+
+from . import config as _config
 from .config import MEOW_API_BASE, PUBLIC_BASE_URL, SECRET_KEY, VAPID_KEYS_FILE, VAPID_SUBJECT
 from .models import AppListing, PushSubscription, utcnow
 
@@ -22,6 +45,120 @@ logger = logging.getLogger("qmart.push")
 _vapid_lock = threading.Lock()
 _vapid_cache: dict[str, str] | None = None
 _MEOW_INVALID_CHARS_RE = re.compile(r"[/\\?#\s\x00-\x1f\x7f]")
+_NUMERIC_IPV4_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$", re.I)
+_WEBPUSH_TIMEOUT_SEC = 8
+
+
+def _is_public_global_ip(raw_ip: str) -> bool:
+    """Return True iff `raw_ip` is a routable public global IP (rejecting private/loopback/link-local/metadata)."""
+    try:
+        addr = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+        or not addr.is_global
+    ):
+        return False
+    return True
+
+
+def validate_webpush_endpoint(endpoint: str | None) -> str:
+    """Validate a WebPush endpoint URL strictly against SSRF (A2-02).
+
+    Requires `https://`, forbids embedded userinfo, rejects local/internal hostnames
+    and ambiguous octal/hex/leading-zero/shorthand numeric IPv4 literals, restricts
+    ports to 443/8443, and verifies every DNS-resolved IP address is publicly routable
+    (blocking loopback, RFC 1918, cloud IMDS 169.254.169.254, IPv6 link-local, etc.).
+    """
+    cleaned = (endpoint or "").strip()
+    if not cleaned:
+        raise ValueError("WebPush endpoint 不能为空")
+    try:
+        parsed = urlparse(cleaned)
+        raw_port = parsed.port
+    except ValueError as exc:
+        raise ValueError("WebPush endpoint 格式无效") from exc
+
+    if (parsed.scheme or "").lower() != "https":
+        raise ValueError("WebPush endpoint 必须使用 https:// 协议")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("WebPush endpoint 不允许包含认证凭据")
+    hostname = (parsed.hostname or "").strip().lower()
+    host_check = hostname.rstrip(".")
+    if not host_check or host_check == "localhost" or host_check.endswith((".local", ".localhost", ".internal")):
+        raise ValueError("WebPush endpoint 主机名不被允许")
+    port = 443 if raw_port is None else raw_port
+    if port not in (443, 8443):
+        # Standard WebPush services use HTTPS on 443 (or 8443); reject `:0` and arbitrary internal ports.
+        raise ValueError("WebPush endpoint 端口不被允许")
+
+    # Reject ambiguous octal/hex/leading-zero/shorthand numeric IPv4 representations
+    # (e.g. `0177.0.0.1`, `0x7f.0.0.1`, `0x7f000001`, `2130706433`, `127.1`) before DNS resolution.
+    labels = host_check.split(".")
+    if labels and all(_NUMERIC_IPV4_LABEL_RE.fullmatch(lbl) for lbl in labels):
+        has_ambiguous_label = any(
+            lbl.lower().startswith("0x") or (len(lbl) > 1 and lbl.startswith("0"))
+            for lbl in labels
+        )
+        if len(labels) != 4 or has_ambiguous_label:
+            raise ValueError("WebPush endpoint 主机名包含不允许的数字或进制 IP 表示")
+        try:
+            ipaddress.IPv4Address(host_check)
+        except ValueError as exc:
+            raise ValueError("WebPush endpoint IP 地址格式无效") from exc
+
+    if ":" in host_check:
+        try:
+            ipaddress.IPv6Address(host_check)
+        except ValueError as exc:
+            raise ValueError("WebPush endpoint IPv6 地址格式无效") from exc
+
+    # Reject literal non-public IP addresses immediately before DNS resolution.
+    try:
+        ipaddress.ip_address(host_check)
+        if not _is_public_global_ip(host_check):
+            raise ValueError("WebPush endpoint 指向受限或内网 IP 地址")
+        return cleaned
+    except ValueError as exc:
+        if "受限" in str(exc):
+            raise
+
+    try:
+        infos = socket.getaddrinfo(host_check, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("WebPush endpoint 主机名解析失败") from exc
+    if not infos:
+        raise ValueError("WebPush endpoint 主机名未解析到有效地址")
+
+    for _family, _socktype, _proto, _canonname, sockaddr in infos:
+        resolved_ip = str(sockaddr[0])
+        if not _is_public_global_ip(resolved_ip):
+            raise ValueError("WebPush endpoint 解析到受限或内网 IP 地址")
+
+    return cleaned
+
+
+_validate_webpush_endpoint = validate_webpush_endpoint
+
+
+class _NoRedirectWebPushSession(_RequestsSessionBase):  # type: ignore[misc,valid-type]
+    """Hardened requests.Session for WebPush dispatch that forbids redirects and re-validates SSRF per hop."""
+
+    def send(self, request: Any, **kwargs: Any) -> Any:
+        kwargs["allow_redirects"] = False
+        validate_webpush_endpoint(getattr(request, "url", None))
+        return super().send(request, **kwargs)  # type: ignore[misc]
+
+    def resolve_redirects(self, *args: Any, **kwargs: Any) -> Any:
+        raise ValueError("Redirects are forbidden for WebPush endpoints")
 
 
 def _b64url(data: bytes) -> str:
@@ -76,6 +213,12 @@ def send_webpush_payload(sub: PushSubscription, payload: dict[str, Any]) -> tupl
     """Send an encrypted WebPush message to a single subscription. Returns (ok, error_detail)."""
     if sub.channel != "webpush" or not sub.endpoint or not sub.p256dh or not sub.auth:
         return False, "not_webpush_subscription"
+    # Re-validate right before dispatch to defend against DNS rebinding and legacy stored SSRF URLs.
+    try:
+        safe_endpoint = validate_webpush_endpoint(sub.endpoint)
+    except ValueError as exc:
+        logger.warning("Blocked unsafe WebPush endpoint for client %s: %s", sub.client_id, exc)
+        return False, "invalid_endpoint"
     try:
         from pywebpush import WebPushException, webpush
     except ImportError:
@@ -83,24 +226,34 @@ def send_webpush_payload(sub: PushSubscription, payload: dict[str, Any]) -> tupl
 
     try:
         keys = ensure_vapid_keys()
-        webpush(
-            subscription_info={
-                "endpoint": sub.endpoint,
-                "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
-            },
-            data=json.dumps(payload, ensure_ascii=False),
-            vapid_private_key=keys["private_pem"],
-            vapid_claims={"sub": VAPID_SUBJECT},
-            ttl=3600,
-        )
+        session = _NoRedirectWebPushSession()
+        try:
+            webpush(
+                subscription_info={
+                    "endpoint": safe_endpoint,
+                    "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
+                },
+                data=json.dumps(payload, ensure_ascii=False),
+                vapid_private_key=keys["private_pem"],
+                vapid_claims={"sub": VAPID_SUBJECT},
+                ttl=3600,
+                timeout=_WEBPUSH_TIMEOUT_SEC,
+                requests_session=session,
+            )
+        finally:
+            close_fn = getattr(session, "close", None)
+            if callable(close_fn):
+                close_fn()
         return True, ""
     except WebPushException as exc:
         status_code = getattr(getattr(exc, "response", None), "status_code", None)
         if status_code in (404, 410):
             return False, f"gone:{status_code}"
-        return False, f"webpush_error:{status_code or exc}"
+        logger.warning("WebPush dispatch error (status=%s) for client %s: %s", status_code, sub.client_id, exc)
+        return False, f"webpush_error:{status_code or 'upstream'}"
     except Exception as exc:
-        return False, str(exc)
+        logger.warning("WebPush unexpected error for client %s: %s", sub.client_id, exc)
+        return False, "webpush_dispatch_failed"
 
 
 def validate_meow_nickname(raw: str) -> str:
@@ -147,7 +300,14 @@ def send_meow_payload(
         "title": (title or "Qmart")[:120],
         "msg": (msg or "").strip()[:1000],
     }
-    if url and url.startswith(("https://", "http://", "qmart://")):
+    allowed_url_prefixes = (
+        "https://",
+        "http://",
+        "qmart://",
+        "qmart-opencore://",
+        f"{_config.APP_DEEP_LINK_SCHEME}://",
+    )
+    if url and url.startswith(allowed_url_prefixes):
         body["url"] = url
 
     try:
@@ -201,9 +361,47 @@ def parse_watched_bundles(raw: str | None) -> dict[str, dict[str, Any]]:
     return {}
 
 
-def _semver_tuple(ver: str) -> tuple[int, ...]:
-    nums = [int(x) for x in re.findall(r"\d+", ver or "")]
-    return tuple(nums[:4]) if nums else (0,)
+def _semver_tuple(
+    ver: str,
+) -> tuple[tuple[int, ...], int, tuple[tuple[int, int, str], ...]]:
+    """Parse a version string into a SemVer-ordered tuple where stable > prerelease.
+
+    Returns `(core_tuple, release_rank, pre_tuple)`:
+      - Stable releases use `release_rank = 1` and `pre_tuple = ()`.
+      - Pre-releases use `release_rank = 0` and tokenized `pre_tuple`, ensuring
+        `1.0.0 > 1.0.0-rc.1 > 1.0.0-beta.10 > 1.0.0-beta.2 > 1.0.0-alpha.1`.
+    """
+    cleaned = (ver or "").strip().lstrip("vV")
+    if not cleaned:
+        return ((0, 0, 0, 0), 0, ())
+    # Ignore SemVer build metadata (+build.123) for precedence comparison.
+    main_part = cleaned.split("+", 1)[0].strip()
+    pre_str = ""
+    if "-" in main_part:
+        core_str, pre_str = main_part.split("-", 1)
+    else:
+        m = re.match(r"^(\d+(?:\.\d+)*)(.*)$", main_part)
+        if m:
+            core_str = m.group(1)
+            pre_str = m.group(2).lstrip("._-").strip()
+        else:
+            core_str = main_part
+    nums = [int(x) for x in re.findall(r"\d+", core_str)][:4]
+    while len(nums) < 4:
+        nums.append(0)
+    core_tuple = tuple(nums)
+
+    pre_clean = pre_str.strip()
+    if not pre_clean:
+        return (core_tuple, 1, ())
+
+    pre_parts: list[tuple[int, int, str]] = []
+    for tok in re.findall(r"\d+|[a-zA-Z]+", pre_clean):
+        if tok.isdigit():
+            pre_parts.append((0, int(tok), ""))
+        else:
+            pre_parts.append((1, 0, tok.lower()))
+    return (core_tuple, 0, tuple(pre_parts))
 
 
 def _is_newer_release(
@@ -218,6 +416,9 @@ def _is_newer_release(
     clean_latest = (latest_name or "").strip().lstrip("vV")
     if clean_inst and clean_latest and clean_inst != clean_latest:
         return _semver_tuple(clean_latest) > _semver_tuple(clean_inst)
+    # Explicit /push/watch opt-in without local installed version metadata
+    if installed_code == 0 and not clean_inst and (latest_code > 0 or bool(clean_latest)):
+        return True
     return False
 
 
@@ -229,7 +430,9 @@ def notify_subscribers_of_app_update(
     version_code: int,
     tag_name: str,
 ) -> int:
-    """Dispatch WebPush & MeoW alerts ONLY to active subscribers who have this app installed at an older version."""
+    """Dispatch WebPush & MeoW alerts ONLY for published apps to active subscribers watching this bundle."""
+    if app.status != "published":
+        return 0
     subs = db.scalars(
         select(PushSubscription)
         .where(PushSubscription.enabled.is_(True))
@@ -243,9 +446,10 @@ def notify_subscribers_of_app_update(
         else (app.icon_url or f"{PUBLIC_BASE_URL}/qmart-logo.png")
     )
     app_url = f"{PUBLIC_BASE_URL}/apps/{app.slug}"
-    app_deep_link = f"qmart://app/{quote(app.slug, safe='')}"
+    scheme = (_config.APP_DEEP_LINK_SCHEME or "qmart-opencore").strip()
+    app_deep_link = f"{scheme}://app/{quote(app.slug, safe='')}"
     title = f"{app.name} 有新版本 v{new_version}"
-    body_text = f"{app.name} 已更新至 v{new_version}（{tag_name}），点击前往 Qmart 更新安装。"
+    body_text = f"{app.name} 已更新至 v{new_version}（{tag_name}），点击前往 Qmart 查看更新。"
     payload = {
         "type": "app_update",
         "title": title,
@@ -262,8 +466,9 @@ def notify_subscribers_of_app_update(
 
     for sub in subs:
         watched = parse_watched_bundles(sub.watched_bundles_json)
-        # Strictly notify ONLY when this subscriber has actually installed `app.bundle_name`
-        # AND the newly published release is newer than the installed version.
+        # Notify ONLY when this subscriber tracks `app.bundle_name` (either via
+        # `/push/sync-installed` or explicit `/push/watch` opt-in) AND the newly
+        # published release is newer than the tracked baseline version.
         entry = watched.get(app.bundle_name)
         if entry is None:
             continue

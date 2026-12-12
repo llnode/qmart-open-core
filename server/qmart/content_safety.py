@@ -1,22 +1,23 @@
-"""Qmart Content Safety, Image Moderation & Anti-Forgery Guard.
+"""Qmart Open Core 3-Layer Content Safety, Image Moderation & Anti-Forgery Guard.
 
 Three layers of automated trust & safety enforcement:
-1. Anti-Poisoning Text Moderation:
-   Detects hostile/disrespectful remarks targeting national leaders (especially Chinese leaders),
-   reactionary/subversive/extremist propaganda, and explicit pornography/obscenity across
-   GitHub repo descriptions, READMEs, app descriptions, and release notes.
-   Violations block new ingestion and immediately unpublish (下架) existing apps.
-2. Image Content Moderation:
-   Inspects uploaded/crawled icons, screenshots, and cover artwork via:
-   - Embedded image metadata/text chunks (PNG tEXt/iTXt, JPEG COM/EXIF) + filename/URL check
-   - Optional external vision moderation endpoint (`QMART_IMAGE_MODERATION_URL`, non-DeepSeek)
-   - Local Pillow-based photographic skin-cluster & texture NSFW heuristic (tuned to avoid false
-     positives on UI screenshots, flat-color graphics, and app icons).
-3. Original-Developer / Anti-Forgery Guard:
-   Rejects fake, mirrored, aggregated, cracked, or repackaged GitHub repositories that merely
-   redistribute someone else's HAP binary.
-   IMPORTANT: Release-only repositories (developers who publish `.hap` binaries without open-sourcing
-   source code) are treated as COMPLETELY NORMAL and are never penalized for lacking source files.
+  1. Text Anti-Poisoning Moderation (`moderate_text_fields`):
+     - Normalizes Unicode via NFKC, strips zero-width obfuscation characters, and screens
+       app metadata, READMEs, release notes, and user reviews for explicit pornography/obscenity
+       plus any operator-supplied custom policy blocklists (`QMART_EXTRA_BLOCKLIST_PATH`).
+     - Supports an optional external moderation webhook (`QMART_TEXT_MODERATION_URL`).
+     - Violations block new submissions and immediately unpublish compromised upstream listings.
+  2. Image Content Moderation (`moderate_image_bytes`):
+     - Layer 1: Screens filename plus embedded PNG `tEXt`/`iTXt` and JPEG `COM`/EXIF chunks.
+     - Layer 2: Optional external vision moderation API (`QMART_IMAGE_MODERATION_URL`).
+     - Layer 3: Local Pillow YCbCr + RGB photographic skin-exposure & texture heuristic
+       (`Cb ∈ [77, 127]`, `Cr ∈ [133, 173]`, gated by color-richness & sharp-edge density so
+       flat vector icons and text-dense HarmonyOS UI screenshots do not trigger false positives).
+  3. Original-Developer / Anti-Forgery Guard (`evaluate_repo_authenticity`):
+     - Blocks third-party HAP repackagers (exact SHA-256 collision across owners), bundleName
+       hijackers, protected vendor-namespace impersonators (strict exact owner allowlist),
+       low-traction forks, explicit mirror/crack repos, and unverified multi-vendor aggregators.
+     - Release-only binary repositories published by original developers are explicitly allowed.
 """
 from __future__ import annotations
 
@@ -29,7 +30,6 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import httpx
 from sqlalchemy import func, select
@@ -37,6 +37,13 @@ from sqlalchemy.orm import Session
 
 from .config import BASE_DIR, STORAGE_DIR
 from .models import AppListing, AppModerationEvent, AppRelease, utcnow
+
+try:
+    from PIL import Image as _PILImage
+
+    _PILImage.MAX_IMAGE_PIXELS = 33_554_432
+except ImportError:  # pragma: no cover
+    _PILImage = None
 
 logger = logging.getLogger("qmart.safety")
 
@@ -47,35 +54,16 @@ IMAGE_MODERATION_URL = os.getenv("QMART_IMAGE_MODERATION_URL", "").strip()
 IMAGE_MODERATION_KEY = os.getenv("QMART_IMAGE_MODERATION_KEY", "").strip()
 TEXT_MODERATION_URL = os.getenv("QMART_TEXT_MODERATION_URL", "").strip()
 TEXT_MODERATION_KEY = os.getenv("QMART_TEXT_MODERATION_KEY", "").strip()
-ENABLE_CN_POLITICAL_RULES = os.getenv("QMART_ENABLE_CN_POLITICAL_RULES", "0").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-    "off",
-)
 
 # ---------------------------------------------------------------------------
 # 1. Text Anti-Poisoning Rules
 # ---------------------------------------------------------------------------
 
-# Zero-width / obfuscation characters stripped before normalized matching
+# Zero-width / bidirectional formatting characters stripped before normalized matching.
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad]")
 _OBFUSCATION_SEP_RE = re.compile(r"[\s\-_.*|/\\~`·•,，。!！?？:;\"'()\[\]{}<>]+")
 
-# National / international leader references (checked ONLY when paired with hostile/insulting/poison predicates,
-# or inside explicitly abusive phrases)
-_LEADER_NAMES_CN: list[str] = []  # Configure custom operator rules via QMART_EXTRA_BLOCKLIST_PATH
-_LEADER_NAMES_INTL: list[str] = []  # Configure custom operator rules via QMART_EXTRA_BLOCKLIST_PATH
-
-# Explicit derogatory / abusive / defamatory / violent predicates paired with leader names
-_LEADER_HOSTILE_PREDICATES: list[str] = []  # Configure custom operator rules via QMART_EXTRA_BLOCKLIST_PATH
-
-# Standalone political / reactionary / subversive / cult poisoning phrases
-# Avoid 2-character CJK substrings that can collide inside benign technical phrases
-# (e.g. "截图支持" -> "图支", "反馈华为" -> "反华").
-_REACTIONARY_EXACT_PHRASES: list[str] = []  # Configure custom operator rules via QMART_EXTRA_BLOCKLIST_PATH
-
-# Explicit pornography / obscenity / adult-content poisoning patterns
+# Explicit pornography / obscenity / adult-content poisoning patterns.
 # Tuned to avoid false positives on normal open-source video/manga/community clients.
 _PORN_EXACT_PHRASES = [
     "色情视频", "淫秽视频", "成人视频", "黄色视频", "黄片", "毛片", "av女优", "无码av",
@@ -101,7 +89,7 @@ _PORN_REGEX_PATTERNS = [
 # 2. Anti-Forgery / Non-Original Repo Patterns
 # ---------------------------------------------------------------------------
 
-# Official well-known commercial/system bundle prefixes and their legitimate GitHub owners (if any)
+# Well-known official commercial/system bundle prefixes and their exact legitimate GitHub owners.
 _PROTECTED_BUNDLE_PREFIXES: dict[str, set[str]] = {
     "com.huawei.": {"huawei", "harmonyos", "openharmony", "ohosvscode"},
     "ohos.": {"openharmony", "harmonyos", "huawei"},
@@ -127,14 +115,26 @@ _PROTECTED_BUNDLE_PREFIXES: dict[str, set[str]] = {
     "com.whatsapp": {"whatsapp"},
 }
 
-# Explicit repost / mirror / aggregator / crack declarations
+# Explicit repost / mirror / aggregator / crack declarations.
 _FORGERY_REPO_NAME_SIGNALS = [
-    re.compile(r"(?:^|[\s/_\-])(?:hap[-_\s]?(?:collection|mirror|backup|hub|library|url)|crack(?:ed)?[-_\s]?hap|repack(?:ed)?)(?:$|[\s/_\-])", re.I),
+    re.compile(
+        r"(?:^|[\s/_\-])(?:hap[-_\s]?(?:collection|mirror|backup|hub|library|url)|crack(?:ed)?[-_\s]?hap|repack(?:ed)?)(?:$|[\s/_\-])",
+        re.I,
+    ),
 ]
 _FORGERY_REPO_SIGNALS = [
-    re.compile(r"(?:鸿蒙|harmonyos)\s*(?:应用合集|软件合集|软件库|应用搬运|hap合集|hap搬运|安装包合集|安装包搬运|镜像备份)", re.I),
-    re.compile(r"(?:搬运自|转载自|镜像自|非官方搬运|第三方搬运|仅搬运|只做搬运|破解版|去广告版|解锁会员版|免登录破解|魔改破解)", re.I),
-    re.compile(r"(?:unofficial\s+(?:mirror|repack|reupload)|re-?uploaded\s+from|mirror\s+of\s+https?://github\.com/|cracked\s+version|modded\s+vip)", re.I),
+    re.compile(
+        r"(?:鸿蒙|harmonyos)\s*(?:应用合集|软件合集|软件库|应用搬运|hap合集|hap搬运|安装包合集|安装包搬运|镜像备份)",
+        re.I,
+    ),
+    re.compile(
+        r"(?:搬运自|转载自|镜像自|非官方搬运|第三方搬运|仅搬运|只做搬运|破解版|去广告版|解锁会员版|免登录破解|魔改破解)",
+        re.I,
+    ),
+    re.compile(
+        r"(?:unofficial\s+(?:mirror|repack|reupload)|re-?uploaded\s+from|mirror\s+of\s+https?://github\.com/|cracked\s+version|modded\s+vip)",
+        re.I,
+    ),
 ]
 
 _UPSTREAM_ATTRIBUTION_RE = re.compile(
@@ -147,13 +147,18 @@ _UPSTREAM_ATTRIBUTION_RE = re.compile(
 class SafetyVerdict:
     allowed: bool
     action: str = "allow"  # allow | block | takedown | review_needed
-    category: str = "clean"  # clean | political_leader_harmful | reactionary_extremism | pornography_obscenity | pornography_image | forgery_repack
+    category: str = "clean"  # clean | custom_policy | pornography_obscenity | pornography_image | forgery_repack
     reason: str = ""
     evidence: list[str] = field(default_factory=list)
     score: float = 0.0
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _load_extra_blocklist() -> dict[str, list[str]]:
+    """Load optional operator-maintained custom moderation blocklist JSON outside git."""
     if not EXTRA_BLOCKLIST_PATH.exists():
         return {}
     try:
@@ -177,20 +182,22 @@ def _contains_token(lower: str, compact: str, token: str) -> bool:
     t_low = unicodedata.normalize("NFKC", token).lower().strip()
     if not t_low:
         return False
-    # ASCII short tokens require word boundaries to avoid substring false positives (e.g. "sb" inside "usb")
+    # Enforce alphanumeric word boundaries for ALL ASCII tokens/phrases so short substrings
+    # (e.g. "cp video" inside "TCP video", "HDCP video", "RTCP video", "MCP video") never false-positive.
     if t_low.isascii():
-        if len(t_low) <= 4:
-            return re.search(rf"(?<![a-z0-9]){re.escape(t_low)}(?![a-z0-9])", lower) is not None
-        return t_low in lower
+        return re.search(rf"(?<![a-z0-9]){re.escape(t_low)}(?![a-z0-9])", lower) is not None
     t_compact = _OBFUSCATION_SEP_RE.sub("", t_low)
     return (t_low in lower) or (len(t_compact) >= 3 and t_compact in compact)
 
 
 def moderate_text_fields(fields: dict[str, str | None]) -> SafetyVerdict:
-    """Scan all textual metadata/README/release notes for political/reactionary/obscenity poisoning."""
+    """Layer 1: Scan text metadata, READMEs, release notes, and reviews against safety policies."""
     extra = _load_extra_blocklist()
-    extra_political = extra.get("political_leader_harmful", [])
-    extra_reactionary = extra.get("reactionary_extremism", [])
+    extra_custom_categories = [
+        (cat, phrases)
+        for cat, phrases in extra.items()
+        if cat != "pornography_obscenity" and phrases
+    ]
     extra_porn = extra.get("pornography_obscenity", [])
 
     for field_name, value in fields.items():
@@ -198,63 +205,20 @@ def moderate_text_fields(fields: dict[str, str | None]) -> SafetyVerdict:
             continue
         lower, compact = _normalize_text(value)
 
-        # 1. Explicit reactionary / subversive / cult propaganda (gated by ENABLE_CN_POLITICAL_RULES)
-        reactionary_rules = (_REACTIONARY_EXACT_PHRASES if ENABLE_CN_POLITICAL_RULES else []) + extra_reactionary
-        for phrase in reactionary_rules:
-            if _contains_token(lower, compact, phrase):
-                return SafetyVerdict(
-                    allowed=False,
-                    action="takedown",
-                    category="reactionary_extremism",
-                    reason=f"检测到反动/极端或违规政治内容（字段: {field_name}）",
-                    evidence=[f"{field_name}:matched_reactionary_rule"],
-                    score=1.0,
-                )
-
-        # 2. National / Chinese leader + derogatory/hostile/abusive co-occurrence
-        for phrase in extra_political:
-            if _contains_token(lower, compact, phrase):
-                return SafetyVerdict(
-                    allowed=False,
-                    action="takedown",
-                    category="political_leader_harmful",
-                    reason=f"检测到针对国家领导人的不和谐/违规言论（字段: {field_name}）",
-                    evidence=[f"{field_name}:matched_leader_rule"],
-                    score=1.0,
-                )
-
-        if ENABLE_CN_POLITICAL_RULES:
-            # Check standalone unambiguous leader slurs first
-            standalone_slurs: list[str] = []
-            for slur in standalone_slurs:
-                if _contains_token(lower, compact, slur):
+        # 1a. Operator-configured custom policy rules (loaded from QMART_EXTRA_BLOCKLIST_PATH).
+        for custom_cat, phrases in extra_custom_categories:
+            for phrase in phrases:
+                if _contains_token(lower, compact, phrase):
                     return SafetyVerdict(
                         allowed=False,
                         action="takedown",
-                        category="political_leader_harmful",
-                        reason=f"检测到针对国家领导人的侮辱性不和谐言论（字段: {field_name}）",
-                        evidence=[f"{field_name}:leader_slur"],
+                        category=custom_cat[:64],
+                        reason=f"触发自定义内容安全合规规则（分类: {custom_cat}，字段: {field_name}）",
+                        evidence=[f"{field_name}:matched_custom_rule:{custom_cat}"],
                         score=1.0,
                     )
 
-            matched_leader = next(
-                (name for name in (_LEADER_NAMES_CN + _LEADER_NAMES_INTL) if _contains_token(lower, compact, name)),
-                None,
-            )
-            if matched_leader:
-                # Check within sentence/window around the leader mention for hostile predicates
-                for pred in _LEADER_HOSTILE_PREDICATES:
-                    if _contains_token(lower, compact, pred):
-                        return SafetyVerdict(
-                            allowed=False,
-                            action="takedown",
-                            category="political_leader_harmful",
-                            reason=f"检测到涉及各国/中国领导人的不和谐攻击言论（字段: {field_name}）",
-                            evidence=[f"{field_name}:leader_hostile_cooccurrence"],
-                            score=0.98,
-                        )
-
-        # 3. Pornography / explicit obscenity
+        # 1b. Built-in explicit pornography / obscenity rules + operator porn additions.
         for phrase in _PORN_EXACT_PHRASES + extra_porn:
             if _contains_token(lower, compact, phrase):
                 return SafetyVerdict(
@@ -276,7 +240,7 @@ def moderate_text_fields(fields: dict[str, str | None]) -> SafetyVerdict:
                     score=0.98,
                 )
 
-    # 4. Optional external text moderation webhook (non-DeepSeek, configurable via env)
+    # 1c. Optional external text moderation webhook configured via environment variables.
     if TEXT_MODERATION_URL:
         combined = "\n".join(f"{k}: {v[:2000]}" for k, v in fields.items() if v and v.strip())[:8000]
         if combined:
@@ -296,7 +260,7 @@ def _call_external_text_moderation(text: str) -> SafetyVerdict | None:
             resp = client.post(TEXT_MODERATION_URL, headers=headers, json={"input": text})
         if resp.status_code == 200:
             body = resp.json()
-            # OpenAI / standard moderation schema compatibility
+            # OpenAI-compatible moderation response schema.
             if isinstance(body.get("results"), list) and body["results"]:
                 r0 = body["results"][0]
                 if r0.get("flagged"):
@@ -304,7 +268,7 @@ def _call_external_text_moderation(text: str) -> SafetyVerdict | None:
                     return SafetyVerdict(
                         allowed=False,
                         action="takedown",
-                        category="pornography_obscenity" if any("sexual" in c for c in cats) else "reactionary_extremism",
+                        category="pornography_obscenity" if any("sexual" in c for c in cats) else "custom_policy",
                         reason=f"外部内容安全引擎拦截：{', '.join(cats) or 'policy_violation'}",
                         evidence=cats,
                         score=0.95,
@@ -313,7 +277,7 @@ def _call_external_text_moderation(text: str) -> SafetyVerdict | None:
                 return SafetyVerdict(
                     allowed=False,
                     action="takedown",
-                    category=str(body.get("category") or "reactionary_extremism"),
+                    category=str(body.get("category") or "custom_policy"),
                     reason=str(body.get("reason") or "外部内容安全引擎拦截"),
                     evidence=[str(body.get("category") or "external_flag")],
                     score=float(body.get("score") or 0.95),
@@ -328,11 +292,12 @@ def _call_external_text_moderation(text: str) -> SafetyVerdict | None:
 # ---------------------------------------------------------------------------
 
 def _extract_image_embedded_text(data: bytes) -> str:
-    """Extract PNG tEXt/iTXt/zTXt and JPEG COM text chunks to detect poisoned metadata."""
+    """Extract PNG tEXt/iTXt/zTXt and JPEG COM/EXIF text chunks to catch poisoned metadata."""
     chunks: list[str] = []
     try:
         from PIL import Image
 
+        Image.MAX_IMAGE_PIXELS = 33_554_432
         with Image.open(io.BytesIO(data)) as im:
             for k, v in (im.info or {}).items():
                 if isinstance(v, (str, bytes)):
@@ -382,25 +347,34 @@ def _call_external_image_moderation(data: bytes, filename: str) -> SafetyVerdict
 
 
 def _analyze_image_nsfw_heuristic(data: bytes, *, is_icon: bool = False) -> tuple[float, dict[str, float]]:
-    """Local Pillow photographic skin-exposure & texture analyzer.
+    """Local Pillow YCbCr + RGB photographic skin-exposure & texture heuristic.
 
-    Carefully distinguishes flat vector icons / warm-toned UI screens from photographic
-    explicit flesh exposure so normal HarmonyOS app icons & screenshots do not false-positive.
+    Threshold design:
+      - Pixel skin predicate intersects RGB bounds (`R>95, G>40, B>20, R>G, R>B, R-G>12`)
+        with ITU-R BT.601 YCbCr human skin chrominance bounds (`77 <= Cb <= 127`, `133 <= Cr <= 173`).
+      - Non-photographic rejection filters:
+        * `color_richness < 0.065` (or `< 0.14` for icons): skips flat vector icons/illustrations.
+        * `sharp_edge_ratio > 0.22`: skips text-heavy HarmonyOS UI screenshots.
+      - Scoring: requires both global `skin_ratio >= 0.35` AND central 60% crop
+        `center_skin_ratio >= 0.45`; `score >= 0.74` auto-blocks, `0.55..0.74` flags `review_needed`.
     """
     try:
         from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = 33_554_432
     except Exception:
         return 0.0, {}
 
     try:
         with Image.open(io.BytesIO(data)) as raw_im:
-            im = raw_im.convert("RGB")
-            orig_w, orig_h = im.size
+            orig_w, orig_h = raw_im.size
             if orig_w < 48 or orig_h < 48:
                 return 0.0, {}
-            im.thumbnail((160, 160), Image.Resampling.BILINEAR)
+            # Downscale BEFORE converting to RGB so large images do not allocate full-resolution RGB buffers.
+            raw_im.thumbnail((160, 160), Image.Resampling.BILINEAR)
+            im = raw_im.convert("RGB")
             w, h = im.size
-            px = list(im.getdata())
+            px = list(im.get_flattened_data()) if hasattr(im, "get_flattened_data") else list(im.getdata())
     except Exception:
         return 0.0, {}
 
@@ -408,7 +382,6 @@ def _analyze_image_nsfw_heuristic(data: bytes, *, is_icon: bool = False) -> tupl
     if total < 256:
         return 0.0, {}
 
-    # 1. Distinct quantized color buckets (photographs have rich tonal gradients; flat UI icons have few)
     quant_colors: set[tuple[int, int, int]] = set()
     skin_total = 0
     center_total = 0
@@ -420,7 +393,6 @@ def _analyze_image_nsfw_heuristic(data: bytes, *, is_icon: bool = False) -> tupl
 
     for idx, (r, g, b) in enumerate(px):
         quant_colors.add((r >> 4, g >> 4, b >> 4))
-        # YCbCr + RGB human skin detector (strict intersection to reject orange/yellow UI themes)
         cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
         cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
         max_c = max(r, g, b)
@@ -444,7 +416,6 @@ def _analyze_image_nsfw_heuristic(data: bytes, *, is_icon: bool = False) -> tupl
             center_total += 1
             if is_skin:
                 center_skin += 1
-        # Horizontal sharp edge ratio (UI text/borders have high sharp-edge density; soft skin photos lower)
         if x > 0:
             pr, pg, pb = px[idx - 1]
             if abs(r - pr) + abs(g - pg) + abs(b - pb) > 75:
@@ -462,7 +433,6 @@ def _analyze_image_nsfw_heuristic(data: bytes, *, is_icon: bool = False) -> tupl
         "sharp_edge_ratio": round(sharp_edge_ratio, 4),
     }
 
-    # Skip flat / cartoon / minimalist icons or high-text UI screens
     if color_richness < 0.065:
         return 0.0, metrics
     if is_icon and color_richness < 0.14:
@@ -472,7 +442,10 @@ def _analyze_image_nsfw_heuristic(data: bytes, *, is_icon: bool = False) -> tupl
 
     score = 0.0
     if skin_ratio >= 0.35 and center_skin_ratio >= 0.45:
-        score = min(1.0, (skin_ratio * 0.55 + center_skin_ratio * 0.65) * (1.0 if sharp_edge_ratio < 0.14 else 0.78))
+        score = min(
+            1.0,
+            (skin_ratio * 0.55 + center_skin_ratio * 0.65) * (1.0 if sharp_edge_ratio < 0.14 else 0.78),
+        )
     return round(score, 4), metrics
 
 
@@ -482,11 +455,11 @@ def moderate_image_bytes(
     filename: str = "",
     is_icon: bool = False,
 ) -> SafetyVerdict:
-    """Run multi-layer safety moderation on an image binary."""
+    """Layer 2: Run multi-stage safety moderation on an uploaded or extracted image binary."""
     if not data:
         return SafetyVerdict(allowed=True)
 
-    # Layer 1: Filename & embedded EXIF / PNG text chunks
+    # Stage 1: Filename & embedded EXIF / PNG text chunks.
     embedded_text = _extract_image_embedded_text(data)
     text_verdict = moderate_text_fields({"image_filename": filename, "image_metadata": embedded_text})
     if not text_verdict.allowed:
@@ -499,12 +472,12 @@ def moderate_image_bytes(
             score=text_verdict.score,
         )
 
-    # Layer 2: External Vision Moderation API (when configured)
+    # Stage 2: External Vision Moderation API (when configured).
     ext_verdict = _call_external_image_moderation(data, filename)
     if ext_verdict and not ext_verdict.allowed:
         return ext_verdict
 
-    # Layer 3: Local photographic skin-cluster NSFW detector
+    # Stage 3: Local photographic skin-cluster NSFW detector.
     nsfw_score, metrics = _analyze_image_nsfw_heuristic(data, is_icon=is_icon)
     if nsfw_score >= 0.74:
         return SafetyVerdict(
@@ -544,21 +517,20 @@ def evaluate_repo_authenticity(
     github_stars: int = 0,
     existing_app_id: int | None = None,
 ) -> SafetyVerdict:
-    """Detect fake, mirrored, aggregated, or third-party HAP-repack repositories.
+    """Layer 3: Detect fake, mirrored, aggregated, or third-party HAP-repack repositories.
 
-    NOTE: Pure binary release repositories (developers publishing .hap in Releases without
-    open-sourcing source code) are completely normal and NEVER penalized by this check.
+    NOTE: Pure binary release repositories (developers publishing `.hap` in GitHub Releases
+    without open-sourcing source code) are normal and NEVER penalized by this check.
     """
     repo = (github_repo or "").strip()
     owner = repo.split("/", 1)[0].strip().lower() if "/" in repo else ""
     repo_name = repo.split("/", 1)[1].strip().lower() if "/" in repo else ""
     bundle_low = (bundle_name or "").strip().lower()
 
-    # 1. Cryptographic HAP SHA-256 duplicate across a DIFFERENT GitHub owner -> exact third-party HAP repack!
+    # 1. Cryptographic HAP SHA-256 duplicate across a DIFFERENT GitHub owner -> third-party repack.
     if hap_sha256 and len(hap_sha256.strip()) == 64:
         other_releases = db.scalars(
-            select(AppRelease)
-            .where(AppRelease.sha256 == hap_sha256.strip().lower())
+            select(AppRelease).where(AppRelease.sha256 == hap_sha256.strip().lower())
         ).all()
         for rel in other_releases:
             if existing_app_id is not None and rel.app_id == existing_app_id:
@@ -584,7 +556,7 @@ def evaluate_repo_authenticity(
                     score=1.0,
                 )
 
-    # 2. BundleName collision with an existing published/claimed app from a DIFFERENT GitHub owner
+    # 2. BundleName collision with an existing published app from a DIFFERENT GitHub owner.
     if bundle_low and owner:
         other_by_bundle = db.scalars(
             select(AppListing).where(func.lower(AppListing.bundle_name) == bundle_low)
@@ -600,7 +572,6 @@ def evaluate_repo_authenticity(
                 else ""
             )
             if other_owner and other_owner != owner:
-                # Existing app already owns this bundleName (especially if claimed or higher traction)
                 if other_app.is_claimed or other_app.github_stars >= github_stars:
                     return SafetyVerdict(
                         allowed=False,
@@ -614,11 +585,11 @@ def evaluate_repo_authenticity(
                         score=0.96,
                     )
 
-    # 3. Protected major-vendor bundleName impersonation
+    # 3. Protected major-vendor bundleName impersonation (strict exact owner membership only).
     if bundle_low and owner:
         for prefix, allowed_owners in _PROTECTED_BUNDLE_PREFIXES.items():
             if bundle_low.startswith(prefix):
-                if owner not in allowed_owners and not any(ao in owner for ao in allowed_owners):
+                if owner not in allowed_owners:
                     return SafetyVerdict(
                         allowed=False,
                         action="block",
@@ -631,7 +602,7 @@ def evaluate_repo_authenticity(
                         score=0.95,
                     )
 
-    # 4. Forked repository redistributing binaries without community traction
+    # 4. Low-traction forked repository redistributing binaries.
     if is_fork and github_stars < 10:
         return SafetyVerdict(
             allowed=False,
@@ -642,7 +613,7 @@ def evaluate_repo_authenticity(
             score=0.9,
         )
 
-    # 5. Explicit mirror / collection / crack / repack declarations in repo name, description or README
+    # 5. Explicit mirror / collection / crack / repack declarations.
     for rx in _FORGERY_REPO_NAME_SIGNALS:
         m = rx.search(f"{repo_name}\n{app_name}")
         if m:
@@ -667,7 +638,7 @@ def evaluate_repo_authenticity(
                 score=0.92,
             )
 
-    # 6. README explicitly attributes another GitHub owner as original author/repo
+    # 6. README explicitly attributes another GitHub owner as original author/repo.
     if owner and readme:
         attr_match = _UPSTREAM_ATTRIBUTION_RE.search(readme[:2500])
         if attr_match:
@@ -685,10 +656,11 @@ def evaluate_repo_authenticity(
                     score=0.88,
                 )
 
-    # 7. Unverified aggregator account pushing 4+ unrelated vendor bundle namespaces
+    # 7. Unverified aggregator account pushing 5+ unrelated vendor bundle namespaces.
     if owner:
+        escaped_owner = _escape_like(owner)
         owner_apps = db.scalars(
-            select(AppListing).where(func.lower(AppListing.github_repo).like(f"{owner}/%"))
+            select(AppListing).where(func.lower(AppListing.github_repo).like(f"{escaped_owner}/%", escape="\\"))
         ).all()
         distinct_vendor_roots: set[str] = set()
         for a in owner_apps:
@@ -758,7 +730,7 @@ def enforce_app_takedown(
     trigger_source: str,
     commit: bool = True,
 ) -> AppModerationEvent:
-    """Immediately take down (下架) a violating app and persist an audit event."""
+    """Immediately unpublish a violating app and persist an audit event."""
     app.status = "unpublished"
     app.is_featured = False
     app.auto_publish_github = False
@@ -792,7 +764,7 @@ def _resolve_local_media_path(url: str | None) -> Path | None:
     rel = url.removeprefix("/media/").lstrip("/")
     p = (STORAGE_DIR / rel).resolve()
     try:
-        p.relative_to(STORAGE_DIR)
+        p.relative_to(STORAGE_DIR.resolve())
     except ValueError:
         return None
     return p if p.is_file() else None
@@ -805,8 +777,13 @@ def audit_existing_app(
     apply_takedown: bool = True,
     trigger_source: str = "catalog_scan",
 ) -> SafetyVerdict:
-    """Run full text + image + authenticity audit on an existing AppListing."""
-    # 1. Text check (metadata + all release notes)
+    """Run full text + authenticity + image audit on an existing AppListing.
+
+    Dry-run invariant: when `apply_takedown=False`, this function NEVER mutates the database
+    (including for `review_needed` findings) and returns the first `review_needed` verdict if
+    no hard violation occurred so CLI/admin callers can inspect it cleanly.
+    """
+    # 1. Text moderation across metadata and release notes.
     text_fields: dict[str, str | None] = {
         "name": app.name,
         "subtitle": app.subtitle,
@@ -822,7 +799,7 @@ def audit_existing_app(
             enforce_app_takedown(db, app, verdict, trigger_source=trigger_source, commit=False)
         return verdict
 
-    # 2. Authenticity / anti-forgery check
+    # 2. Authenticity / anti-forgery check.
     latest_sha = app.releases[0].sha256 if app.releases else None
     auth_verdict = evaluate_repo_authenticity(
         db,
@@ -841,7 +818,9 @@ def audit_existing_app(
             enforce_app_takedown(db, app, auth_verdict, trigger_source=trigger_source, commit=False)
         return auth_verdict
 
-    # 3. Image moderation (icon + screenshots on disk)
+    # 3. Image moderation (icon + on-disk screenshots).
+    review_verdict: SafetyVerdict | None = None
+
     icon_path = _resolve_local_media_path(app.icon_url)
     if icon_path is not None:
         img_v = moderate_image_bytes(icon_path.read_bytes(), filename=icon_path.name, is_icon=True)
@@ -849,6 +828,19 @@ def audit_existing_app(
             if apply_takedown:
                 enforce_app_takedown(db, app, img_v, trigger_source=trigger_source, commit=False)
             return img_v
+        if img_v.action == "review_needed":
+            if apply_takedown:
+                record_moderation_event(
+                    db,
+                    app_id=app.id,
+                    app_slug=app.slug,
+                    app_name=app.name,
+                    github_repo=app.github_repo,
+                    verdict=img_v,
+                    trigger_source=trigger_source,
+                )
+            if review_verdict is None:
+                review_verdict = img_v
 
     for media in app.media_items:
         if media.media_kind != "image":
@@ -862,14 +854,20 @@ def audit_existing_app(
                 enforce_app_takedown(db, app, img_v, trigger_source=trigger_source, commit=False)
             return img_v
         if img_v.action == "review_needed":
-            record_moderation_event(
-                db,
-                app_id=app.id,
-                app_slug=app.slug,
-                app_name=app.name,
-                github_repo=app.github_repo,
-                verdict=img_v,
-                trigger_source=trigger_source,
-            )
+            if apply_takedown:
+                record_moderation_event(
+                    db,
+                    app_id=app.id,
+                    app_slug=app.slug,
+                    app_name=app.name,
+                    github_repo=app.github_repo,
+                    verdict=img_v,
+                    trigger_source=trigger_source,
+                )
+            if review_verdict is None:
+                review_verdict = img_v
+
+    if review_verdict is not None:
+        return review_verdict
 
     return SafetyVerdict(allowed=True, action="allow", category="clean")

@@ -10,7 +10,52 @@ You may obtain a copy of the License at
 
     http://www.apache.org/licenses/LICENSE-2.0
 
-Third-Party Trademarks:
+================================================================================
+Third-Party Software & Asset Attributions
+================================================================================
+
+1. QSStore (MIT License)
+   Source: https://github.com/thx853068675-dev/QSStore
+   Usage:  HarmonyOS HAP / APP / ZIP package metadata extraction and
+           `resources.index` parsing references in `server/qmart/hap_parser.py`.
+
+2. GitHub Octicons (MIT License)
+   Copyright (c) 2020 GitHub Inc.
+   Source: https://github.com/primer/octicons
+   Usage:  `native/entry/src/main/resources/base/media/github_mark.svg`
+   License text: `native/entry/src/main/resources/rawfile/licenses/octicons.txt`
+
+3. mesh-gradient-generator (MIT License)
+   Copyright (c) 2026 Andrew (Bifiku)
+   Usage:  Mesh gradient background assets under
+           `native/entry/src/main/resources/base/media/mesh_*.webp`
+   License text: `native/entry/src/main/resources/rawfile/licenses/mesh-gradient-generator.txt`
+
+================================================================================
+Third-Party Runtime & Optional Build Dependencies (Downstream Redistribution Notes)
+================================================================================
+
+The following external packages are not vendored in this repository's source
+tree, but are declared in package manifests and noted here to assist downstream
+redistributors and container/binary packagers:
+
+- pywebpush (Mozilla Public License 2.0 / MPL-2.0)
+  Declared in `server/requirements.txt` for optional RFC 8291 WebPush delivery.
+  MPL-2.0 is a file-level copyleft license; downstream redistributors shipping
+  modified `pywebpush` source files must comply with MPL-2.0 source availability
+  requirements.
+
+- @img/sharp-libvips-* (GNU Lesser General Public License v3.0 or later / LGPL-3.0-or-later)
+  Optional platform-specific native image optimization binaries referenced
+  transitively via Next.js in `web/package-lock.json`. Downstream redistributors
+  bundling these optional binaries in standalone artifacts or container images
+  should preserve applicable LGPL-3.0-or-later notices and corresponding
+  relinking/source compliance obligations.
+
+================================================================================
+Third-Party Trademarks
+================================================================================
+
 - "HarmonyOS", "AppGallery", "AppTest", and "AppGallery Connect" are trademarks
   of Huawei Technologies Co., Ltd. Qmart Open Core is an independent community
   open-source catalog project and is not affiliated with or endorsed by Huawei.

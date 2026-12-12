@@ -1,25 +1,68 @@
+# Developer Certificate of Origin (DCO 1.1) Verification Workflow
+#
+# Every commit in a Pull Request must carry a genuine Git `Signed-off-by` trailer
+# certifying the contributor's right to submit the code under Apache-2.0 (see DCO.txt).
+# Contributors can add the trailer automatically with `git commit -s`.
+#
+# Security & reliability notes:
+#   - Uses least-privilege `contents: read` permissions.
+#   - Passes PR SHAs via `env:` rather than inline `${{ ... }}` interpolation in `run:`.
+#   - Captures `git rev-list` explicitly under `set -euo pipefail` and fails closed on
+#     errors or empty commit ranges.
+#   - Uses Git's native `%(trailers:key=Signed-off-by,valueonly)` formatter so mid-body
+#     text cannot spoof a trailer and CRLF line endings are normalized cleanly.
+
 name: DCO Check
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions:
+  contents: read
+
 jobs:
   dco:
     runs-on: ubuntu-latest
     steps:
+      # Full history is required so `BASE_SHA..HEAD_SHA` resolves cleanly.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - name: Verify Signed-off-by trailer on all PR commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          set -euo pipefail
+
+          if [[ -z "${BASE_SHA}" || -z "${HEAD_SHA}" ]]; then
+            echo "::error::Missing BASE_SHA or HEAD_SHA for DCO verification." >&2
+            exit 1
+          fi
+
+          # Explicitly capture commit SHAs so a `git rev-list` failure never fails open.
+          if ! COMMITS=$(git rev-list "${BASE_SHA}..${HEAD_SHA}"); then
+            echo "::error::Failed to enumerate PR commits in range ${BASE_SHA}..${HEAD_SHA}." >&2
+            exit 1
+          fi
+
+          if [[ -z "${COMMITS}" ]]; then
+            echo "::error::No commits found in range ${BASE_SHA}..${HEAD_SHA}; refusing to pass DCO check." >&2
+            exit 1
+          fi
+
           MISSING=0
-          for commit in $(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}"); do
-            if ! git log -1 --format=%B "$commit" | grep -qE '^Signed-off-by: .+ <.+@.+>$'; then
-              echo "::error::Commit $commit is missing a valid 'Signed-off-by: Name <email>' DCO trailer."
+          while IFS= read -r commit; do
+            [[ -z "${commit}" ]] && continue
+            # Extract genuine Git Signed-off-by trailers (ignoring mid-body text) and strip CR.
+            TRAILERS=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "${commit}" | tr -d '\r')
+            if ! printf '%s\n' "${TRAILERS}" | grep -qE '^[^[:space:]<>].* <[^[:space:]<>@]+@[^[:space:]<>@]+\.[^[:space:]<>@]+>$'; then
+              echo "::error::Commit ${commit} is missing a valid 'Signed-off-by: Name <email>' DCO trailer. Re-sign with 'git commit --amend -s'."
               MISSING=1
             fi
-          done
-          exit $MISSING
+          done <<< "${COMMITS}"
+
+          exit "${MISSING}"

@@ -35,7 +35,7 @@ export class ForegroundIdle {
     ForegroundIdle.priorities.delete(key);
   }
 
-  /** Only display scans wait here. Signing, downloads and user actions do not. */
+  /** Only low-priority background scans wait here; user actions run immediately. */
   static wait(interactive?: () => boolean): Promise<void> {
     return new Promise<void>((resolve: () => void) => {
       if (ForegroundIdle.foreground && interactive?.() === true) { setTimeout(resolve, 0); return; }

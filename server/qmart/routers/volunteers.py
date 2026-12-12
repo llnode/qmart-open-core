@@ -1,17 +1,26 @@
-"""Qmart Community Volunteer full lifecycle router:
-- Admin invites (create / list / revoke)
-- Public invite preview, new-user volunteer registration, and existing-user / Google acceptance
-- Active volunteer profile & self-resignation (离职)
-- Admin volunteer offboarding (离职 / 移除权限) with immediate JWT token_version revocation
-- Staff operational audit log query
+"""Qmart Community Volunteer full lifecycle router.
+
+RBAC & concurrency invariants (`A2-13`, `A2-24`):
+  - Admin invite creation/listing/revocation, offboarding, and audit logs strictly
+    require `require_admin` (community volunteers cannot manage other volunteers).
+  - Unauthenticated invite preview (`GET /api/v1/volunteers/invites/{token}`) masks
+    bound emails and omits internal admin notes (`note=""`).
+  - Single-use invite consumption (`register` and `accept`) uses an atomic conditional
+    SQL `UPDATE ... WHERE id=:id AND status='pending' AND expires_at > :now` checking
+    `rowcount == 1` to eliminate TOCTOU multi-claim races.
+  - Offboarding / self-resignation immediately demotes `role="developer"` and increments
+    `user.token_version` so active volunteer JWTs are revoked instantaneously.
 """
 from __future__ import annotations
 
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import desc, func, or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import desc, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from ..audit import record_staff_audit
@@ -26,6 +35,7 @@ from ..auth import (
 from ..config import PUBLIC_BASE_URL
 from ..database import get_db
 from ..models import StaffAuditLog, User, VolunteerInvite, VolunteerMembership, utcnow
+from ..region import extract_client_ip
 from ..schemas import (
     AuthTokenResponse,
     StaffAuditLogOut,
@@ -42,6 +52,35 @@ from ..schemas import (
 )
 
 router = APIRouter(tags=["volunteers"])
+
+_INVITE_RATE_LOCK = threading.Lock()
+_INVITE_RATE_WINDOW_SEC = 600.0
+_INVITE_RATE_MAX_PER_WINDOW = 60
+_INVITE_IP_TIMESTAMPS: dict[str, list[float]] = {}
+
+
+def _enforce_invite_rate_limit(request: Request) -> None:
+    """Sliding-window per-IP rate limiter for public volunteer invite endpoints."""
+    client_ip = extract_client_ip(request) or "unknown"
+    now_mono = time.monotonic()
+    cutoff = now_mono - _INVITE_RATE_WINDOW_SEC
+    with _INVITE_RATE_LOCK:
+        if len(_INVITE_IP_TIMESTAMPS) > 2048:
+            for ip_key in list(_INVITE_IP_TIMESTAMPS.keys()):
+                kept = [ts for ts in _INVITE_IP_TIMESTAMPS[ip_key] if ts > cutoff]
+                if kept:
+                    _INVITE_IP_TIMESTAMPS[ip_key] = kept
+                else:
+                    del _INVITE_IP_TIMESTAMPS[ip_key]
+        recent = [ts for ts in _INVITE_IP_TIMESTAMPS.get(client_ip, []) if ts > cutoff]
+        if len(recent) >= _INVITE_RATE_MAX_PER_WINDOW:
+            _INVITE_IP_TIMESTAMPS[client_ip] = recent
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="请求过于频繁，请稍后再试",
+            )
+        recent.append(now_mono)
+        _INVITE_IP_TIMESTAMPS[client_ip] = recent
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -378,10 +417,14 @@ def admin_revoke_volunteer_invite(
     )
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="邀请记录不存在")
-    if invite.status != "pending":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"当前邀请状态为 {invite.status}，无法撤销")
-
     now = utcnow()
+    prev_status = invite.status
+    cur_status = _sync_invite_expiry(invite, now)
+    if cur_status != prev_status:
+        db.commit()
+    if cur_status != "pending":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"当前邀请状态为 {cur_status}，无法撤销")
+
     invite.status = "revoked"
     invite.revoked_at = now
     record_staff_audit(
@@ -439,7 +482,12 @@ def admin_list_staff_audit_logs(
 
 
 @router.get("/api/v1/volunteers/invites/{token}", response_model=VolunteerInvitePreviewOut)
-def preview_volunteer_invite(token: str, db: Session = Depends(get_db)) -> VolunteerInvitePreviewOut:
+def preview_volunteer_invite(
+    token: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> VolunteerInvitePreviewOut:
+    _enforce_invite_rate_limit(request)
     invite = _load_invite_by_token_or_code(db, token)
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="邀请链接无效或不存在")
@@ -463,7 +511,8 @@ def preview_volunteer_invite(token: str, db: Session = Depends(get_db)) -> Volun
         email_bound=bool(invite.email),
         masked_email=_mask_email(invite.email),
         inviter_name=(invite.invited_by.display_name or invite.invited_by.username) if invite.invited_by else "Qmart Admin",
-        note=invite.note,
+        # Omit internal admin notes from unauthenticated public invite previews (A2-24).
+        note="",
         expires_at=_as_utc(invite.expires_at) or now,
         reason=reason_map.get(cur, ""),
     )
@@ -477,10 +526,15 @@ def preview_volunteer_invite(token: str, db: Session = Depends(get_db)) -> Volun
 def register_and_accept_volunteer_invite(
     token: str,
     payload: VolunteerRegisterAcceptRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> AuthTokenResponse:
     """New user registers directly through an Admin volunteer invitation link and becomes a volunteer."""
+    _enforce_invite_rate_limit(request)
     invite = _validate_usable_invite(db, token)
+    invite_id = invite.id
+    invite_code = invite.invite_code
+    invite_note = invite.note
     email = payload.email.strip().lower()
     username = payload.username.strip().lower()
 
@@ -508,18 +562,46 @@ def register_and_accept_volunteer_invite(
         auth_provider="email",
     )
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该邮箱或用户名已存在，请切换到「已有账号登录并接受邀请」",
+        ) from exc
 
-    invite.status = "accepted"
-    invite.accepted_by_user_id = user.id
-    invite.accepted_at = now
+    # Atomic conditional UPDATE eliminates TOCTOU race on single-use volunteer invites (A2-13).
+    # `synchronize_session=False` avoids SQLAlchemy's in-Python evaluator comparing naive SQLite
+    # datetimes against timezone-aware `now`; we expire the ORM instance right after.
+    claim_res = db.execute(
+        update(VolunteerInvite)
+        .where(
+            VolunteerInvite.id == invite_id,
+            VolunteerInvite.status == "pending",
+            VolunteerInvite.expires_at > now,
+        )
+        .values(
+            status="accepted",
+            accepted_by_user_id=user.id,
+            accepted_at=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if claim_res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该志愿者邀请已被使用、撤销或过期",
+        )
+    db.expire(invite)
 
     membership = VolunteerMembership(
         user_id=user.id,
-        invite_id=invite.id,
+        invite_id=invite_id,
         status="active",
         title="Qmart Community Volunteer",
-        note=invite.note,
+        note=invite_note,
         joined_at=now,
     )
     db.add(membership)
@@ -529,7 +611,7 @@ def register_and_accept_volunteer_invite(
         action="volunteer_join",
         target_type="volunteer",
         target_id=user.id,
-        summary=f"通过邀请 {invite.invite_code} 注册并加入 Qmart Community Volunteer",
+        summary=f"通过邀请 {invite_code} 注册并加入 Qmart Community Volunteer",
     )
     db.commit()
     db.refresh(user)
@@ -540,11 +622,16 @@ def register_and_accept_volunteer_invite(
 @router.post("/api/v1/volunteers/invites/{token}/accept", response_model=AuthTokenResponse)
 def accept_volunteer_invite_existing_user(
     token: str,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AuthTokenResponse:
     """Logged-in user (Email or Google) accepts a pending volunteer invite and activates volunteer role."""
+    _enforce_invite_rate_limit(request)
     invite = _validate_usable_invite(db, token)
+    invite_id = invite.id
+    invite_code = invite.invite_code
+    invite_note = invite.note
     if user.role == "admin":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="管理员账号已拥有全部权限，无需接受志愿者邀请")
     if user.role == "volunteer":
@@ -556,17 +643,39 @@ def accept_volunteer_invite_existing_user(
         )
 
     now = utcnow()
+    # Atomic conditional UPDATE eliminates TOCTOU race on single-use volunteer invites (A2-13).
+    # `synchronize_session=False` avoids SQLAlchemy's in-Python evaluator comparing naive SQLite
+    # datetimes against timezone-aware `now`; we expire the ORM instance right after.
+    claim_res = db.execute(
+        update(VolunteerInvite)
+        .where(
+            VolunteerInvite.id == invite_id,
+            VolunteerInvite.status == "pending",
+            VolunteerInvite.expires_at > now,
+        )
+        .values(
+            status="accepted",
+            accepted_by_user_id=user.id,
+            accepted_at=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if claim_res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该志愿者邀请已被使用、撤销或过期",
+        )
+    db.expire(invite)
+
     user.role = "volunteer"
-    invite.status = "accepted"
-    invite.accepted_by_user_id = user.id
-    invite.accepted_at = now
 
     membership = VolunteerMembership(
         user_id=user.id,
-        invite_id=invite.id,
+        invite_id=invite_id,
         status="active",
         title="Qmart Community Volunteer",
-        note=invite.note,
+        note=invite_note,
         joined_at=now,
     )
     db.add(membership)
@@ -576,7 +685,7 @@ def accept_volunteer_invite_existing_user(
         action="volunteer_join",
         target_type="volunteer",
         target_id=user.id,
-        summary=f"已有账号（{user.email}）接受邀请 {invite.invite_code} 并加入 Qmart Community Volunteer",
+        summary=f"已有账号（{user.email}）接受邀请 {invite_code} 并加入 Qmart Community Volunteer",
     )
     db.commit()
     db.refresh(user)

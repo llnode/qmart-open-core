@@ -1,3 +1,14 @@
+"""24-language HTML and plain-text transactional email templates for Qmart Open Core.
+
+Covers:
+  - `render_app_published_email`: sent when a developer-owned app is published.
+  - `render_app_claimed_email`: sent when an ownership claim handover completes.
+
+Brand assets reference `/qmart-logo.png` under `public_base_url` (matching the
+static web storefront asset), and copy reflects Qmart Open Core distribution
+(GitHub Release metadata sync, official AppGallery / AppTest regional links,
+and natively signed OpenHarmony packages).
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -84,10 +95,10 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "QMART 应用上架通知",
         "subject": "恭喜！您的应用「{app_name}」已正式上架 Qmart",
         "subject_featured": "恭喜！您的应用「{app_name}」已上架 Qmart 并入选首页精选",
-        "preheader": "感谢您的精彩创作，{app_name} 现已面向全球原生鸿蒙用户开放下载。",
+        "preheader": "感谢您的精彩创作，{app_name} 现已在 Qmart 正式公开上架。",
         "greeting": "尊敬的 {developer_name}，您好：",
         "headline": "恭喜！「{app_name}」已正式上架 Qmart",
-        "intro": "非常感谢您为原生鸿蒙生态带来的用心之作。您的应用已通过 Qmart 审核，现已正式公开上架，所有手机、平板与鸿蒙 PC 用户均可在 Qmart 商店发现并安装。",
+        "intro": "非常感谢您为原生鸿蒙生态带来的用心之作。您的应用已通过 Qmart 审核，现已正式公开上架，所有手机、平板与鸿蒙 PC 用户均可在 Qmart 发现并通过官方渠道获取。",
         "featured_note": "特别祝贺：您的应用已同时入选 Qmart 精选推荐，将获得更高的商店曝光与首页推荐流量。",
         "label_app": "应用名称",
         "label_version": "当前版本",
@@ -111,10 +122,10 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "QMART 應用上架通知",
         "subject": "恭喜！您的應用「{app_name}」已正式上架 Qmart",
         "subject_featured": "恭喜！您的應用「{app_name}」已上架 Qmart 並入選精選推薦",
-        "preheader": "感謝您的精彩創作，{app_name} 現已向全球原生鴻蒙用戶開放下載。",
+        "preheader": "感謝您的精彩創作，{app_name} 現已在 Qmart 正式公開上架。",
         "greeting": "親愛的 {developer_name}，您好：",
         "headline": "恭喜！「{app_name}」已正式上架 Qmart",
-        "intro": "非常感謝您為原生鴻蒙生態帶來的優秀作品。您的應用已通過 Qmart 審核，現已正式公開上架，所有手機、平板與鴻蒙 PC 用戶均可在 Qmart 商店探索並安裝。",
+        "intro": "非常感謝您為原生鴻蒙生態帶來的優秀作品。您的應用已通過 Qmart 審核，現已正式公開上架，所有手機、平板與鴻蒙 PC 用戶均可在 Qmart 探索並透過官方管道取得。",
         "featured_note": "特別祝賀：您的應用已同步入選 Qmart 精選推薦，將獲得更高的商店曝光。",
         "label_app": "應用名稱",
         "label_version": "目前版本",
@@ -165,7 +176,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "QMART APP PUBLISHED",
         "subject": "Congratulations! \"{app_name}\" is now live on Qmart",
         "subject_featured": "Congratulations! \"{app_name}\" is live & Featured on Qmart",
-        "preheader": "Thank you for building for HarmonyOS! {app_name} is now available to download on Qmart.",
+        "preheader": "Thank you for building for HarmonyOS! {app_name} is now publicly listed on Qmart.",
         "greeting": "Hello {developer_name},",
         "headline": "Congratulations! \"{app_name}\" is now live on Qmart",
         "intro": "Thank you for creating and sharing your work with the native HarmonyOS community. Your app has passed review and is now publicly available on Qmart across Phone, Tablet, and HarmonyOS PC.",
@@ -192,7 +203,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "QMART アプリ公開のお知らせ",
         "subject": "おめでとうございます！「{app_name}」が Qmart に公開されました",
         "subject_featured": "おめでとうございます！「{app_name}」が Qmart に公開・おすすめ選出されました",
-        "preheader": "素晴らしいアプリをご提供いただきありがとうございます。{app_name} が Qmart でダウンロード可能になりました。",
+        "preheader": "素晴らしいアプリをご提供いただきありがとうございます。{app_name} が Qmart で公開されました。",
         "greeting": "{developer_name} 様",
         "headline": "おめでとうございます！「{app_name}」が公開されました",
         "intro": "ネイティブ HarmonyOS コミュニティに素晴らしいアプリをご提供いただき、心より感謝申し上げます。審査が完了し、スマホ・タブレット・HarmonyOS PC 向けに Qmart で公開されました。",
@@ -222,7 +233,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "preheader": "멋진 앱을 만들어 주셔서 감사합니다. 이제 Qmart에서 {app_name}을(를) 만나보실 수 있습니다.",
         "greeting": "{developer_name} 개발자님, 안녕하세요.",
         "headline": "축하합니다! \"{app_name}\"이(가) Qmart에 출시되었습니다",
-        "intro": "네이티브 HarmonyOS 생태계에 훌륭한 앱을 선보여 주셔서 진심으로 감사드립니다. 심사가 완료되어 이제 스마트폰, 태블릿, HarmonyOS PC 사용자 모두가 Qmart에서 다운로드할 수 있습니다.",
+        "intro": "네이티브 HarmonyOS 생태계에 훌륭한 앱을 선보여 주셔서 진심으로 감사드립니다. 심사가 완료되어 이제 스마트폰, 태블릿, HarmonyOS PC 사용자 모두가 Qmart에서 앱을 확인하고 공식 채널로 이용할 수 있습니다.",
         "featured_note": "특별 축하 안내: 본 앱이 Qmart 추천(Featured) 앱으로도 함께 선정되어 더 많은 사용자에게 노출됩니다.",
         "label_app": "앱 이름",
         "label_version": "현재 버전",
@@ -303,7 +314,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "preheader": "Gracias por tu aporte a HarmonyOS. {app_name} ya está disponible en Qmart.",
         "greeting": "Hola, {developer_name}:",
         "headline": "¡Enhorabuena! «{app_name}» ya está disponible en Qmart",
-        "intro": "Muchas gracias por crear y compartir tu aplicación con la comunidad nativa de HarmonyOS. Tu app ha superado la revisión y ya se puede descargar en Qmart para móvil, tablet y PC HarmonyOS.",
+        "intro": "Muchas gracias por crear y compartir tu aplicación con la comunidad nativa de HarmonyOS. Tu app ha superado la revisión y ya está publicada en Qmart para móvil, tablet y PC HarmonyOS a través de los canales oficiales.",
         "featured_note": "Enhorabuena adicional: tu aplicación también ha sido elegida como Destacada en Qmart para darle mayor visibilidad.",
         "label_app": "Aplicación",
         "label_version": "Versión",
@@ -327,7 +338,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "APP PUBLICADA EN QMART",
         "subject": "¡Felicidades! \"{app_name}\" ya está disponible en Qmart",
         "subject_featured": "¡Felicidades! \"{app_name}\" ya está publicada y destacada en Qmart",
-        "preheader": "Gracias por aportar a HarmonyOS. {app_name} ya se puede descargar en Qmart.",
+        "preheader": "Gracias por aportar a HarmonyOS. {app_name} ya está disponible en Qmart.",
         "greeting": "Hola, {developer_name}:",
         "headline": "¡Felicidades! \"{app_name}\" ya está en vivo en Qmart",
         "intro": "Muchas gracias por desarrollar y compartir tu app con la comunidad nativa de HarmonyOS. Ya pasó la revisión y está disponible en Qmart para celular, tablet y PC HarmonyOS.",
@@ -381,7 +392,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "APP PUBLICADO NO QMART",
         "subject": "Parabéns! \"{app_name}\" já está disponível no Qmart",
         "subject_featured": "Parabéns! \"{app_name}\" está no ar e em Destaque no Qmart",
-        "preheader": "Obrigado por contribuir com o HarmonyOS! {app_name} já pode ser baixado no Qmart.",
+        "preheader": "Obrigado por contribuir com o HarmonyOS! {app_name} já está publicado no Qmart.",
         "greeting": "Olá, {developer_name},",
         "headline": "Parabéns! \"{app_name}\" já está no ar no Qmart",
         "intro": "Muito obrigado por criar e compartilhar seu app com a comunidade HarmonyOS nativa. Seu envio foi aprovado e já está publicado no Qmart para celular, tablet e PC HarmonyOS.",
@@ -408,7 +419,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "APP PUBBLICATA SU QMART",
         "subject": "Congratulazioni! «{app_name}» è ora disponibile su Qmart",
         "subject_featured": "Congratulazioni! «{app_name}» è live e In evidenza su Qmart",
-        "preheader": "Grazie per il tuo contributo a HarmonyOS! {app_name} è ora scaricabile su Qmart.",
+        "preheader": "Grazie per il tuo contributo a HarmonyOS! {app_name} è ora disponibile su Qmart.",
         "greeting": "Ciao {developer_name},",
         "headline": "Congratulazioni! «{app_name}» è online su Qmart",
         "intro": "Grazie di cuore per aver realizzato e condiviso la tua app con la community HarmonyOS nativa. La revisione è stata completata e la tua app è ora pubblica su Qmart per smartphone, tablet e PC HarmonyOS.",
@@ -462,7 +473,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "ПРИЛОЖЕНИЕ ОПУБЛИКОВАНО В QMART",
         "subject": "Поздравляем! «{app_name}» теперь доступно в Qmart",
         "subject_featured": "Поздравляем! «{app_name}» опубликовано и попало в подборку Qmart",
-        "preheader": "Спасибо за ваш вклад в HarmonyOS! {app_name} уже доступно для загрузки в Qmart.",
+        "preheader": "Спасибо за ваш вклад в HarmonyOS! {app_name} уже опубликовано в Qmart.",
         "greeting": "Здравствуйте, {developer_name}!",
         "headline": "Поздравляем! «{app_name}» опубликовано в Qmart",
         "intro": "Большое спасибо за ваш вклад в сообщество нативных приложений HarmonyOS. Приложение успешно прошло проверку и теперь доступно в Qmart для смартфонов, планшетов и ПК на HarmonyOS.",
@@ -489,7 +500,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "APLIKACJA OPUBLIKOWANA W QMART",
         "subject": "Gratulacje! „{app_name}” jest już dostępne w Qmart",
         "subject_featured": "Gratulacje! „{app_name}” jest już w Qmart jako Polecane",
-        "preheader": "Dziękujemy za tworzenie dla HarmonyOS! {app_name} można już pobierać w Qmart.",
+        "preheader": "Dziękujemy za tworzenie dla HarmonyOS! {app_name} jest już opublikowane w Qmart.",
         "greeting": "Cześć {developer_name},",
         "headline": "Gratulacje! „{app_name}” jest już w Qmart",
         "intro": "Bardzo dziękujemy za stworzenie i udostępnienie aplikacji społeczności natywnego HarmonyOS. Aplikacja przeszła weryfikację i jest już dostępna w Qmart na telefony, tablety i komputery HarmonyOS.",
@@ -516,7 +527,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "QMART UYGULAMA YAYINLANDI",
         "subject": "Tebrikler! \"{app_name}\" artık Qmart'ta yayında",
         "subject_featured": "Tebrikler! \"{app_name}\" Qmart'ta yayında ve Öne Çıkanlar'da",
-        "preheader": "HarmonyOS'a katkınız için teşekkürler! {app_name} artık Qmart üzerinden indirilebilir.",
+        "preheader": "HarmonyOS'a katkınız için teşekkürler! {app_name} artık Qmart'ta yayında.",
         "greeting": "Merhaba {developer_name},",
         "headline": "Tebrikler! \"{app_name}\" Qmart'ta yayında",
         "intro": "Yerel HarmonyOS topluluğu için geliştirdiğiniz harika uygulama için çok teşekkür ederiz. İnceleme tamamlandı ve uygulamanız artık telefon, tablet ve HarmonyOS PC kullanıcıları için Qmart'ta yayında.",
@@ -543,7 +554,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "إشعار نشر تطبيق على QMART",
         "subject": "تهانينا! تطبيقك «{app_name}» أصبح متاحًا الآن على Qmart",
         "subject_featured": "تهانينا! تطبيقك «{app_name}» متاح الآن ومُميّز على Qmart",
-        "preheader": "شكرًا لمساهمتك في مجتمع HarmonyOS! أصبح {app_name} متاحًا للتنزيل على Qmart.",
+        "preheader": "شكرًا لمساهمتك في مجتمع HarmonyOS! أصبح {app_name} منشورًا ومتاحًا الآن على Qmart.",
         "greeting": "مرحبًا {developer_name}،",
         "headline": "تهانينا! أصبح «{app_name}» منشورًا الآن على Qmart",
         "intro": "شكرًا جزيلًا على إبداعك ومساهمتك في مجتمع HarmonyOS الأصلي. لقد اجتاز تطبيقك المراجعة بنجاح وأصبح متاحًا الآن لجميع مستخدمي الهواتف والأجهزة اللوحية وحواسيب HarmonyOS عبر متجر Qmart.",
@@ -597,7 +608,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "ỨNG DỤNG ĐÃ LÊN KỆ QMART",
         "subject": "Chúc mừng! \"{app_name}\" đã chính thức có mặt trên Qmart",
         "subject_featured": "Chúc mừng! \"{app_name}\" đã lên kệ & được Nổi bật trên Qmart",
-        "preheader": "Cảm ơn bạn đã xây dựng cho HarmonyOS! {app_name} hiện đã sẵn sàng tải xuống trên Qmart.",
+        "preheader": "Cảm ơn bạn đã xây dựng cho HarmonyOS! {app_name} hiện đã chính thức có mặt trên Qmart.",
         "greeting": "Xin chào {developer_name},",
         "headline": "Chúc mừng! \"{app_name}\" đã chính thức phát hành trên Qmart",
         "intro": "Cảm ơn bạn rất nhiều vì đã mang đến sản phẩm tâm huyết cho cộng đồng HarmonyOS. Ứng dụng của bạn đã vượt qua kiểm duyệt và hiện hiển thị công khai trên Qmart cho điện thoại, máy tính bảng và PC HarmonyOS.",
@@ -624,10 +635,10 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "แจ้งเตือนแอปเผยแพร่บน QMART",
         "subject": "ยินดีด้วย! แอป \"{app_name}\" เผยแพร่บน Qmart เรียบร้อยแล้ว",
         "subject_featured": "ยินดีด้วย! แอป \"{app_name}\" เผยแพร่และได้รับเลือกเป็นแอปแนะนำบน Qmart",
-        "preheader": "ขอบคุณที่สร้างสรรค์ผลงานให้ชุมชน HarmonyOS! ตอนนี้ดาวน์โหลด {app_name} ได้บน Qmart แล้ว",
+        "preheader": "ขอบคุณที่สร้างสรรค์ผลงานให้ชุมชน HarmonyOS! ตอนนี้ {app_name} เผยแพร่บน Qmart แล้ว",
         "greeting": "สวัสดีคุณ {developer_name}",
-        "headline": "ยินดีด้วย! \"{app_name}\" พร้อมให้ดาวน์โหลดบน Qmart แล้ว",
-        "intro": "ขอขอบคุณอย่างยิ่งสำหรับผลงานคุณภาพที่คุณมอบให้ชุมชน HarmonyOS แอปของคุณผ่านการตรวจสอบเรียบร้อยแล้ว และเปิดให้ผู้ใช้มือถือ แท็บเล็ต และพีซี HarmonyOS ดาวน์โหลดได้แล้ววันนี้",
+        "headline": "ยินดีด้วย! \"{app_name}\" เผยแพร่บน Qmart แล้ว",
+        "intro": "ขอขอบคุณอย่างยิ่งสำหรับผลงานคุณภาพที่คุณมอบให้ชุมชน HarmonyOS แอปของคุณผ่านการตรวจสอบเรียบร้อยแล้ว และเปิดให้ผู้ใช้มือถือ แท็บเล็ต และพีซี HarmonyOS เข้าชมและเข้าถึงผ่านช่องทางทางการได้แล้ววันนี้",
         "featured_note": "ขอแสดงความยินดีเพิ่มเติม: แอปของคุณได้รับคัดเลือกเป็นแอปแนะนำ (Featured) บน Qmart ด้วย",
         "label_app": "ชื่อแอป",
         "label_version": "เวอร์ชันล่าสุด",
@@ -654,7 +665,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "preheader": "Terima kasih atas sumbangan anda kepada HarmonyOS! {app_name} kini tersedia di Qmart.",
         "greeting": "Hai {developer_name},",
         "headline": "Tahniah! \"{app_name}\" kini tersedia di Qmart",
-        "intro": "Terima kasih banyak kerana membina dan berkongsi karya anda bersama komuniti HarmonyOS. Aplikasi anda telah lulus semakan dan kini boleh dimuat turun di Qmart untuk telefon, tablet dan PC HarmonyOS.",
+        "intro": "Terima kasih banyak kerana membina dan berkongsi karya anda bersama komuniti HarmonyOS. Aplikasi anda telah lulus semakan dan kini tersenarai secara rasmi di Qmart untuk telefon, tablet dan PC HarmonyOS.",
         "featured_note": "Tahniah istimewa: Aplikasi anda turut dipilih sebagai Pilihan Utama (Featured) di Qmart.",
         "label_app": "Nama Aplikasi",
         "label_version": "Versi Terkini",
@@ -678,7 +689,7 @@ _TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "eyebrow": "NA-PUBLISH NA SA QMART",
         "subject": "Binabati ka namin! Live na ang \"{app_name}\" sa Qmart",
         "subject_featured": "Binabati ka namin! Live at Featured na ang \"{app_name}\" sa Qmart",
-        "preheader": "Maraming salamat sa pagbuo para sa HarmonyOS! Mabibili at mada-download na ang {app_name} sa Qmart.",
+        "preheader": "Maraming salamat sa pagbuo para sa HarmonyOS! Live at nakalista na ang {app_name} sa Qmart.",
         "greeting": "Kumusta {developer_name},",
         "headline": "Binabati ka namin! Live na ang \"{app_name}\" sa Qmart",
         "intro": "Maraming salamat sa pagbabahagi ng iyong app sa native HarmonyOS community. Pumasa na ito sa pagsusuri at bukas na ngayon sa Qmart para sa Phone, Tablet, at HarmonyOS PC users.",
@@ -841,8 +852,13 @@ def _resolve_public_asset_url(url: str | None, public_base_url: str) -> str | No
     raw = (url or "").strip()
     if not raw:
         return None
-    if raw.startswith(("https://", "http://")):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return None
+    low = raw.lower()
+    if low.startswith(("https://", "http://")):
         return raw
+    if low.startswith(("javascript:", "vbscript:", "data:")) or raw.startswith(("//", "/\\")):
+        return None
     base = public_base_url.rstrip("/")
     if raw.startswith("/"):
         return f"{base}{raw}"
@@ -927,7 +943,7 @@ def _render_editorial_email_html(
     align = "right" if is_rtl else "left"
     opp_align = "left" if is_rtl else "right"
     base = public_base_url.rstrip("/")
-    brand_icon_url = f"{base}/icon.png"
+    brand_icon_url = f"{base}/qmart-logo.png"
 
     abs_hero = _resolve_public_asset_url(hero_cover_url, base)
     abs_icon = _resolve_public_asset_url(icon_url, base)
@@ -936,7 +952,7 @@ def _render_editorial_email_html(
 
     if abs_icon:
         icon_block = (
-            f'<a href="{escape(app_url)}" target="_blank" style="display:block;text-decoration:none;">'
+            f'<a href="{escape(app_url)}" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;">'
             f'<img src="{escape(abs_icon)}" alt="{escape(app_name)}" width="56" height="56" '
             f'style="display:block;width:56px;height:56px;border-radius:14px;border:1px solid rgba(255,255,255,0.18);'
             f'background-color:rgba(255,255,255,0.08);object-fit:cover;" />'
@@ -972,7 +988,7 @@ def _render_editorial_email_html(
               <span style="display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:0.02em;{dock_badge_style}">{dock_badge_text}</span>
             </div>
             <div style="font-size:19px;font-weight:700;line-height:1.25;letter-spacing:-0.015em;color:#FFFFFF;">
-              <a href="{escape(app_url)}" target="_blank" style="color:#FFFFFF;text-decoration:none;">{escape(app_name)}</a>
+              <a href="{escape(app_url)}" target="_blank" rel="noopener noreferrer" style="color:#FFFFFF;text-decoration:none;">{escape(app_name)}</a>
             </div>
             {subtitle_html}
           </td>
@@ -986,7 +1002,7 @@ def _render_editorial_email_html(
         showcase_section = f"""
           <tr>
             <td style="padding:0;background-color:{palette["dock_bg"]};line-height:0;font-size:0;">
-              <a href="{escape(app_url)}" target="_blank" style="display:block;text-decoration:none;">
+              <a href="{escape(app_url)}" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;">
                 <img src="{escape(abs_hero)}" alt="{escape(app_name)}" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;outline:none;text-decoration:none;" />
               </a>
             </td>
@@ -1068,7 +1084,7 @@ def _render_editorial_email_html(
                 </tr>"""
 
     brand_icon_pad = "padding-left:9px;" if is_rtl else "padding-right:9px;"
-    clean_domain = base.replace("https://", "").replace("http://", "")
+    clean_domain = re.sub(r"^https?://", "", base, flags=re.IGNORECASE)
 
     return f"""<!doctype html>
 <html lang="{escape(locale)}" dir="{dir_attr}">
@@ -1090,12 +1106,12 @@ def _render_editorial_email_html(
               <table role="presentation" cellspacing="0" cellpadding="0" border="0" dir="{dir_attr}">
                 <tr>
                   <td valign="middle" style="{brand_icon_pad}">
-                    <a href="{escape(base)}" target="_blank" style="display:block;text-decoration:none;">
+                    <a href="{escape(base)}" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;">
                       <img src="{escape(brand_icon_url)}" alt="Qmart" width="26" height="26" style="display:block;width:26px;height:26px;border-radius:7px;border:1px solid rgba(15,23,42,0.08);" />
                     </a>
                   </td>
                   <td valign="middle">
-                    <a href="{escape(base)}" target="_blank" style="font-size:15.5px;font-weight:700;letter-spacing:-0.02em;color:#0F172A;text-decoration:none;">Qmart</a>
+                    <a href="{escape(base)}" target="_blank" rel="noopener noreferrer" style="font-size:15.5px;font-weight:700;letter-spacing:-0.02em;color:#0F172A;text-decoration:none;">Qmart</a>
                   </td>
                 </tr>
               </table>
@@ -1126,11 +1142,11 @@ def _render_editorial_email_html(
               <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0 0;" dir="{dir_attr}">
                 <tr>
                   <td style="border-radius:12px;background-color:{accent_primary};">
-                    <a href="{escape(cta_primary[1])}" target="_blank" style="display:inline-block;padding:13px 24px;font-size:14px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:12px;">{escape(cta_primary[0])}</a>
+                    <a href="{escape(cta_primary[1])}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 24px;font-size:14px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:12px;">{escape(cta_primary[0])}</a>
                   </td>
                   <td style="width:10px;"></td>
                   <td style="border-radius:12px;border:1px solid #CBD5E1;background-color:#FFFFFF;">
-                    <a href="{escape(cta_secondary[1])}" target="_blank" style="display:inline-block;padding:12px 20px;font-size:13.5px;font-weight:600;color:#1E293B;text-decoration:none;border-radius:12px;">{escape(cta_secondary[0])}</a>
+                    <a href="{escape(cta_secondary[1])}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 20px;font-size:13.5px;font-weight:600;color:#1E293B;text-decoration:none;border-radius:12px;">{escape(cta_secondary[0])}</a>
                   </td>
                 </tr>
               </table>
@@ -1167,7 +1183,7 @@ def _render_editorial_email_html(
                 {escape(footer)}
               </div>
               <div style="font-size:11.5px;color:#94A3B8;">
-                <a href="{escape(base)}" target="_blank" style="color:#475569;text-decoration:none;font-weight:600;">{escape(clean_domain)}</a>
+                <a href="{escape(base)}" target="_blank" rel="noopener noreferrer" style="color:#475569;text-decoration:none;font-weight:600;">{escape(clean_domain)}</a>
                 &nbsp;&middot;&nbsp;
                 <a href="mailto:{escape(support_email)}" style="color:#475569;text-decoration:none;">{escape(support_email)}</a>
               </div>
@@ -1195,8 +1211,8 @@ def render_app_published_email(
     hero_cover_url: str | None = None,
     icon_url: str | None = None,
     theme_color: str | None = None,
-    public_base_url: str = "https://mart.qabc.net",
-    support_email: str = "support@mart.qabc.net",
+    public_base_url: str = "http://localhost:3000",
+    support_email: str = "noreply@example.com",
 ) -> RenderedEmail:
     loc = normalize_email_locale(locale) or "en-US"
     pack = _TEMPLATE_PACKS[loc]
@@ -1399,7 +1415,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "查看应用商店详情页",
         "tips_title": "接管后您可以立即进行",
         "tip_1": "随时编辑应用简介、图标、顶部背景图与手机 / 平板 / PC 三端介绍截图。",
-        "tip_2": "绑定或同步 GitHub Releases（或直接上传 .hap / .app 包），并维护华为应用市场 / AppTest 渠道链接。",
+        "tip_2": "绑定或同步 GitHub Releases 版本元数据与 OpenHarmony 签名包，并维护华为应用市场 / AppTest 渠道链接及地区可见性。",
         "tip_3": "在 Qmart 鸿蒙客户端「开发者」页登录同一账号，即可随时在手机或平板上管理应用并关注社区评价。",
         "closing": "再次感谢您为原生鸿蒙生态带来的精彩作品！如在后续维护中需要任何协助，直接回复此邮件即可联系我们。",
         "signoff": "顺祝商祺，",
@@ -1426,7 +1442,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "檢視應用商店詳情頁",
         "tips_title": "接管後您可以立即開始",
         "tip_1": "隨時編輯應用簡介、圖示、頂部背景圖與手機 / 平板 / PC 三端介紹截圖。",
-        "tip_2": "綁定或同步 GitHub Releases（或直接上傳 .hap / .app 安裝包），並維護 AppGallery / AppTest 連結。",
+        "tip_2": "綁定或同步 GitHub Releases 版本中繼資料與 OpenHarmony 簽章套件，並維護 AppGallery / AppTest 官方連結與地區設定。",
         "tip_3": "在 Qmart 鴻蒙用戶端「開發者」頁登入同一帳號，即可隨時在手機或平板上維護應用與檢視社群評價。",
         "closing": "再次感謝您為原生鴻蒙生態帶來的優秀作品！若後續維護需要任何協助，直接回覆此郵件即可聯繫我們。",
         "signoff": "祝一切順利，",
@@ -1453,7 +1469,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "View Store Listing",
         "tips_title": "What You Can Do Next",
         "tip_1": "Update your app description, icon, hero cover, and Phone / Tablet / PC screenshots anytime.",
-        "tip_2": "Sync GitHub Releases in one click (or upload .hap / .app packages directly) and maintain AppGallery / AppTest links.",
+        "tip_2": "Sync GitHub Releases metadata and natively signed OpenHarmony packages in one click, and maintain official AppGallery / AppTest links and regional availability.",
         "tip_3": "Sign in with the same account in the Qmart HarmonyOS app's Developer tab to manage listings and read community reviews on the go.",
         "closing": "Thank you again for building for HarmonyOS and joining the Qmart developer community! Simply reply to this email anytime if you need assistance.",
         "signoff": "Warm regards,",
@@ -1480,7 +1496,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "View Store Listing",
         "tips_title": "What You Can Do Next",
         "tip_1": "Edit your app description, icon, hero cover, and Phone / Tablet / PC screenshots whenever needed.",
-        "tip_2": "Sync GitHub Releases in one click (or upload .hap / .app packages directly) and update AppGallery / AppTest links.",
+        "tip_2": "Sync GitHub Releases metadata and natively signed OpenHarmony packages in one click, and update official AppGallery / AppTest links and regional availability.",
         "tip_3": "Sign in with the same account in the Qmart HarmonyOS app's Developer tab to manage your listing and follow community reviews.",
         "closing": "Thank you once again for supporting the HarmonyOS community on Qmart. Reply directly to this email if we can assist with anything.",
         "signoff": "Kind regards,",
@@ -1507,7 +1523,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Qmart ストアページを見る",
         "tips_title": "移管後にご利用いただける機能",
         "tip_1": "アプリ説明文、アイコン、ヘッダー背景、スマホ・タブレット・PC 向けスクリーンショットをいつでも更新できます。",
-        "tip_2": "GitHub Releases のワンクリック同期（または .hap / .app の直接アップロード）や AppGallery / AppTest リンクの設定が可能です。",
+        "tip_2": "GitHub Releases のメタデータや署名済み OpenHarmony パッケージをワンクリック同期し、公式 AppGallery / AppTest リンクと提供地域を設定できます。",
         "tip_3": "HarmonyOS 版 Qmart アプリの「開発者」タブからも同じアカウントでログインし、管理やレビュー確認を行えます。",
         "closing": "HarmonyOS エコシステムへの貢献に改めて感謝申し上げます。ご不明な点があればこのメールに直接ご返信ください。",
         "signoff": "今後ともよろしくお願いいたします。",
@@ -1534,7 +1550,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Qmart 스토어 페이지 보기",
         "tips_title": "지금 바로 할 수 있는 작업",
         "tip_1": "앱 소개, 아이콘, 상단 배경 이미지 및 폰·태블릿·PC 스크린샷을 언제든지 편집할 수 있습니다.",
-        "tip_2": "GitHub Releases 원클릭 동기화(또는 .hap/.app 직접 업로드)와 AppGallery / AppTest 링크를 관리하세요.",
+        "tip_2": "GitHub Releases 메타데이터와 서명된 OpenHarmony 패키지를 원클릭으로 동기화하고, 공식 AppGallery / AppTest 링크 및 지역별 제공 범위를 관리하세요.",
         "tip_3": "Qmart HarmonyOS 앱의 '개발자' 탭에 동일 계정으로 로그인해 모바일에서도 간편하게 관리하고 리뷰를 확인하실 수 있습니다.",
         "closing": "HarmonyOS 생태계와 Qmart 커뮤니티에 함께해 주셔서 감사합니다. 도움이 필요하시면 이 메일에 바로 회신해 주세요.",
         "signoff": "감사합니다.",
@@ -1561,7 +1577,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Voir la fiche sur Qmart",
         "tips_title": "Ce que vous pouvez faire dès maintenant",
         "tip_1": "Mettre à jour à tout moment la description, l'icône, la bannière et les captures téléphone / tablette / PC.",
-        "tip_2": "Synchroniser GitHub Releases en un clic (ou téléverser directement un paquet .hap / .app) et gérer vos liens AppGallery / AppTest.",
+        "tip_2": "Synchroniser en un clic les métadonnées GitHub Releases et les paquets OpenHarmony signés, et gérer vos liens officiels AppGallery / AppTest par région.",
         "tip_3": "Vous connecter avec le même compte dans l'onglet Développeur de l'application Qmart HarmonyOS pour suivre vos avis et mises à jour.",
         "closing": "Merci encore pour votre contribution à l'écosystème HarmonyOS ! Répondez simplement à cet e-mail si vous avez besoin d'aide.",
         "signoff": "Cordialement,",
@@ -1588,7 +1604,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "App-Seite auf Qmart ansehen",
         "tips_title": "Deine nächsten Möglichkeiten",
         "tip_1": "Bearbeite Beschreibung, App-Symbol, Titelbild sowie Screenshots für Smartphone, Tablet und PC jederzeit direkt.",
-        "tip_2": "Synchronisiere GitHub Releases per Klick (oder lade .hap-/.app-Pakete direkt hoch) und pflege AppGallery-/AppTest-Links.",
+        "tip_2": "Synchronisiere GitHub-Releases-Metadaten sowie signierte OpenHarmony-Pakete per Klick und pflege offizielle AppGallery-/AppTest-Links samt regionaler Verfügbarkeit.",
         "tip_3": "Melde dich mit demselben Konto im Tab „Entwickler“ der Qmart-HarmonyOS-App an, um unterwegs Änderungen vorzunehmen.",
         "closing": "Nochmals vielen Dank für deinen Beitrag zum HarmonyOS-Ökosystem! Antworte einfach auf diese E-Mail, falls wir helfen können.",
         "signoff": "Viele Grüße,",
@@ -1615,7 +1631,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Ver ficha en Qmart",
         "tips_title": "Qué puedes hacer ahora",
         "tip_1": "Actualizar descripción, icono, imagen de cabecera y capturas de teléfono, tablet y PC en cualquier momento.",
-        "tip_2": "Sincronizar GitHub Releases con un clic (o subir paquetes .hap / .app) y gestionar enlaces de AppGallery y AppTest.",
+        "tip_2": "Sincronizar metadatos de GitHub Releases y paquetes OpenHarmony firmados en un clic, y gestionar enlaces oficiales de AppGallery y AppTest por región.",
         "tip_3": "Iniciar sesión con la misma cuenta en la pestaña Desarrollador de la app Qmart para gestionar tu ficha desde el móvil.",
         "closing": "¡Gracias de nuevo por impulsar la comunidad HarmonyOS en Qmart! Responde directamente a este correo si necesitas ayuda.",
         "signoff": "Un saludo cordial,",
@@ -1642,7 +1658,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Ver página en Qmart",
         "tips_title": "Qué puedes hacer ahora",
         "tip_1": "Editar descripción, ícono, portada y capturas para teléfono, tablet y PC cuando quieras.",
-        "tip_2": "Sincronizar GitHub Releases en un clic (o subir paquetes .hap / .app) y actualizar enlaces de AppGallery / AppTest.",
+        "tip_2": "Sincronizar metadatos de GitHub Releases y paquetes OpenHarmony firmados en un clic, y actualizar los enlaces oficiales de AppGallery / AppTest y sus regiones.",
         "tip_3": "Iniciar sesión con la misma cuenta en la pestaña Desarrollador de la app Qmart para gestionar todo desde tu dispositivo.",
         "closing": "¡Gracias nuevamente por construir para HarmonyOS junto a Qmart! Responde a este correo si necesitas apoyo.",
         "signoff": "Saludos cordiales,",
@@ -1669,7 +1685,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Ver página no Qmart",
         "tips_title": "O que pode fazer a seguir",
         "tip_1": "Atualizar descrição, ícone, capa superior e capturas de ecrã para telemóvel, tablet e PC sempre que desejar.",
-        "tip_2": "Sincronizar GitHub Releases num clique (ou carregar ficheiros .hap / .app) e manter ligações AppGallery / AppTest.",
+        "tip_2": "Sincronizar metadados do GitHub Releases e pacotes OpenHarmony assinados num clique, e manter as ligações oficiais AppGallery / AppTest por região.",
         "tip_3": "Iniciar sessão com a mesma conta no separador Programador da app Qmart para gerir a aplicação em mobilidade.",
         "closing": "Obrigado novamente pelo seu contributo para a comunidade HarmonyOS! Responda a este e-mail se precisar de apoio.",
         "signoff": "Com os melhores cumprimentos,",
@@ -1696,7 +1712,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Ver página no Qmart",
         "tips_title": "O que você pode fazer agora",
         "tip_1": "Atualizar descrição, ícone, capa superior e capturas de celular, tablet e PC a qualquer momento.",
-        "tip_2": "Sincronizar GitHub Releases com um clique (ou enviar pacotes .hap / .app) e manter os links AppGallery / AppTest.",
+        "tip_2": "Sincronizar metadados do GitHub Releases e pacotes OpenHarmony assinados com um clique, e manter os links oficiais AppGallery / AppTest por região.",
         "tip_3": "Entrar com a mesma conta na aba Desenvolvedor do app Qmart HarmonyOS para acompanhar avaliações e gerenciar tudo.",
         "closing": "Muito obrigado por fortalecer o ecossistema HarmonyOS com o Qmart! Basta responder a este e-mail se precisar de ajuda.",
         "signoff": "Atenciosamente,",
@@ -1723,7 +1739,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Vedi scheda su Qmart",
         "tips_title": "Cosa puoi fare subito",
         "tip_1": "Aggiornare descrizione, icona, copertina e screenshot per telefono, tablet e PC in qualsiasi momento.",
-        "tip_2": "Sincronizzare le GitHub Releases con un clic (o caricare file .hap / .app) e gestire i link AppGallery / AppTest.",
+        "tip_2": "Sincronizzare metadati di GitHub Releases e pacchetti OpenHarmony firmati con un clic e gestire i link ufficiali AppGallery / AppTest e le regioni.",
         "tip_3": "Accedere con lo stesso account nella scheda Sviluppatore dell'app Qmart HarmonyOS per gestire l'app in mobilità.",
         "closing": "Grazie ancora per il tuo contributo alla community HarmonyOS! Rispondi pure a questa e-mail se hai bisogno di supporto.",
         "signoff": "Cordiali saluti,",
@@ -1750,7 +1766,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Bekijk app-pagina op Qmart",
         "tips_title": "Wat je nu kunt doen",
         "tip_1": "Werk beschrijving, pictogram, omslagafbeelding en screenshots voor telefoon, tablet en pc op elk moment bij.",
-        "tip_2": "Synchroniseer GitHub Releases met één klik (of upload .hap-/.app-pakketten) en beheer AppGallery-/AppTest-links.",
+        "tip_2": "Synchroniseer GitHub Releases-metadata en ondertekende OpenHarmony-pakketten met één klik en beheer officiële AppGallery-/AppTest-links per regio.",
         "tip_3": "Log met hetzelfde account in op het tabblad Ontwikkelaar van de Qmart HarmonyOS-app voor onderweg beheer.",
         "closing": "Nogmaals bedankt voor je bijdrage aan HarmonyOS! Beantwoord deze e-mail gerust als we ergens mee kunnen helpen.",
         "signoff": "Met vriendelijke groet,",
@@ -1777,7 +1793,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Открыть страницу в Qmart",
         "tips_title": "Что можно сделать прямо сейчас",
         "tip_1": "В любой момент обновлять описание, значок, обложку и скриншоты для смартфона, планшета и ПК.",
-        "tip_2": "Синхронизировать GitHub Releases в один клик (или загружать .hap / .app напрямую) и добавлять ссылки AppGallery / AppTest.",
+        "tip_2": "Синхронизировать метаданные GitHub Releases и подписанные пакеты OpenHarmony в один клик, а также настраивать официальные ссылки AppGallery / AppTest по регионам.",
         "tip_3": "Войти под тем же аккаунтом во вкладке «Разработчик» приложения Qmart для удобного управления с устройства.",
         "closing": "Спасибо за развитие экосистемы HarmonyOS вместе с Qmart! Если потребуется помощь, просто ответьте на это письмо.",
         "signoff": "С уважением,",
@@ -1804,7 +1820,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Zobacz kartę w Qmart",
         "tips_title": "Co możesz zrobić teraz",
         "tip_1": "Aktualizuj opis, ikonę, grafikę nagłówkową i zrzuty ekranu dla telefonu, tabletu i PC w dowolnym momencie.",
-        "tip_2": "Synchronizuj GitHub Releases jednym kliknięciem (lub wgrywaj pakiety .hap / .app) i uzupełnij linki AppGallery / AppTest.",
+        "tip_2": "Synchronizuj metadane GitHub Releases oraz podpisane pakiety OpenHarmony jednym kliknięciem i konfiguruj oficjalne linki AppGallery / AppTest dla regionów.",
         "tip_3": "Zaloguj się tym samym kontem w zakładce Deweloper aplikacji Qmart na HarmonyOS, aby zarządzać aplikacją mobilnie.",
         "closing": "Dziękujemy za wkład w społeczność HarmonyOS! W razie pytań odpowiedz bezpośrednio na tę wiadomość.",
         "signoff": "Pozdrawiamy,",
@@ -1831,7 +1847,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Qmart Sayfasını Görüntüle",
         "tips_title": "Şimdi Yapabilecekleriniz",
         "tip_1": "Uygulama açıklamasını, simgesini, kapak görselini ve telefon / tablet / PC ekran görüntülerini dilediğiniz zaman güncelleyin.",
-        "tip_2": "GitHub Releases sürümlerini tek tıkla eşitleyin (veya .hap / .app yükleyin) ve AppGallery / AppTest bağlantılarını düzenleyin.",
+        "tip_2": "GitHub Releases üst verilerini ve imzalı OpenHarmony paketlerini tek tıkla eşitleyin, resmi AppGallery / AppTest bağlantılarını ve bölgelerini düzenleyin.",
         "tip_3": "Aynı hesapla Qmart HarmonyOS uygulamasının Geliştirici sekmesine giriş yaparak mobilden de kolayca yönetin.",
         "closing": "HarmonyOS ekosistemine katkınız için tekrar teşekkür ederiz! Destek gerekirse bu e-postayı doğrudan yanıtlayabilirsiniz.",
         "signoff": "Saygılarımızla,",
@@ -1858,7 +1874,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "عرض صفحة التطبيق على Qmart",
         "tips_title": "خطوات مفيدة بعد الاستلام",
         "tip_1": "يمكنك تحديث وصف التطبيق والأيقونة وصورة الغلاف ولقطات الهاتف واللوحي والحاسوب في أي وقت.",
-        "tip_2": "زامِن إصدارات GitHub بنقرة واحدة (أو ارفع ملفات .hap / .app مباشرة) وحدّث روابط AppGallery وAppTest.",
+        "tip_2": "زامِن بيانات إصدارات GitHub وحزم OpenHarmony الموقّعة بنقرة واحدة، وحدّث روابط AppGallery وAppTest الرسمية وتوفرها الإقليمي.",
         "tip_3": "سجّل الدخول بنفس الحساب في تبويب المطوّر داخل تطبيق Qmart على HarmonyOS لإدارة تطبيقك بسهولة من جهازك.",
         "closing": "نشكرك مجدداً على مساهمتك في مجتمع HarmonyOS! لأي استفسار، ما عليك سوى الرد مباشرة على هذه الرسالة.",
         "signoff": "مع أطيب التحيات،",
@@ -1885,7 +1901,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Lihat Halaman di Qmart",
         "tips_title": "Yang Bisa Anda Lakukan Sekarang",
         "tip_1": "Perbarui deskripsi, ikon, gambar sampul, dan tangkapan layar ponsel / tablet / PC kapan saja.",
-        "tip_2": "Sinkronkan GitHub Releases sekali klik (atau unggah paket .hap / .app langsung) serta kelola tautan AppGallery / AppTest.",
+        "tip_2": "Sinkronkan metadata GitHub Releases serta paket OpenHarmony bertanda tangan sekali klik, dan kelola tautan resmi AppGallery / AppTest beserta wilayahnya.",
         "tip_3": "Masuk dengan akun yang sama di tab Pengembang pada aplikasi Qmart HarmonyOS untuk mengelola aplikasi langsung dari perangkat Anda.",
         "closing": "Terima kasih kembali atas kontribusi Anda bagi ekosistem HarmonyOS! Balas langsung email ini jika membutuhkan bantuan.",
         "signoff": "Salam hangat,",
@@ -1912,7 +1928,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Xem trang ứng dụng trên Qmart",
         "tips_title": "Những việc bạn có thể làm ngay",
         "tip_1": "Chỉnh sửa mô tả, biểu tượng, ảnh nền đầu trang và ảnh chụp màn hình điện thoại / máy tính bảng / PC bất cứ lúc nào.",
-        "tip_2": "Đồng bộ GitHub Releases chỉ với một chạm (hoặc tải trực tiếp gói .hap / .app) và cập nhật liên kết AppGallery / AppTest.",
+        "tip_2": "Đồng bộ siêu dữ liệu GitHub Releases cùng gói OpenHarmony đã ký chỉ với một chạm, và cập nhật liên kết chính thức AppGallery / AppTest theo khu vực.",
         "tip_3": "Đăng nhập cùng tài khoản tại mục Nhà phát triển trong ứng dụng Qmart HarmonyOS để quản lý tiện lợi ngay trên thiết bị.",
         "closing": "Một lần nữa cảm ơn bạn đã đóng góp cho cộng đồng HarmonyOS! Chỉ cần trả lời trực tiếp email này nếu cần hỗ trợ.",
         "signoff": "Trân trọng,",
@@ -1939,7 +1955,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "ดูหน้าแอปบน Qmart",
         "tips_title": "สิ่งที่คุณทำได้ทันที",
         "tip_1": "แก้ไขคำอธิบาย ไอคอน ภาพปกด้านบน และภาพหน้าจอสำหรับมือถือ แท็บเล็ต และพีซีได้ทุกเมื่อ",
-        "tip_2": "ซิงก์ GitHub Releases ได้ในคลิกเดียว (หรืออัปโหลดไฟล์ .hap / .app โดยตรง) พร้อมตั้งค่าลิงก์ AppGallery / AppTest",
+        "tip_2": "ซิงก์ข้อมูลเมตา GitHub Releases และแพ็กเกจ OpenHarmony ที่ลงนามแล้วได้ในคลิกเดียว พร้อมตั้งค่าลิงก์ทางการ AppGallery / AppTest และพื้นที่ให้บริการ",
         "tip_3": "เข้าสู่ระบบด้วยบัญชีเดียวกันในแท็บนักพัฒนาของแอป Qmart บน HarmonyOS เพื่อจัดการแอปและติดตามรีวิวได้สะดวก",
         "closing": "ขอบคุณอีกครั้งที่ร่วมสร้างสรรค์ระบบนิเวศ HarmonyOS ไปกับ Qmart หากต้องการความช่วยเหลือสามารถตอบกลับอีเมลนี้ได้ทันที",
         "signoff": "ขอแสดงความนับถือ",
@@ -1966,7 +1982,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Lihat Halaman di Qmart",
         "tips_title": "Perkara Yang Boleh Anda Lakukan Seterusnya",
         "tip_1": "Kemas kini penerangan, ikon, latar hadapan dan tangkapan skrin telefon / tablet / PC pada bila-bila masa.",
-        "tip_2": "Segerakkan GitHub Releases dengan satu klik (atau muat naik pakej .hap / .app terus) serta selenggara pautan AppGallery / AppTest.",
+        "tip_2": "Segerakkan metadata GitHub Releases dan pakej OpenHarmony bertandatangan dengan satu klik serta selenggara pautan rasmi AppGallery / AppTest mengikut rantau.",
         "tip_3": "Log masuk dengan akaun yang sama di tab Pembangun dalam aplikasi Qmart HarmonyOS untuk pengurusan mudah alih.",
         "closing": "Terima kasih sekali lagi atas sumbangan anda kepada komuniti HarmonyOS! Balas e-mel ini jika memerlukan sebarang bantuan.",
         "signoff": "Salam mesra,",
@@ -1993,7 +2009,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Tingnan sa Qmart Store",
         "tips_title": "Mga Maaari Mong Gawin Ngayon",
         "tip_1": "I-update ang paglalarawan, icon, hero cover, at mga screenshot para sa phone, tablet, at PC anumang oras.",
-        "tip_2": "I-sync ang GitHub Releases sa isang click (o mag-upload ng .hap / .app) at panatilihin ang mga link ng AppGallery / AppTest.",
+        "tip_2": "I-sync ang metadata ng GitHub Releases at mga naka-sign na OpenHarmony package sa isang click, at panatilihin ang opisyal na mga link at rehiyon ng AppGallery / AppTest.",
         "tip_3": "Mag-sign in gamit ang parehong account sa tab na Developer ng Qmart HarmonyOS app para sa madaling pamamahala.",
         "closing": "Maraming salamat muli sa iyong ambag sa komunidad ng HarmonyOS! Sumagot lang sa email na ito kung kailangan mo ng tulong.",
         "signoff": "Lubos na gumagalang,",
@@ -2020,7 +2036,7 @@ _CLAIM_TEMPLATE_PACKS: dict[str, dict[str, str]] = {
         "cta_store": "Tazama Ukurasa wa Qmart",
         "tips_title": "Unachoweza Kufanya Sasa",
         "tip_1": "Sasisha maelezo, aikoni, picha ya juu na picha za skrini za simu, kompyuta kibao na PC wakati wowote.",
-        "tip_2": "Sawazisha GitHub Releases kwa kubofya mara moja (au pakia .hap / .app moja kwa moja) na weka viungo vya AppGallery / AppTest.",
+        "tip_2": "Sawazisha metadata ya GitHub Releases na vifurushi vilivyosainiwa vya OpenHarmony kwa kubofya mara moja, na usasishe viungo rasmi na maeneo ya AppGallery / AppTest.",
         "tip_3": "Ingia kwa akaunti hiyo hiyo kwenye kichupo cha Msanidi cha programu ya Qmart HarmonyOS kusimamia ukiwa popote.",
         "closing": "Asante tena kwa kuchangia jamii ya HarmonyOS! Jibu barua pepe hii moja kwa moja ukihitaji msaada wowote.",
         "signoff": "Kwa heshima,",
@@ -2045,8 +2061,8 @@ def render_app_claimed_email(
     hero_cover_url: str | None = None,
     icon_url: str | None = None,
     theme_color: str | None = None,
-    public_base_url: str = "https://mart.qabc.net",
-    support_email: str = "support@mart.qabc.net",
+    public_base_url: str = "http://localhost:3000",
+    support_email: str = "noreply@example.com",
 ) -> RenderedEmail:
     """Render the 24-language HTML + plain-text email sent after app ownership claim/handover succeeds."""
     loc = normalize_email_locale(locale) or "en-US"

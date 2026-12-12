@@ -18,6 +18,16 @@ def test_explore_feed_places_all_curated_today_cards_first_in_sort_order_asc(api
     yesterday = now - timedelta(days=2)
     old_archived = now - timedelta(days=10)
 
+    from tests.test_api import seed_published_app
+
+    seeded_app = seed_published_app(
+        bundle_name="org.qmart.orderbase",
+        slug="order-base",
+        name="OrderBase",
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=org.qmart.orderbase",
+    )
+    linked_ids = f"[{seeded_app['id']}]"
+
     # Clear any seeded explore cards so ordering assertions are deterministic
     with SessionLocal() as db:
         db.query(ExploreCard).delete()
@@ -29,7 +39,7 @@ def test_explore_feed_places_all_curated_today_cards_first_in_sort_order_asc(api
                     title="Third Curated",
                     subtitle="sort 15",
                     target_devices_csv="phone,tablet,pc_2in1",
-                    app_ids_json="[]",
+                    app_ids_json=linked_ids,
                     sort_order=15,
                     is_published=True,
                     published_at=now,
@@ -40,7 +50,7 @@ def test_explore_feed_places_all_curated_today_cards_first_in_sort_order_asc(api
                     title="Qflick 1.0",
                     subtitle="sort 1",
                     target_devices_csv="phone,tablet,pc_2in1",
-                    app_ids_json="[]",
+                    app_ids_json=linked_ids,
                     sort_order=1,
                     is_published=True,
                     published_at=now,
@@ -51,7 +61,7 @@ def test_explore_feed_places_all_curated_today_cards_first_in_sort_order_asc(api
                     title="Qwitter 1.0",
                     subtitle="sort 2",
                     target_devices_csv="phone,tablet,pc_2in1",
-                    app_ids_json="[]",
+                    app_ids_json=linked_ids,
                     sort_order=2,
                     is_published=True,
                     published_at=now,
@@ -62,7 +72,7 @@ def test_explore_feed_places_all_curated_today_cards_first_in_sort_order_asc(api
                     title="History Card",
                     subtitle="2 days ago",
                     target_devices_csv="phone,tablet,pc_2in1",
-                    app_ids_json="[]",
+                    app_ids_json=linked_ids,
                     sort_order=1,
                     is_published=True,
                     published_at=yesterday,
@@ -73,7 +83,7 @@ def test_explore_feed_places_all_curated_today_cards_first_in_sort_order_asc(api
                     title="Archived Card",
                     subtitle="10 days ago",
                     target_devices_csv="phone,tablet,pc_2in1",
-                    app_ids_json="[]",
+                    app_ids_json=linked_ids,
                     sort_order=1,
                     is_published=True,
                     published_at=old_archived,
@@ -84,7 +94,7 @@ def test_explore_feed_places_all_curated_today_cards_first_in_sort_order_asc(api
                     title="Unpublished Card",
                     subtitle="draft",
                     target_devices_csv="phone,tablet,pc_2in1",
-                    app_ids_json="[]",
+                    app_ids_json=linked_ids,
                     sort_order=1,
                     is_published=False,
                     published_at=None,
@@ -148,6 +158,7 @@ def test_admin_sees_and_reorders_all_explore_cards_including_algorithmic_and_mul
             github_repo=f"owner{idx}/comm-app-{idx}",
             supported_devices=["phone", "tablet", "pc_2in1"],
             icon_url=f"/media/apps/comm-app-{idx}/icon.png",
+            appgallery_url=f"https://appgallery.huawei.com/app/detail?id=org.community.app{idx}",
             github_stars=200 + idx * 50,
         )
         ingested_app_ids.append(seeded["id"])
@@ -269,7 +280,7 @@ def test_admin_sees_and_reorders_all_explore_cards_including_algorithmic_and_mul
     assert [c["id"] for c in pub_feed3["today_cards"]] == moved_today
     assert [c["id"] for c in pub_feed3["history_cards"]] == moved_history
 
-    # 4. Hide an algorithmic card via PATCH -> removed from public feed, preserved in Admin unpublished, story still previewable
+    # 4. Hide an algorithmic card via PATCH -> removed from public feed, preserved in Admin unpublished, public /story returns 404 (A2-14)
     hide_res = api_client.patch(
         f"/api/v1/admin/explore/cards/{first_algo}",
         headers=hdr,
@@ -286,7 +297,7 @@ def test_admin_sees_and_reorders_all_explore_cards_including_algorithmic_and_mul
     assert first_algo in [c["id"] for c in admin_unpub]
 
     story_hidden = api_client.get(f"/api/v1/explore/cards/{first_algo}/story?device=phone")
-    assert story_hidden.status_code == 200, story_hidden.text
+    assert story_hidden.status_code == 404, story_hidden.text
 
     # 5. Reset algorithmic overrides -> all algorithmic cards return enabled and after curated today cards
     reset_res = api_client.post("/api/v1/admin/explore/algo-slots/reset", headers=hdr)

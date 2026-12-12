@@ -1,9 +1,20 @@
+"""Database engine setup, SQLite concurrency/integrity PRAGMAs, and idempotent migrations.
+
+Design notes for open-source contributors:
+  - SQLite is the zero-config default, while PostgreSQL works via `QMART_DATABASE_URL`.
+  - Every new SQLite connection enables `foreign_keys=ON` (so `ON DELETE CASCADE`
+    and `SET NULL` constraints actually execute), `journal_mode=WAL` (concurrent
+    readers + writers without blocking), and `busy_timeout=5000` (5 s retry on lock).
+  - `ensure_schema_columns()` runs idempotent `ALTER TABLE ADD COLUMN` and
+    `CREATE [UNIQUE] INDEX IF NOT EXISTS` statements so existing SQLite databases
+    upgrade smoothly without requiring external migration tools.
+"""
 from __future__ import annotations
 
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import DATABASE_URL
@@ -14,13 +25,31 @@ class Base(DeclarativeBase):
 
 
 def _make_engine(url: str):
+    """Create a SQLAlchemy engine with safe SQLite defaults when using SQLite."""
     connect_args = {}
+    is_sqlite = url.startswith("sqlite")
     if url.startswith("sqlite:///"):
         db_path = Path(url.removeprefix("sqlite:///"))
         if str(db_path) != ":memory:":
             db_path.parent.mkdir(parents=True, exist_ok=True)
         connect_args = {"check_same_thread": False}
-    return create_engine(url, connect_args=connect_args, future=True)
+
+    eng = create_engine(url, connect_args=connect_args, future=True)
+
+    if is_sqlite:
+        @event.listens_for(eng, "connect")
+        def _configure_sqlite_connection(dbapi_conn, _connection_record) -> None:
+            cursor = dbapi_conn.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                # WAL is unsupported on :memory: databases; safe no-op if unavailable.
+                if ":memory:" not in url:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+            finally:
+                cursor.close()
+
+    return eng
 
 
 engine = _make_engine(DATABASE_URL)
@@ -28,10 +57,11 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 
 
 def ensure_schema_columns() -> None:
-    """Safely add newly introduced columns on existing SQLite databases."""
+    """Safely add newly introduced columns and unique indexes on existing SQLite DBs."""
     if not str(engine.url).startswith("sqlite"):
         return
 
+    # Map of table -> list of (column_name, SQLite column DDL).
     migrations: dict[str, list[tuple[str, str]]] = {
         "users": [
             ("avatar_url", "VARCHAR(500)"),
@@ -50,6 +80,7 @@ def ensure_schema_columns() -> None:
             ("auto_publish_github", "BOOLEAN NOT NULL DEFAULT 0"),
             ("is_curated", "BOOLEAN NOT NULL DEFAULT 0"),
             ("release_tag_prefix", "VARCHAR(120)"),
+            ("github_repo_id", "VARCHAR(64)"),
             ("is_claimed", "BOOLEAN NOT NULL DEFAULT 0"),
             ("claimed_at", "DATETIME"),
             ("claimed_by_user_id", "INTEGER"),
@@ -69,16 +100,23 @@ def ensure_schema_columns() -> None:
             ("apptest_regions_csv", "VARCHAR(255) NOT NULL DEFAULT ''"),
             ("last_checked_at", "DATETIME"),
             ("github_etag", "VARCHAR(128)"),
+            ("i18n_json", "TEXT NOT NULL DEFAULT '{}'"),
         ],
         "app_releases": [
             ("package_kind", "VARCHAR(16) NOT NULL DEFAULT 'hap'"),
             ("is_signed", "BOOLEAN NOT NULL DEFAULT 0"),
             ("local_file_path", "VARCHAR(500)"),
+            ("release_notes_i18n_json", "TEXT NOT NULL DEFAULT '{}'"),
         ],
         "explore_cards": [
             ("published_at", "DATETIME"),
             ("story_html", "TEXT"),
             ("history_sort_order", "INTEGER"),
+            ("video_url", "VARCHAR(500)"),
+            ("i18n_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ],
+        "store_banners": [
+            ("i18n_json", "TEXT NOT NULL DEFAULT '{}'"),
         ],
         "app_moderation_events": [
             ("resolved_at", "DATETIME"),
@@ -101,6 +139,7 @@ def ensure_schema_columns() -> None:
             ("last_ip", "VARCHAR(64) NOT NULL DEFAULT ''"),
             ("last_ip_recorded_at", "DATETIME"),
             ("country_code", "VARCHAR(8) NOT NULL DEFAULT ''"),
+            ("opted_out", "BOOLEAN NOT NULL DEFAULT 0"),
         ],
         "app_claim_requests": [
             ("proof_url", "VARCHAR(500)"),
@@ -133,7 +172,7 @@ def ensure_schema_columns() -> None:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_ddl}"))
                     added_columns.add((table, col_name))
 
-        # Inherit existing auto_send_on_publish setting once when auto_send_on_claim is first added
+        # Inherit existing auto_send_on_publish setting once when auto_send_on_claim is first added.
         if ("email_notification_settings", "auto_send_on_claim") in added_columns:
             conn.execute(
                 text(
@@ -142,7 +181,29 @@ def ensure_schema_columns() -> None:
                 )
             )
 
-        # Ensure index on client_installs.country_code for fast country aggregation
+        # Ensure unique indexes exist even on databases upgraded via ALTER TABLE.
+        user_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
+        if "google_subject" in user_cols:
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_google_subject "
+                    "ON users (google_subject) WHERE google_subject IS NOT NULL"
+                )
+            )
+
+        claim_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(app_claim_requests)")).fetchall()
+        }
+        if "official_confirm_token" in claim_cols:
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_app_claim_requests_official_confirm_token "
+                    "ON app_claim_requests (official_confirm_token) "
+                    "WHERE official_confirm_token IS NOT NULL"
+                )
+            )
+
+        # Ensure index on client_installs.country_code for fast regional aggregation.
         install_cols = {
             row[1] for row in conn.execute(text("PRAGMA table_info(client_installs)")).fetchall()
         }
@@ -161,7 +222,7 @@ def ensure_schema_columns() -> None:
                 )
             )
 
-        # Backfill published_at for existing published explore cards
+        # Backfill published_at for existing published explore cards.
         explore_cols = {
             row[1] for row in conn.execute(text("PRAGMA table_info(explore_cards)")).fetchall()
         }
@@ -175,6 +236,7 @@ def ensure_schema_columns() -> None:
 
 
 def get_db() -> Generator[Session, None, None]:
+    """FastAPI dependency providing a request-scoped SQLAlchemy session."""
     db = SessionLocal()
     try:
         yield db

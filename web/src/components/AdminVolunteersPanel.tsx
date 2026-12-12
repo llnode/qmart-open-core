@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   apiFetch,
   VolunteerInviteItem,
@@ -37,28 +37,51 @@ export default function AdminVolunteersPanel({ token }: { token: string }) {
     return <span className="ax-badge"><i />{ct("已过期")}</span>;
   };
 
-  const loadData = async () => {
+  const copyTimerRef = useRef<number | null>(null);
+
+  const loadData = async (isCancelled?: () => boolean) => {
     setLoading(true);
     try {
       const res = await apiFetch<VolunteerOverviewData>("/api/v1/admin/volunteers", {}, token);
+      if (isCancelled?.()) return;
       setData(res);
     } catch (err) {
+      if (isCancelled?.()) return;
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载志愿者数据失败") });
     } finally {
-      setLoading(false);
+      if (!isCancelled?.()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    let cancelled = false;
+    loadData(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const copyText = async (text: string, tag: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(tag);
-      setTimeout(() => setCopiedId((cur) => (cur === tag ? null : cur)), 2200);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedId((cur) => (cur === tag ? null : cur));
+        copyTimerRef.current = null;
+      }, 2200);
     } catch {
       setMsg({ type: "error", text: ct("复制失败，请手动选中复制") });
     }
@@ -298,7 +321,7 @@ export default function AdminVolunteersPanel({ token }: { token: string }) {
             <h2>{ct("在任 Qmart Community Volunteer ({count})", { count: formatNumber(activeVols.length) })}</h2>
             <p>{ct("办理离职将立即收回后台审核与编排权限并强制失效其当前登录会话，同时保留其个人普通账号与历史贡献记录。")}</p>
           </div>
-          <button type="button" className="button" disabled={loading} onClick={loadData}>
+          <button type="button" className="button" disabled={loading} onClick={() => loadData()}>
             <AxIcon name="refresh" size={14} />
             {ct("刷新")}
           </button>

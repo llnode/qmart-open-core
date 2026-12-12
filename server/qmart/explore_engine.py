@@ -1,4 +1,4 @@
-"""Algorithmic Explore feed curation engine.
+"""Algorithmic Explore feed curation engine for Qmart Open Core.
 
 Generates a diverse, AppGallery-style Explore feed from the entire published catalog:
 - Multi-signal scoring: composite rating, GitHub community traction, downloads,
@@ -8,6 +8,9 @@ Generates a diverse, AppGallery-style Explore feed from the entire published cat
 - Pairs each recommendation slot with the most suitable visual component
   (`hero_story`, `spotlight_app`, `two_column_pair`, `app_list_shelf`, `collection_grid`,
    `horizontal_carousel`, `rank_chart`).
+- Self-hosted asset safety (`A2-17`): editorial category cover paths (`/media/explore/covers/cat_*.jpg`)
+  are checked on disk under `STORAGE_DIR`; when absent on fresh deployments, slots automatically
+  fall back to the lead app's `hero_cover_url` or first screenshot so clients never hit 404 images.
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ import hashlib
 import math
 from datetime import datetime, timedelta, timezone
 
+from . import config as _config
 from .models import AppListing, StoreBanner
 from .schemas import AppMediaOut, ExploreCardAppPreview, ExploreCardOut
 from .serializers import resolve_developer_name, to_app_summary
@@ -61,6 +65,9 @@ CATEGORY_EDITORIAL_COVERS: dict[str, str] = {
     "游戏": "/media/explore/covers/cat_games.jpg",
 }
 CHARTS_EDITORIAL_COVER = "/media/explore/covers/cat_charts.jpg"
+SLOT_DUAL_GEMS_COVER = "/media/explore/covers/slot_dual_gems.jpg"
+SLOT_DAILY_PICKS_COVER = "/media/explore/covers/slot_daily_picks.jpg"
+SLOT_FRESH_UPDATES_COVER = "/media/explore/covers/slot_fresh_updates.jpg"
 
 CATEGORY_TAGLINES: dict[str, tuple[str, str]] = {
     "效率工具": ("效率进阶 · 鸿蒙生产力精选", "覆盖文档、同步、传输与跨设备协同的高分效率应用"),
@@ -161,8 +168,8 @@ def _editorial_score(app: AppListing, now_utc: datetime, day_key: str, device: s
     return score
 
 
-def _to_preview(app: AppListing, preferred_device: str) -> ExploreCardAppPreview:
-    summary = to_app_summary(app)
+def _to_preview(app: AppListing, preferred_device: str, lang: str = "zh-Hans") -> ExploreCardAppPreview:
+    summary = to_app_summary(app, lang=lang)
     images = [m for m in app.media_items if m.media_kind == "image"]
     device_shots = [m for m in images if m.device_type == preferred_device] or images
     return ExploreCardAppPreview(
@@ -203,6 +210,21 @@ def _pick_diverse(
     return picked
 
 
+def _resolve_editorial_cover(cover_path: str, lead_app: AppListing | None = None) -> str | None:
+    """Return `cover_path` when it exists under STORAGE_DIR; else fall back to lead app's hero cover."""
+    if cover_path.startswith("/media/"):
+        rel = cover_path.removeprefix("/media/").lstrip("/")
+        if rel and ".." not in rel and (_config.STORAGE_DIR / rel).is_file():
+            return cover_path
+    if lead_app is not None:
+        if lead_app.hero_cover_url and "/icon/" not in lead_app.hero_cover_url:
+            return lead_app.hero_cover_url
+        imgs = [m for m in lead_app.media_items if m.media_kind == "image" and "/icon/" not in (m.url or "")]
+        if imgs:
+            return imgs[0].url
+    return None
+
+
 def _best_cover_for_app(
     app: AppListing,
     banner_by_app_id: dict[int, StoreBanner],
@@ -222,8 +244,10 @@ def _best_cover_for_app(
     dev_imgs = [m for m in imgs if m.device_type == preferred_device] or imgs
     if dev_imgs:
         return dev_imgs[0].url, accent
-    # Never stretch a square app icon into a full-bleed hero artwork; use bespoke Apple-Today category art!
-    return CATEGORY_EDITORIAL_COVERS.get(app.category, "/media/explore/covers/cat_productivity.jpg"), accent
+    # Never stretch a square app icon into a full-bleed hero artwork; use editorial category art
+    # when present on disk, otherwise fall back to the app's auto-generated hero cover!
+    cat_cover = CATEGORY_EDITORIAL_COVERS.get(app.category, "/media/explore/covers/cat_productivity.jpg")
+    return _resolve_editorial_cover(cat_cover, app), accent
 
 
 def build_algorithmic_explore_cards(
@@ -291,19 +315,28 @@ def build_algorithmic_explore_cards(
         cover_url, accent = _best_cover_for_app(h_app, banner_by_app_id, device)
         fallback_sub = ui_t("single_sub_tpl", loc, category=t_category(h_app.category, loc))
         slot_id = -(101 + idx)
+        app_videos = [m for m in (h_app.media_items or []) if m.media_kind == "video"]
+        app_videos.sort(key=lambda m: (0 if m.device_type in (device, "universal") else 1, m.sort_order, m.id))
+        slot_video_url = app_videos[0].url if (idx == 0 and app_videos) else None
+        slot_card_type = (
+            "video_spotlight" if (idx == 0 and slot_video_url)
+            else "hero_story" if idx == 0
+            else "compact_app_card"
+        )
         cards.append(
             ExploreCardOut(
                 id=slot_id,
-                card_type="hero_story" if idx == 0 else "spotlight_app",
+                card_type=slot_card_type,
                 eyebrow="",
                 title=h_app.name,
                 subtitle=(h_app.subtitle or fallback_sub) if loc == "zh-Hans" else fallback_sub,
                 cover_url=cover_url,
+                video_url=slot_video_url,
                 accent_color=accent,
                 target_devices=["phone", "tablet", "pc_2in1"],
                 app_ids=[h_app.id],
-                apps=[_to_preview(h_app, device)],
-                action_label=ui_t("get", loc),
+                apps=[_to_preview(h_app, device, lang=loc)],
+                action_label=ui_t("install", loc) if slot_card_type == "compact_app_card" else ui_t("get", loc),
                 action_target=h_app.slug,
                 sort_order=ALGO_DEFAULT_SORT_ORDERS.get(slot_id, 1010 + idx * 10),
                 is_published=True,
@@ -345,11 +378,14 @@ def build_algorithmic_explore_cards(
                 eyebrow="",
                 title=ui_t("card_dual_title", loc),
                 subtitle=ui_t("card_dual_sub", loc),
-                cover_url=CATEGORY_EDITORIAL_COVERS.get(pair_apps[0].category, "/media/explore/covers/cat_productivity.jpg"),
+                cover_url=_resolve_editorial_cover(
+                    SLOT_DUAL_GEMS_COVER,
+                    pair_apps[0],
+                ),
                 accent_color=pair_apps[0].theme_color or "#0A59F7",
                 target_devices=["phone", "tablet", "pc_2in1"],
                 app_ids=[a.id for a in pair_apps],
-                apps=[_to_preview(a, device) for a in pair_apps],
+                apps=[_to_preview(a, device, lang=loc) for a in pair_apps],
                 action_label=ui_t("view", loc),
                 action_target=pair_apps[0].slug,
                 sort_order=ALGO_DEFAULT_SORT_ORDERS[-103],
@@ -380,11 +416,14 @@ def build_algorithmic_explore_cards(
                 eyebrow="",
                 title=ui_t("card_picks_title", loc),
                 subtitle=ui_t("card_picks_sub", loc),
-                cover_url=CATEGORY_EDITORIAL_COVERS.get(shelf_picks[0].category, "/media/explore/covers/cat_productivity.jpg"),
+                cover_url=_resolve_editorial_cover(
+                    SLOT_DAILY_PICKS_COVER,
+                    shelf_picks[0],
+                ),
                 accent_color="#0A59F7",
                 target_devices=["phone", "tablet", "pc_2in1"],
                 app_ids=[a.id for a in shelf_picks],
-                apps=[_to_preview(a, device) for a in shelf_picks],
+                apps=[_to_preview(a, device, lang=loc) for a in shelf_picks],
                 action_label=ui_t("install", loc),
                 action_target=shelf_picks[0].slug,
                 sort_order=ALGO_DEFAULT_SORT_ORDERS[-104],
@@ -423,11 +462,14 @@ def build_algorithmic_explore_cards(
                     eyebrow="",
                     title=c_title,
                     subtitle=c_sub,
-                    cover_url=CATEGORY_EDITORIAL_COVERS.get(chosen_cat, "/media/explore/covers/cat_games.jpg"),
+                    cover_url=_resolve_editorial_cover(
+                        CATEGORY_EDITORIAL_COVERS.get(chosen_cat, "/media/explore/covers/cat_games.jpg"),
+                        cat_picks[0],
+                    ),
                     accent_color=CATEGORY_PALETTE.get(chosen_cat, "#0A59F7"),
                     target_devices=["phone", "tablet", "pc_2in1"],
                     app_ids=[a.id for a in cat_picks],
-                    apps=[_to_preview(a, device) for a in cat_picks],
+                    apps=[_to_preview(a, device, lang=loc) for a in cat_picks],
                     action_label=ui_t("all", loc),
                     action_target=cat_picks[0].slug,
                     sort_order=ALGO_DEFAULT_SORT_ORDERS[-105],
@@ -468,11 +510,14 @@ def build_algorithmic_explore_cards(
                 eyebrow="",
                 title=ui_t("card_fresh_title", loc),
                 subtitle=ui_t("card_fresh_sub", loc),
-                cover_url=CATEGORY_EDITORIAL_COVERS.get(fresh_picks[0].category, "/media/explore/covers/cat_system.jpg"),
+                cover_url=_resolve_editorial_cover(
+                    SLOT_FRESH_UPDATES_COVER,
+                    fresh_picks[0],
+                ),
                 accent_color="#0284C7",
                 target_devices=["phone", "tablet", "pc_2in1"],
                 app_ids=[a.id for a in fresh_picks],
-                apps=[_to_preview(a, device) for a in fresh_picks],
+                apps=[_to_preview(a, device, lang=loc) for a in fresh_picks],
                 action_label=ui_t("more", loc),
                 action_target="apps",
                 sort_order=ALGO_DEFAULT_SORT_ORDERS[-106],
@@ -509,11 +554,11 @@ def build_algorithmic_explore_cards(
                 eyebrow="",
                 title=ui_t("card_charts_title", loc),
                 subtitle=ui_t("card_charts_sub", loc),
-                cover_url=CHARTS_EDITORIAL_COVER,
+                cover_url=_resolve_editorial_cover(CHARTS_EDITORIAL_COVER, hot_picks[0]),
                 accent_color="#182431",
                 target_devices=["phone", "tablet", "pc_2in1"],
                 app_ids=[a.id for a in hot_picks],
-                apps=[_to_preview(a, device) for a in hot_picks],
+                apps=[_to_preview(a, device, lang=loc) for a in hot_picks],
                 action_label=ui_t("view_all_charts", loc),
                 action_target="apps",
                 sort_order=ALGO_DEFAULT_SORT_ORDERS[-107],
@@ -547,11 +592,14 @@ def build_algorithmic_explore_cards(
                     eyebrow="",
                     title=s_title,
                     subtitle=s_sub,
-                    cover_url=CATEGORY_EDITORIAL_COVERS.get(second_cat, "/media/explore/covers/cat_lifestyle.jpg"),
+                    cover_url=_resolve_editorial_cover(
+                        CATEGORY_EDITORIAL_COVERS.get(second_cat, "/media/explore/covers/cat_lifestyle.jpg"),
+                        sec_picks[0],
+                    ),
                     accent_color=CATEGORY_PALETTE.get(second_cat, "#7C3AED"),
                     target_devices=["phone", "tablet", "pc_2in1"],
                     app_ids=[a.id for a in sec_picks],
-                    apps=[_to_preview(a, device) for a in sec_picks],
+                    apps=[_to_preview(a, device, lang=loc) for a in sec_picks],
                     action_label=ui_t("install", loc),
                     action_target=sec_picks[0].slug,
                     sort_order=ALGO_DEFAULT_SORT_ORDERS[-108],

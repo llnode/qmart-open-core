@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { AxIcon, IconName } from "./UiControls";
+import { AxIcon, IconName, LanguageDropdown } from "./UiControls";
+import { mediaUrl } from "@/lib/api";
 import { useTheme } from "@/lib/theme";
 import { QMART_LANGUAGES } from "@/lib/i18n";
 import { useConsoleI18n } from "@/lib/consoleI18n";
@@ -13,20 +14,16 @@ export function ConsoleAuthBar() {
 
   return (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-      <select
-        aria-label={t("language")}
-        className="lang-select"
+      <LanguageDropdown
+        ariaLabel={t("language")}
         value={choice}
-        onChange={(e) => setChoice(e.target.value)}
-      >
-        {QMART_LANGUAGES.map((opt) => (
-          <option key={opt.tag} value={opt.tag}>
-            {opt.name}
-          </option>
-        ))}
-      </select>
-      <button type="button" className="icon-button" onClick={toggleTheme}>
-        <AxIcon name={dark ? "sun" : "moon"} size={14} />
+        onChange={setChoice}
+        options={QMART_LANGUAGES}
+      />
+      <button type="button" className="icon-button lg-theme-toggle" onClick={(e) => toggleTheme(e)}>
+        <span className="lg-theme-icon">
+          <AxIcon name={dark ? "sun" : "moon"} size={14} />
+        </span>
         <span>{dark ? t("lightMode") : t("darkMode")}</span>
       </button>
     </div>
@@ -79,6 +76,7 @@ export default function ConsoleShell({
   const { choice, setChoice, t, ct } = useConsoleI18n();
 
   const initial = (workspaceName || "Q").trim().slice(0, 1).toUpperCase();
+  const safeAvatarUrl = mediaUrl(workspaceAvatarUrl);
 
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
@@ -104,9 +102,9 @@ export default function ConsoleShell({
 
         <div className="workspace-card">
           <span className="workspace-avatar">
-            {workspaceAvatarUrl ? (
+            {safeAvatarUrl ? (
               <img
-                src={workspaceAvatarUrl}
+                src={safeAvatarUrl}
                 alt={workspaceName}
                 style={{ width: "100%", height: "100%", objectFit: "cover" }}
               />
@@ -163,20 +161,16 @@ export default function ConsoleShell({
             <strong>{breadcrumb}</strong>
           </div>
           <div className="topbar-actions">
-            <select
-              aria-label={t("language")}
-              className="lang-select"
+            <LanguageDropdown
+              ariaLabel={t("language")}
               value={choice}
-              onChange={(e) => setChoice(e.target.value)}
-            >
-              {QMART_LANGUAGES.map((opt) => (
-                <option key={opt.tag} value={opt.tag}>
-                  {opt.name}
-                </option>
-              ))}
-            </select>
-            <button type="button" className="icon-button" onClick={toggleTheme}>
-              <AxIcon name={dark ? "sun" : "moon"} size={14} />
+              onChange={setChoice}
+              options={QMART_LANGUAGES}
+            />
+            <button type="button" className="icon-button lg-theme-toggle" onClick={(e) => toggleTheme(e)}>
+              <span className="lg-theme-icon">
+                <AxIcon name={dark ? "sun" : "moon"} size={14} />
+              </span>
               <span>{dark ? t("lightMode") : t("darkMode")}</span>
             </button>
             <button type="button" className="icon-button" onClick={onLogout}>

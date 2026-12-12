@@ -1,3 +1,11 @@
+/**
+ * Qmart Open Core — Pure Multi-Device Display & Responsive Layout Policy.
+ *
+ * Evaluates device form factor, window dimensions, external/mirror projection state,
+ * and manual landscape overrides into deterministic layout and orientation decisions
+ * (`isQmartWideUi`, `resolveEffectiveStoreDevice`, `evaluateDisplayPolicy`) without
+ * direct UI or window-system side effects.
+ */
 export type BrowseOrientationKind =
   'unchanged' |
   'follow_desktop' |
@@ -42,27 +50,45 @@ const PROJECTED_WIDE_UI_MIN_WIDTH_VP = 560;
 const AUTO_MAXIMIZE_COVERAGE_RATIO = 0.8;
 const DISPLAY_STATE_OFF = 1;
 const DISPLAY_SOURCE_MIRROR = 2;
+const EXTERNAL_MIRROR_MIN_LANDSCAPE_WIDTH_PX = 1280;
+const SCREEN_CAPTURE_DISPLAY_NAME_PATTERN =
+  /record|capture|screenshot|screen.?shot|scrcpy|hdc|avscreen|media.?projection|virtual/i;
 const PROJECTED_DISPLAY_NAME_PATTERN =
-  /superlauncher|hicar|carlink|smartscreen|cast|mirror|projection|harmonyos.?space|harmonyspace|cockpit|car/i;
+  /superlauncher|hicar|carlink|smartscreen|cast|harmonyos.?space|harmonyspace|cockpit|\bcar\b|hdmi|displayport|\btv\b/i;
+
+export function isScreenCaptureDisplayName(name?: string): boolean {
+  return typeof name === 'string' && name.length > 0 && SCREEN_CAPTURE_DISPLAY_NAME_PATTERN.test(name);
+}
 
 export function isProjectedDisplayName(name?: string): boolean {
+  if (isScreenCaptureDisplayName(name)) {
+    return false;
+  }
   return typeof name === 'string' && name.length > 0 && PROJECTED_DISPLAY_NAME_PATTERN.test(name);
 }
 
 export function hasActiveMirrorOrExternalDisplay(
   displays: DisplaySnapshotInfo[],
-  _defaultDisplayId: number
+  defaultDisplayId: number
 ): boolean {
-  // Only return true when another active display is MIRRORING the current phone screen (e.g. TV / car wireless mirror,
-  // sourceMode === 2). Independent virtual/extended displays (e.g. SuperLauncher / HarmonySpace with sourceMode === 4)
-  // must NOT force the built-in phone screen (display 0) to rotate before the window actually moves onto that display;
-  // once the window is on that display, isExternalDisplay === true handles it directly.
+  // Only return true when another active display is MIRRORING the current phone screen onto a real external
+  // big screen (e.g. TV / car wireless mirror, sourceMode === 2).
+  // System screen recording / capture also creates a virtual mirror display (sourceMode === 2), typically
+  // portrait or named ScreenRecorder/ScreenCapture/VirtualScreen — exclude those so recording never rotates the phone.
   for (let i = 0; i < displays.length; i++) {
     const item = displays[i];
-    if (item.state === DISPLAY_STATE_OFF) {
+    if (item.id === defaultDisplayId || item.state === DISPLAY_STATE_OFF) {
       continue;
     }
-    if (item.sourceMode === DISPLAY_SOURCE_MIRROR) {
+    if (item.sourceMode !== DISPLAY_SOURCE_MIRROR) {
+      continue;
+    }
+    if (isScreenCaptureDisplayName(item.name)) {
+      continue;
+    }
+    const isLandscapeMirror = item.width > 0 && item.height > 0 &&
+      item.width > item.height && item.width >= EXTERNAL_MIRROR_MIN_LANDSCAPE_WIDTH_PX;
+    if (isProjectedDisplayName(item.name) || isLandscapeMirror) {
       return true;
     }
   }
@@ -90,7 +116,7 @@ export function evaluateDisplayPolicy(input: DisplayPolicyInput): DisplayPolicyD
 
   const manualOverride: BigScreenOverride = input.manualOverride ?? 'auto';
   const hasMirrorOrExternal = input.hasMirrorOrExternalDisplay === true;
-  // On phones, both wireless mirror displays (e.g. TV/car mirror) and virtual external displays
+  // On phones, both projected mirror displays (e.g. TV/car mirror) and virtual external displays
   // (e.g. SuperLauncher / HiCar / HarmonySpace) default to portrait phone bounds unless the app requests landscape.
   const forcedLandscapeActive = manualOverride === 'landscape' ||
     (manualOverride === 'auto' && (input.isExternalDisplay || hasMirrorOrExternal) && !isCar && !isLargeDevice);

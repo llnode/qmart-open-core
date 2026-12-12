@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
 """Crash-consistent SQLite hot backup + incremental media sync to Cloudflare R2 (S3 SigV4, stdlib-only).
 
-Environment variables (typically loaded from /etc/qmart/r2-backup.env):
+Privacy & security invariants:
+  - Before compressing/uploading a SQLite snapshot, raw visitor IPs in `client_installs`
+    (`last_ip`, `last_ip_recorded_at`) and third-party API credentials in
+    `email_notification_settings` (`cloudflare_api_token`) are scrubbed on the temporary
+    snapshot copy and `VACUUM`ed so 30-day R2 archives never retain PII or plaintext secrets.
+  - `--verify-latest` enforces `local_fp.resolve().relative_to(media_root.resolve())` when
+    spot-checking sample media keys from remote manifests.
+  - AWS SigV4 `canonical_uri` encoding preserves existing `%XX` escapes cleanly without
+    corrupting `%2F` or double-encoding percent signs.
+
+Environment variables (e.g. loaded from a local `.env` or `/etc/qmart/r2-backup.env`):
   R2_ENDPOINT          e.g. https://<account_id>.r2.cloudflarestorage.com
   R2_BUCKET            e.g. qmart
   R2_ACCESS_KEY_ID     Scoped R2 Access Key ID
   R2_SECRET_ACCESS_KEY Scoped R2 Secret Access Key
   R2_PREFIX            Key prefix for SQLite backups (default: backups/sqlite)
-  QMART_DB_PATH        SQLite database path (default: /opt/qmart/server/data/qmart.db)
+  QMART_DB_PATH        SQLite database path (default: <server>/data/qmart.db)
   R2_RETENTION_DAYS    Days to keep historical DB backups (default: 30)
   R2_MIN_KEEP          Minimum number of recent DB backups always preserved (default: 12)
-  QMART_MEDIA_DIR      Local media/uploads root (default: /opt/qmart/server/data/uploads)
+  QMART_MEDIA_DIR      Local media/uploads root (default: <server>/data/uploads)
   R2_MEDIA_PREFIX      Key prefix for incremental media backups (default: backups/media)
   R2_MEDIA_SUBDIRS     Comma-separated subdirs to sync (default: apps,banners,explore,icons)
   R2_MEDIA_WORKERS     Concurrent upload threads (default: 8)
@@ -26,6 +36,7 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -37,6 +48,9 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+SERVER_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_DATA_DIR = SERVER_DIR / "data"
 
 _EXTRA_MIME = {
     ".webp": "image/webp",
@@ -50,6 +64,8 @@ _EXTRA_MIME = {
     ".webm": "video/webm",
     ".mov": "video/quicktime",
 }
+
+_CANONICAL_URI_RE = re.compile(r"%[0-9a-fA-F]{2}|[^A-Za-z0-9/\-_.~]")
 
 
 def _require_env(name: str) -> str:
@@ -80,6 +96,15 @@ def _file_md5_hex(path: Path) -> str:
 
 def _sign(key: bytes, msg: str) -> bytes:
     return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _encode_sigv4_canonical_uri(raw_path: str) -> str:
+    """Normalize a URL path for AWS SigV4 without double-encoding or collapsing `%2F`/`%25`."""
+    path = raw_path or "/"
+    return _CANONICAL_URI_RE.sub(
+        lambda m: m.group(0).upper() if m.group(0).startswith("%") else urllib.parse.quote(m.group(0), safe=""),
+        path,
+    )
 
 
 def _sigv4_headers(
@@ -118,7 +143,7 @@ def _sigv4_headers(
         f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}"
         for k, v in qp
     )
-    canonical_uri = urllib.parse.quote(urllib.parse.unquote(parsed.path or "/"), safe="/-_.~")
+    canonical_uri = _encode_sigv4_canonical_uri(parsed.path or "/")
 
     canonical_request = "\n".join(
         [
@@ -153,7 +178,7 @@ def _sigv4_headers(
 
     out_headers = dict(headers)
     out_headers["authorization"] = auth
-    out_headers["user-agent"] = "Qmart-R2-Backup/1.1"
+    out_headers["user-agent"] = "Qmart-R2-Backup/1.2"
     out_headers.pop("host", None)
     return out_headers
 
@@ -252,7 +277,7 @@ class R2Client:
             params: dict[str, str] = {"list-type": "2", "prefix": prefix.lstrip("/")}
             if continuation:
                 params["continuation-token"] = continuation
-            url = f"{self.endpoint}/{self.bucket}?{urllib.parse.urlencode(params)}"
+            url = f"{self.endpoint}/{self.bucket}?{urllib.parse.urlencode(params, quote_via=urllib.parse.quote)}"
             _, _, body = self._request("GET", url)
             root = ET.fromstring(body)
             ns = ""
@@ -273,7 +298,8 @@ class R2Client:
 
 def _collect_table_counts(db_path: Path) -> dict[str, int]:
     counts: dict[str, int] = {}
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    uri_path = urllib.parse.quote(str(db_path), safe="/:")
+    conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True)
     try:
         tables = [
             row[0]
@@ -288,6 +314,35 @@ def _collect_table_counts(db_path: Path) -> dict[str, int]:
     return counts
 
 
+def _scrub_snapshot_privacy_and_secrets(dst_db: Path) -> None:
+    """Scrub raw visitor IPs and third-party API secrets on the temporary backup copy before upload."""
+    conn = sqlite3.connect(str(dst_db))
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        if "client_installs" in tables:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(client_installs)").fetchall()}
+            if "last_ip" in cols and "last_ip_recorded_at" in cols:
+                conn.execute("UPDATE client_installs SET last_ip = '', last_ip_recorded_at = NULL")
+            elif "last_ip" in cols:
+                conn.execute("UPDATE client_installs SET last_ip = ''")
+
+        if "email_notification_settings" in tables:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(email_notification_settings)").fetchall()}
+            if "cloudflare_api_token" in cols:
+                conn.execute("UPDATE email_notification_settings SET cloudflare_api_token = ''")
+
+        conn.commit()
+        # Physically rewrite pages so scrubbed IP/token strings do not linger in SQLite freelist pages.
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+
 def _create_consistent_snapshot(src_db: Path, dst_db: Path) -> tuple[str, dict[str, int]]:
     src = sqlite3.connect(str(src_db), timeout=30.0)
     dst = sqlite3.connect(str(dst_db))
@@ -297,6 +352,8 @@ def _create_consistent_snapshot(src_db: Path, dst_db: Path) -> tuple[str, dict[s
     finally:
         dst.close()
         src.close()
+
+    _scrub_snapshot_privacy_and_secrets(dst_db)
 
     chk = sqlite3.connect(str(dst_db))
     try:
@@ -413,11 +470,16 @@ def run_media_sync(
     by_dir: dict[str, dict[str, int]] = {}
     sample_keys: list[str] = []
 
+    media_root_resolved = media_root.resolve()
     for sub in subdirs:
         sub_clean = sub.strip().strip("/")
         if not sub_clean:
             continue
-        sub_path = media_root / sub_clean
+        sub_path = (media_root_resolved / sub_clean).resolve()
+        try:
+            sub_path.relative_to(media_root_resolved)
+        except ValueError as exc:
+            raise RuntimeError(f"Unsafe media subdir escaping media_root: {sub!r}") from exc
         if not sub_path.is_dir():
             continue
         dir_files = 0
@@ -430,8 +492,12 @@ def run_media_sync(
                 fp = root_p / fn
                 if not fp.is_file():
                     continue
+                fp_resolved = fp.resolve()
+                try:
+                    rel_posix = fp_resolved.relative_to(media_root_resolved).as_posix()
+                except ValueError:
+                    continue
                 sz = fp.stat().st_size
-                rel_posix = fp.relative_to(media_root).as_posix()
                 r2_key = f"{clean_prefix}/{rel_posix}"
                 total_files += 1
                 total_bytes += sz
@@ -519,7 +585,9 @@ def run_verify_latest(
     clean_db = db_prefix.strip("/")
     manifest_bytes, _ = client.get_bytes(f"{clean_db}/latest.json")
     manifest = json.loads(manifest_bytes.decode("utf-8"))
-    key = manifest["key"]
+    key = str(manifest["key"])
+    if not key.startswith(f"{clean_db}/") or ".." in Path(key).parts:
+        raise RuntimeError(f"Unsafe DB backup key outside prefix '{clean_db}/': {key}")
 
     gz_data, headers = client.get_bytes(key)
     actual_gz_sha = hashlib.sha256(gz_data).hexdigest()
@@ -534,7 +602,9 @@ def run_verify_latest(
         raw_bytes = gzip.decompress(gz_data)
         actual_raw_sha = hashlib.sha256(raw_bytes).hexdigest()
         if actual_raw_sha != manifest["raw_sha256"]:
-            raise RuntimeError(f"Restored SQLite SHA-256 mismatch: expected {manifest['raw_sha256']}, got {actual_raw_sha}")
+            raise RuntimeError(
+                f"Restored SQLite SHA-256 mismatch: expected {manifest['raw_sha256']}, got {actual_raw_sha}"
+            )
         restored.write_bytes(raw_bytes)
 
         conn = sqlite3.connect(str(restored))
@@ -562,23 +632,31 @@ def run_verify_latest(
         "email_delivery_logs": counts.get("email_delivery_logs"),
     }
 
-    # Also verify media backup manifest & spot-check objects if present in R2
+    # Verify media backup manifest & spot-check objects safely within `media_root`.
     clean_media = media_prefix.strip("/")
+    media_root_resolved = media_root.resolve() if media_root is not None else None
     try:
         m_bytes, _ = client.get_bytes(f"{clean_media}/latest.json")
         m_manifest = json.loads(m_bytes.decode("utf-8"))
         spot_checked = 0
         for sk in list(m_manifest.get("sample_keys") or [])[:3]:
-            obj_bytes, obj_hdrs = client.get_bytes(sk)
+            sk_str = str(sk)
+            if not sk_str.startswith(f"{clean_media}/"):
+                raise RuntimeError(f"Unsafe media sample key outside prefix: {sk_str}")
+            obj_bytes, obj_hdrs = client.get_bytes(sk_str)
             md5_actual = hashlib.md5(obj_bytes).hexdigest()
             meta_md5 = (obj_hdrs.get("x-amz-meta-md5") or "").lower()
             if meta_md5 and meta_md5 != md5_actual:
-                raise RuntimeError(f"Media MD5 mismatch for {sk}: {meta_md5} != {md5_actual}")
-            if media_root is not None:
-                rel = sk.removeprefix(f"{clean_media}/")
-                local_fp = media_root / rel
+                raise RuntimeError(f"Media MD5 mismatch for {sk_str}: {meta_md5} != {md5_actual}")
+            if media_root_resolved is not None:
+                rel = sk_str.removeprefix(f"{clean_media}/").lstrip("/")
+                local_fp = (media_root_resolved / rel).resolve()
+                try:
+                    local_fp.relative_to(media_root_resolved)
+                except ValueError as exc:
+                    raise RuntimeError(f"Unsafe sample key escaping media_root: {sk_str}") from exc
                 if local_fp.is_file() and _file_md5_hex(local_fp) != md5_actual:
-                    raise RuntimeError(f"Media R2 vs local mismatch for {sk}")
+                    raise RuntimeError(f"Media R2 vs local mismatch for {sk_str}")
             spot_checked += 1
         result["media_verified"] = True
         result["media_total_files"] = m_manifest.get("total_local_files")
@@ -609,7 +687,7 @@ def main() -> int:
     )
     db_prefix = os.environ.get("R2_PREFIX", "backups/sqlite").strip() or "backups/sqlite"
     media_prefix = os.environ.get("R2_MEDIA_PREFIX", "backups/media").strip() or "backups/media"
-    media_root = Path(os.environ.get("QMART_MEDIA_DIR", "/opt/qmart/server/data/uploads"))
+    media_root = Path(os.environ.get("QMART_MEDIA_DIR", str(DEFAULT_DATA_DIR / "uploads"))).resolve()
 
     if args.verify_latest:
         res = run_verify_latest(client, db_prefix, media_prefix, media_root=media_root)
@@ -618,7 +696,7 @@ def main() -> int:
 
     out: dict[str, object] = {}
     if not args.media_only:
-        db_path = Path(os.environ.get("QMART_DB_PATH", "/opt/qmart/server/data/qmart.db"))
+        db_path = Path(os.environ.get("QMART_DB_PATH", str(DEFAULT_DATA_DIR / "qmart.db"))).resolve()
         retention_days = max(1, int(os.environ.get("R2_RETENTION_DAYS", "30")))
         min_keep = max(1, int(os.environ.get("R2_MIN_KEEP", "12")))
         out["sqlite"] = run_backup(client, db_path, db_prefix, retention_days, min_keep)

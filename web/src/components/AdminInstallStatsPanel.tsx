@@ -1,5 +1,16 @@
 "use client";
 
+/**
+ * Qmart Open Core — Privacy-Preserving Client Install & Activity Dashboard (`AdminInstallStatsPanel`).
+ *
+ * Privacy & Architecture Notes:
+ * - Displays aggregate opt-in client heartbeat counts (`total_unique_devices`, `active_today/7d/30d`,
+ *   device form-factor breakdown, version distribution, 14-day daily trend, and country-level counts)
+ *   backed by `GET /api/v1/admin/stats/installs`.
+ * - Renders only masked `client_id` values and non-personal 2-letter ISO region codes; raw visitor
+ *   browsing IPs are never collected and optional telemetry IPs auto-purge after 7 days server-side.
+ */
+
 import React, { useEffect, useMemo, useState } from "react";
 import { AdminInstallStats, apiFetch } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
@@ -45,21 +56,27 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
     return code;
   };
 
-  const load = async () => {
+  const load = async (isCancelled?: () => boolean) => {
     setLoading(true);
     setErrorText(null);
     try {
       const data = await apiFetch<AdminInstallStats>("/api/v1/admin/stats/installs", {}, token);
+      if (isCancelled?.()) return;
       setStats(data);
     } catch (err) {
+      if (isCancelled?.()) return;
       setErrorText(err instanceof Error ? err.message : ct("加载装机量统计失败"));
     } finally {
-      setLoading(false);
+      if (!isCancelled?.()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    load();
+    let cancelled = false;
+    load(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -78,7 +95,7 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
       <div className="panel">
         <div className="panel-body">
           <div className="alert alert-error">{errorText}</div>
-          <button type="button" className="button" onClick={load}>
+          <button type="button" className="button" onClick={() => load()}>
             {ct("重新加载")}
           </button>
         </div>
@@ -126,7 +143,7 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
         <div className="stat-card">
           <div className="stat-top"><span>{ct("Qmart Release 累计下载")}</span></div>
           <strong>{formatNumber(stats.qmart_github_downloads)}</strong>
-          <div className="stat-meta">{ct("GitHub llnode/qmart 各版本总下载")}</div>
+          <div className="stat-meta">{ct("GitHub llnode/qmart-open-core 各版本总下载")}</div>
         </div>
         <div className="stat-card">
           <div className="stat-top"><span>{ct("覆盖国家 / 地区")}</span></div>
@@ -134,9 +151,9 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
           <div className="stat-meta">{ct("基于终端 IP 统计的国家与地区数")}</div>
         </div>
         <div className="stat-card">
-          <div className="stat-top"><span>{ct("商店应用总分发安装")}</span></div>
+          <div className="stat-top"><span>{ct("目录应用累计获取")}</span></div>
           <strong>{formatNumber(stats.store_total_app_downloads)}</strong>
-          <div className="stat-meta">{ct("商店内全部上架应用累计下载安装")}</div>
+          <div className="stat-meta">{ct("商店目录内全部已上架应用累计官方跳转与已签名包获取")}</div>
         </div>
       </div>
 
@@ -147,63 +164,69 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
             <h2>{ct("近 14 天新增装机与活跃趋势")}</h2>
             <p>{ct("深蓝色为当日活跃设备数，浅蓝色为当日首次上报装机设备数（按北京时间自然日统计）")}</p>
           </div>
-          <button type="button" className="button" disabled={loading} onClick={load}>
+          <button type="button" className="button" disabled={loading} onClick={() => load()}>
             <AxIcon name="refresh" size={14} />
             {loading ? ct("刷新中...") : ct("刷新统计")}
           </button>
         </div>
         <div className="panel-body">
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: `repeat(${stats.daily_trend_14d.length}, minmax(0, 1fr))`,
-              gap: 8,
-              alignItems: "end",
-              height: 156,
-              paddingTop: 12,
-            }}
-          >
-            {stats.daily_trend_14d.map((item) => {
-              const activeH = Math.max(4, Math.round((item.active_devices / maxTrend) * 108));
-              const newH = Math.max(item.new_installs > 0 ? 4 : 0, Math.round((item.new_installs / maxTrend) * 108));
-              return (
-                <div
-                  key={item.date}
-                  title={ct("{date} · 活跃 {active} / 新增 {added}", {
-                    date: item.date,
-                    active: formatNumber(item.active_devices),
-                    added: formatNumber(item.new_installs),
-                  })}
-                  style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}
-                >
-                  <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 600 }}>
-                    {item.active_devices > 0 ? formatNumber(item.active_devices) : ""}
-                  </span>
-                  <div style={{ display: "flex", alignItems: "flex-end", gap: 3, height: 112 }}>
-                    <div
-                      style={{
-                        width: 10,
-                        height: activeH,
-                        borderRadius: "4px 4px 2px 2px",
-                        background: "var(--blue)",
-                        opacity: item.active_devices > 0 ? 0.92 : 0.16,
-                      }}
-                    />
-                    <div
-                      style={{
-                        width: 8,
-                        height: newH || 2,
-                        borderRadius: "4px 4px 2px 2px",
-                        background: "#38bdf8",
-                        opacity: item.new_installs > 0 ? 0.92 : 0.14,
-                      }}
-                    />
+          {stats.daily_trend_14d.length === 0 ? (
+            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
+              {ct("暂无近 14 天趋势数据")}
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${Math.max(1, stats.daily_trend_14d.length)}, minmax(0, 1fr))`,
+                gap: 8,
+                alignItems: "end",
+                height: 156,
+                paddingTop: 12,
+              }}
+            >
+              {stats.daily_trend_14d.map((item) => {
+                const activeH = Math.max(4, Math.round((item.active_devices / maxTrend) * 108));
+                const newH = Math.max(item.new_installs > 0 ? 4 : 0, Math.round((item.new_installs / maxTrend) * 108));
+                return (
+                  <div
+                    key={item.date}
+                    title={ct("{date} · 活跃 {active} / 新增 {added}", {
+                      date: item.date,
+                      active: formatNumber(item.active_devices),
+                      added: formatNumber(item.new_installs),
+                    })}
+                    style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}
+                  >
+                    <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 600 }}>
+                      {item.active_devices > 0 ? formatNumber(item.active_devices) : ""}
+                    </span>
+                    <div style={{ display: "flex", alignItems: "flex-end", gap: 3, height: 112 }}>
+                      <div
+                        style={{
+                          width: 10,
+                          height: activeH,
+                          borderRadius: "4px 4px 2px 2px",
+                          background: "var(--blue)",
+                          opacity: item.active_devices > 0 ? 0.92 : 0.16,
+                        }}
+                      />
+                      <div
+                        style={{
+                          width: 8,
+                          height: newH || 2,
+                          borderRadius: "4px 4px 2px 2px",
+                          background: "#38bdf8",
+                          opacity: item.new_installs > 0 ? 0.92 : 0.14,
+                        }}
+                      />
+                    </div>
+                    <span style={{ fontSize: 10, color: "var(--faint)" }}>{item.date.slice(5)}</span>
                   </div>
-                  <span style={{ fontSize: 10, color: "var(--faint)" }}>{item.date.slice(5)}</span>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -321,7 +344,7 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
           <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1 }}>
             {stats.by_version.length === 0 ? (
               <div style={{ color: "var(--muted)", fontSize: 13, padding: "12px 0" }}>
-                {ct("暂无客户端版本上报记录（Qmart v0.2.4 起自动上报匿名启动心跳）。")}
+                {ct("暂无客户端版本上报记录（Qmart Open Core 客户端启动时自动上报匿名心跳）。")}
               </div>
             ) : (
               stats.by_version.map((item) => {
@@ -348,7 +371,7 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
         <div className="panel-header">
           <div>
             <h2>{ct("最近活跃设备 ({count})", { count: formatNumber(stats.recent_devices.length) })}</h2>
-            <p>{ct("记录匿名随机设备标识、终端 IP 及国家/地区分布，用于装机与地域统计")}（终端 IP 满 7 天自动脱敏清空，仅长期保留国家代码）</p>
+            <p>{ct("记录匿名随机设备标识、终端 IP 及国家/地区分布，用于装机与地域统计（终端 IP 满 7 天自动脱敏清空，仅长期保留国家代码）")}</p>
           </div>
         </div>
         <div className="table-wrap">
@@ -371,12 +394,12 @@ export default function AdminInstallStatsPanel({ token }: { token: string }) {
               {stats.recent_devices.length === 0 ? (
                 <tr>
                   <td colSpan={10} style={{ textAlign: "center", padding: 32, color: "var(--muted)" }}>
-                    {ct("暂无客户端心跳记录，设备打开 Qmart v0.2.4 后将自动计入实时装机量。")}
+                    {ct("暂无客户端心跳记录，设备启动 Qmart Open Core 客户端后将自动计入实时装机量。")}
                   </td>
                 </tr>
               ) : (
-                stats.recent_devices.map((d) => (
-                  <tr key={d.client_id_masked}>
+                stats.recent_devices.map((d, idx) => (
+                  <tr key={`${d.client_id_masked}-${d.first_seen_at}-${idx}`}>
                     <td style={{ fontFamily: "monospace", fontSize: 12 }}>{d.client_id_masked}</td>
                     <td style={{ whiteSpace: "nowrap", fontSize: 12.5 }}>
                       <span style={{ marginRight: 5 }}>{countryFlag(d.country_code)}</span>

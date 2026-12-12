@@ -1,12 +1,26 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+/**
+ * Qmart Open Core — 3-Step Application Listing & Curation Wizard (`AppListingWizard`).
+ *
+ * Workflow & RBAC Invariants:
+ * - Step 1: Import from GitHub Releases or upload a HarmonyOS / OpenHarmony `.hap`/`.app`/`.hsp`/`.zip`
+ *   package to extract `bundleName`, permissions, version, and icon, plus configure regional Huawei
+ *   AppGallery / AppTest URLs (validated against `GLOBAL|ALL|OVERSEAS|ISO-2` before submit).
+ * - Step 2: Manage custom/auto-generated hero covers, 3-device screenshots (Phone/Tablet/PC), and video.
+ * - Step 3: Developers submit for review (`POST /developer/apps/{id}/submit`); Staff (`isStaff || isAdmin`)
+ *   publish directly (`POST /admin/apps/{id}/publish`), while `auto_publish_github` (trusted source toggle)
+ *   is strictly gated on `isAdmin` so Community Volunteers never trigger HTTP 403.
+ */
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiFetch,
   AppDetail,
   DeviceType,
   formatBytes,
   mediaUrl,
+  parseAndValidateRegions,
   VideoDeviceType,
 } from "@/lib/api";
 import {
@@ -30,14 +44,28 @@ const CATEGORY_VALUES = [
   "游戏",
 ] as const;
 
+const normalizeRegionsCsv = (regions?: string[] | null): string =>
+  (regions || [])
+    .map((r) => r.trim().toUpperCase())
+    .filter(Boolean)
+    .join(",");
+
 interface Props {
   token: string;
   isAdmin?: boolean;
+  isStaff?: boolean;
   initialApp?: AppDetail | null;
-  onChanged: (app: AppDetail) => void;
+  onChanged?: (app: AppDetail) => void;
 }
 
-export default function AppListingWizard({ token, isAdmin = false, initialApp = null, onChanged }: Props) {
+export default function AppListingWizard({
+  token,
+  isAdmin = false,
+  isStaff = false,
+  initialApp = null,
+  onChanged,
+}: Props) {
+  const canStaffPublish = Boolean(isAdmin || isStaff);
   const { ct, tCategory, tDevice, formatNumber } = useConsoleI18n();
 
   const categoryOptions: SelectOption[] = CATEGORY_VALUES.map((c) => ({
@@ -78,6 +106,12 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
   const [category, setCategory] = useState<string>(initialApp?.category || CATEGORY_VALUES[0]);
   const [step1AppGalleryUrl, setStep1AppGalleryUrl] = useState(initialApp?.appgallery_url || "");
   const [step1AppTestUrl, setStep1AppTestUrl] = useState(initialApp?.apptest_url || "");
+  const [step1AppGalleryRegions, setStep1AppGalleryRegions] = useState(
+    normalizeRegionsCsv(initialApp?.appgallery_regions)
+  );
+  const [step1AppTestRegions, setStep1AppTestRegions] = useState(
+    normalizeRegionsCsv(initialApp?.apptest_regions)
+  );
 
   // Step 1 Manual package upload mode
   const [manualFile, setManualFile] = useState<File | null>(null);
@@ -93,53 +127,175 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
   const [editCategory, setEditCategory] = useState<string>(initialApp?.category || CATEGORY_VALUES[0]);
   const [editAppGalleryUrl, setEditAppGalleryUrl] = useState(initialApp?.appgallery_url || "");
   const [editAppTestUrl, setEditAppTestUrl] = useState(initialApp?.apptest_url || "");
+  const [editAppGalleryRegions, setEditAppGalleryRegions] = useState(
+    normalizeRegionsCsv(initialApp?.appgallery_regions)
+  );
+  const [editAppTestRegions, setEditAppTestRegions] = useState(
+    normalizeRegionsCsv(initialApp?.apptest_regions)
+  );
 
   // Step 2 Media
   const [imgDevice, setImgDevice] = useState<DeviceType>("phone");
   const [vidDevice, setVidDevice] = useState<VideoDeviceType>("universal");
 
-  // Step 3 Admin publish options
-  const [publishFeatured, setPublishFeatured] = useState(false);
+  // Step 3 Staff/Admin publish options
+  const [publishFeatured, setPublishFeatured] = useState(Boolean(initialApp?.is_featured));
   const [trustedAutoPublish, setTrustedAutoPublish] = useState(initialApp?.auto_publish_github || false);
+  const prevInitialAppRef = useRef<typeof initialApp>(null);
+
+  const validateRegionsPair = (agRaw: string, atRaw: string): { ag: string[]; at: string[] } | null => {
+    const agCheck = parseAndValidateRegions(agRaw);
+    const atCheck = parseAndValidateRegions(atRaw);
+    const invalidTokens = Array.from(new Set([...agCheck.invalid, ...atCheck.invalid]));
+    if (invalidTokens.length > 0) {
+      setMsg({
+        type: "error",
+        text: ct("区域代码无效：{tokens}（仅支持 GLOBAL / ALL / OVERSEAS 或 2 位 ISO 国家码，不含 XX/T1）", {
+          tokens: invalidTokens.join(", "),
+        }),
+      });
+      return null;
+    }
+    return { ag: agCheck.regions, at: atCheck.regions };
+  };
+
+  const syncServerFieldsDiff = useCallback((next: AppDetail, prev: AppDetail | null, switchedApp: boolean) => {
+    const nextName = next.name || "";
+    const prevName = prev?.name || "";
+    if (switchedApp || nextName !== prevName) {
+      setEditName(nextName);
+    }
+    const nextSubtitle = next.subtitle || "";
+    const prevSubtitle = prev?.subtitle || "";
+    if (switchedApp || nextSubtitle !== prevSubtitle) {
+      setEditSubtitle(nextSubtitle);
+    }
+    const nextDesc = next.description || "";
+    const prevDesc = prev?.description || "";
+    if (switchedApp || nextDesc !== prevDesc) {
+      setEditDesc(nextDesc);
+    }
+    const nextCategory = next.category || CATEGORY_VALUES[0];
+    const prevCategory = prev?.category || CATEGORY_VALUES[0];
+    if (switchedApp || nextCategory !== prevCategory) {
+      setEditCategory(nextCategory);
+      setCategory(nextCategory);
+    }
+    const nextAgUrl = next.appgallery_url || "";
+    const prevAgUrl = prev?.appgallery_url || "";
+    if (switchedApp || nextAgUrl !== prevAgUrl) {
+      setEditAppGalleryUrl(nextAgUrl);
+      setStep1AppGalleryUrl(nextAgUrl);
+    }
+    const nextAtUrl = next.apptest_url || "";
+    const prevAtUrl = prev?.apptest_url || "";
+    if (switchedApp || nextAtUrl !== prevAtUrl) {
+      setEditAppTestUrl(nextAtUrl);
+      setStep1AppTestUrl(nextAtUrl);
+    }
+    const nextAgRegions = normalizeRegionsCsv(next.appgallery_regions);
+    const prevAgRegions = normalizeRegionsCsv(prev?.appgallery_regions);
+    if (switchedApp || nextAgRegions !== prevAgRegions) {
+      setEditAppGalleryRegions(nextAgRegions);
+      setStep1AppGalleryRegions(nextAgRegions);
+    }
+    const nextAtRegions = normalizeRegionsCsv(next.apptest_regions);
+    const prevAtRegions = normalizeRegionsCsv(prev?.apptest_regions);
+    if (switchedApp || nextAtRegions !== prevAtRegions) {
+      setEditAppTestRegions(nextAtRegions);
+      setStep1AppTestRegions(nextAtRegions);
+    }
+    if (switchedApp || (next.github_repo || "") !== (prev?.github_repo || "")) {
+      setGithubRepo(next.github_repo || "");
+    }
+    if (switchedApp || (next.release_tag_prefix || "") !== (prev?.release_tag_prefix || "")) {
+      setReleaseTagPrefix(next.release_tag_prefix || "");
+    }
+    if (switchedApp || Boolean(next.include_prerelease) !== Boolean(prev?.include_prerelease)) {
+      setIncludePrerelease(Boolean(next.include_prerelease));
+    }
+    if (switchedApp || Boolean(next.is_featured) !== Boolean(prev?.is_featured)) {
+      setPublishFeatured(Boolean(next.is_featured));
+    }
+    if (switchedApp || Boolean(next.auto_publish_github) !== Boolean(prev?.auto_publish_github)) {
+      setTrustedAutoPublish(Boolean(next.auto_publish_github));
+    }
+  }, []);
+
+  const applyServerSnapshot = (next: AppDetail, forceSwitched = false) => {
+    const prevSnapshot = prevInitialAppRef.current ?? app;
+    const switchedApp = forceSwitched || !prevSnapshot || prevSnapshot.id !== next.id;
+    setApp(next);
+    syncServerFieldsDiff(next, prevSnapshot, switchedApp);
+    prevInitialAppRef.current = next;
+  };
 
   useEffect(() => {
+    const prev = prevInitialAppRef.current;
+
     setApp(initialApp);
     if (initialApp) {
-      setEditName(initialApp.name);
-      setEditSubtitle(initialApp.subtitle);
-      setEditDesc(initialApp.description);
-      setEditCategory(initialApp.category);
-      setEditAppGalleryUrl(initialApp.appgallery_url || "");
-      setEditAppTestUrl(initialApp.apptest_url || "");
-      setStep1AppGalleryUrl(initialApp.appgallery_url || "");
-      setStep1AppTestUrl(initialApp.apptest_url || "");
-      setCategory(initialApp.category);
-      setGithubRepo(initialApp.github_repo || "");
-      setReleaseTagPrefix(initialApp.release_tag_prefix || "");
-      setTrustedAutoPublish(Boolean(initialApp.auto_publish_github));
+      const switchedApp = !prev || prev.id !== initialApp.id;
+      if (switchedApp) {
+        setMsg(null);
+        setManualFile(null);
+        setManualName("");
+        setManualSubtitle("");
+        setManualDesc("");
+        setManualNotes("");
+      }
+      syncServerFieldsDiff(initialApp, prev, switchedApp);
+      prevInitialAppRef.current = initialApp;
+    } else {
+      // Reset wizard to Step 1 and clear all draft inputs when switching to a brand-new submission
+      prevInitialAppRef.current = null;
+      setStep(1);
+      setMsg(null);
+      setGithubRepo("");
+      setReleaseTagPrefix("");
+      setIncludePrerelease(false);
+      setCategory(CATEGORY_VALUES[0]);
+      setStep1AppGalleryUrl("");
+      setStep1AppTestUrl("");
+      setStep1AppGalleryRegions("");
+      setStep1AppTestRegions("");
+      setManualFile(null);
+      setManualName("");
+      setManualSubtitle("");
+      setManualDesc("");
+      setManualNotes("");
+      setEditName("");
+      setEditSubtitle("");
+      setEditDesc("");
+      setEditCategory(CATEGORY_VALUES[0]);
+      setEditAppGalleryUrl("");
+      setEditAppTestUrl("");
+      setEditAppGalleryRegions("");
+      setEditAppTestRegions("");
+      setPublishFeatured(false);
+      setTrustedAutoPublish(false);
     }
-  }, [initialApp]);
+  }, [initialApp, syncServerFieldsDiff]);
 
   const reloadApp = async (id: number) => {
-    const endpoint = isAdmin ? `/api/v1/admin/apps/${id}` : `/api/v1/developer/apps/${id}`;
-    const detail = await apiFetch<AppDetail>(endpoint, {}, token);
-    setApp(detail);
-    setEditName(detail.name);
-    setEditSubtitle(detail.subtitle);
-    setEditDesc(detail.description);
-    setEditCategory(detail.category);
-    setEditAppGalleryUrl(detail.appgallery_url || "");
-    setEditAppTestUrl(detail.apptest_url || "");
-    onChanged(detail);
-    return detail;
+    const endpoint = canStaffPublish ? `/api/v1/admin/apps/${id}` : `/api/v1/developer/apps/${id}`;
+    const fresh = await apiFetch<AppDetail>(endpoint, {}, token);
+    applyServerSnapshot(fresh);
+    onChanged?.(fresh);
+    return fresh;
   };
 
   const handleGitHubImport = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
+    const validated = validateRegionsPair(step1AppGalleryRegions, step1AppTestRegions);
+    if (!validated) return;
     setBusy(true);
     try {
-      const endpoint = isAdmin ? "/api/v1/admin/apps/import-github" : "/api/v1/developer/apps/import-github";
+      const endpoint = canStaffPublish ? "/api/v1/admin/apps/import-github" : "/api/v1/developer/apps/import-github";
+      const hasExistingApp = Boolean(app?.id);
+      const trimmedAgUrl = step1AppGalleryUrl.trim();
+      const trimmedAtUrl = step1AppTestUrl.trim();
       const created = await apiFetch<AppDetail>(
         endpoint,
         {
@@ -150,21 +306,37 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
             release_tag_prefix: releaseTagPrefix.trim() || null,
             category,
             include_prerelease: includePrerelease,
-            auto_publish_github: isAdmin ? trustedAutoPublish : false,
-            appgallery_url: step1AppGalleryUrl.trim() || null,
-            apptest_url: step1AppTestUrl.trim() || null,
+            ...(isAdmin ? { auto_publish_github: trustedAutoPublish } : {}),
+            ...(hasExistingApp
+              ? {
+                  appgallery_url: trimmedAgUrl,
+                  apptest_url: trimmedAtUrl,
+                  appgallery_regions: validated.ag,
+                  apptest_regions: validated.at,
+                }
+              : {
+                  ...(trimmedAgUrl ? { appgallery_url: trimmedAgUrl } : {}),
+                  ...(trimmedAtUrl ? { apptest_url: trimmedAtUrl } : {}),
+                  ...(validated.ag.length > 0 ? { appgallery_regions: validated.ag } : {}),
+                  ...(validated.at.length > 0 ? { apptest_regions: validated.at } : {}),
+                }),
           }),
         },
         token
       );
-      setApp(created);
-      setEditName(created.name);
-      setEditSubtitle(created.subtitle);
-      setEditDesc(created.description);
-      setEditCategory(created.category);
-      setEditAppGalleryUrl(created.appgallery_url || "");
-      setEditAppTestUrl(created.apptest_url || "");
-      onChanged(created);
+      applyServerSnapshot(created, !hasExistingApp);
+      setCategory(created.category || CATEGORY_VALUES[0]);
+      setStep1AppGalleryUrl(created.appgallery_url || "");
+      setStep1AppTestUrl(created.apptest_url || "");
+      setStep1AppGalleryRegions(normalizeRegionsCsv(created.appgallery_regions));
+      setStep1AppTestRegions(normalizeRegionsCsv(created.apptest_regions));
+      setGithubRepo(created.github_repo || "");
+      setReleaseTagPrefix(created.release_tag_prefix || "");
+      setIncludePrerelease(Boolean(created.include_prerelease));
+      if (isAdmin) {
+        setTrustedAutoPublish(Boolean(created.auto_publish_github));
+      }
+      onChanged?.(created);
       setMsg({
         type: "success",
         text: ct("已抓取 GitHub Release 并完成包体解析（包名 {bundle}，图标与 README 已自动填充）。", {
@@ -185,9 +357,16 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
       return;
     }
     setMsg(null);
+    const validated = validateRegionsPair(step1AppGalleryRegions, step1AppTestRegions);
+    if (!validated) return;
     setBusy(true);
     try {
       const fd = new FormData();
+      const hasExistingApp = Boolean(app?.id);
+      const trimmedAgUrl = step1AppGalleryUrl.trim();
+      const trimmedAtUrl = step1AppTestUrl.trim();
+      const agRegionsCsv = validated.ag.join(",");
+      const atRegionsCsv = validated.at.join(",");
       fd.append("file", manualFile);
       if (app?.id) fd.append("app_id", String(app.id));
       if (manualName.trim()) fd.append("name", manualName.trim());
@@ -195,23 +374,37 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
       if (manualDesc.trim()) fd.append("description", manualDesc.trim());
       fd.append("category", category);
       fd.append("release_notes", manualNotes.trim());
-      if (step1AppGalleryUrl.trim()) fd.append("appgallery_url", step1AppGalleryUrl.trim());
-      if (step1AppTestUrl.trim()) fd.append("apptest_url", step1AppTestUrl.trim());
+      if (hasExistingApp) {
+        // Explicit existing-app edit: always pass store URLs and region CSV strings so clearing resets them atomically
+        fd.append("appgallery_url", trimmedAgUrl);
+        fd.append("apptest_url", trimmedAtUrl);
+        fd.append("appgallery_regions", agRegionsCsv);
+        fd.append("apptest_regions", atRegionsCsv);
+      } else {
+        // Brand-new upload or staff Curate auto-attach without app_id: omit empty fields so existing developer URLs/regions are never wiped
+        if (trimmedAgUrl) fd.append("appgallery_url", trimmedAgUrl);
+        if (trimmedAtUrl) fd.append("apptest_url", trimmedAtUrl);
+        if (agRegionsCsv) fd.append("appgallery_regions", agRegionsCsv);
+        if (atRegionsCsv) fd.append("apptest_regions", atRegionsCsv);
+      }
 
       const created = await apiFetch<AppDetail>(
         "/api/v1/developer/apps/upload-package",
         { method: "POST", body: fd },
         token
       );
-      setApp(created);
-      setEditName(created.name);
-      setEditSubtitle(created.subtitle);
-      setEditDesc(created.description);
-      setEditCategory(created.category);
-      setEditAppGalleryUrl(created.appgallery_url || "");
-      setEditAppTestUrl(created.apptest_url || "");
+      applyServerSnapshot(created, !hasExistingApp);
+      setCategory(created.category || CATEGORY_VALUES[0]);
+      setStep1AppGalleryUrl(created.appgallery_url || "");
+      setStep1AppTestUrl(created.apptest_url || "");
+      setStep1AppGalleryRegions(normalizeRegionsCsv(created.appgallery_regions));
+      setStep1AppTestRegions(normalizeRegionsCsv(created.apptest_regions));
       setManualFile(null);
-      onChanged(created);
+      setManualName("");
+      setManualSubtitle("");
+      setManualDesc("");
+      setManualNotes("");
+      onChanged?.(created);
       setMsg({
         type: "success",
         text: ct("安装包解析完成（包名 {bundle}，版本 {version}）。", {
@@ -229,6 +422,8 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
   const handleSaveMetadata = async () => {
     if (!app) return;
     setMsg(null);
+    const validated = validateRegionsPair(editAppGalleryRegions, editAppTestRegions);
+    if (!validated) return;
     setBusy(true);
     try {
       const updated = await apiFetch<AppDetail>(
@@ -242,12 +437,22 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
             category: editCategory,
             appgallery_url: editAppGalleryUrl.trim() || null,
             apptest_url: editAppTestUrl.trim() || null,
+            appgallery_regions: validated.ag,
+            apptest_regions: validated.at,
           }),
         },
         token
       );
-      setApp(updated);
-      onChanged(updated);
+      applyServerSnapshot(updated);
+      setEditName(updated.name || "");
+      setEditSubtitle(updated.subtitle || "");
+      setEditDesc(updated.description || "");
+      setEditCategory(updated.category || CATEGORY_VALUES[0]);
+      setEditAppGalleryUrl(updated.appgallery_url || "");
+      setEditAppTestUrl(updated.apptest_url || "");
+      setEditAppGalleryRegions(normalizeRegionsCsv(updated.appgallery_regions));
+      setEditAppTestRegions(normalizeRegionsCsv(updated.apptest_regions));
+      onChanged?.(updated);
       setMsg({ type: "success", text: ct("应用资料已保存") });
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("保存失败") });
@@ -268,8 +473,8 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
         { method: "POST", body: fd },
         token
       );
-      setApp(updated);
-      onChanged(updated);
+      applyServerSnapshot(updated);
+      onChanged?.(updated);
       setMsg({ type: "success", text: ct("自定义应用图标已更新") });
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("图标上传失败") });
@@ -290,8 +495,8 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
         { method: "POST", body: fd },
         token
       );
-      setApp(updated);
-      onChanged(updated);
+      applyServerSnapshot(updated);
+      onChanged?.(updated);
       setMsg({ type: "success", text: ct("自定义详情页顶部背景图已上传") });
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("顶部背景图上传失败") });
@@ -310,8 +515,8 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
         { method: "POST" },
         token
       );
-      setApp(updated);
-      onChanged(updated);
+      applyServerSnapshot(updated);
+      onChanged?.(updated);
       setMsg({ type: "success", text: ct("已结合应用功能与图标配色重新生成顶部背景图") });
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("自动生成背景图失败") });
@@ -330,8 +535,8 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
         { method: "DELETE" },
         token
       );
-      setApp(updated);
-      onChanged(updated);
+      applyServerSnapshot(updated);
+      onChanged?.(updated);
       setMsg({ type: "success", text: ct("已清除自定义背景图并恢复系统自动生成") });
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("恢复自动背景图失败") });
@@ -344,18 +549,26 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
     if (!app || !files.length) return;
     setMsg(null);
     setBusy(true);
+    let uploadedAny = false;
     try {
       for (const file of Array.from(files)) {
         const fd = new FormData();
         fd.append("device_type", imgDevice);
         fd.append("file", file);
         await apiFetch(`/api/v1/developer/apps/${app.id}/media/image`, { method: "POST", body: fd }, token);
+        uploadedAny = true;
       }
-      await reloadApp(app.id);
       setMsg({ type: "success", text: ct("截图已通过分辨率校验并上传") });
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("截图上传失败") });
     } finally {
+      if (uploadedAny) {
+        try {
+          await reloadApp(app.id);
+        } catch {
+          // ignore secondary reload error when primary error is already displayed
+        }
+      }
       setBusy(false);
     }
   };
@@ -379,9 +592,17 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
   };
 
   const handleDeleteMedia = async (mediaId: number) => {
-    if (!app) return;
-    await apiFetch(`/api/v1/developer/apps/${app.id}/media/${mediaId}`, { method: "DELETE" }, token);
-    await reloadApp(app.id);
+    if (!app || busy) return;
+    setMsg(null);
+    setBusy(true);
+    try {
+      await apiFetch(`/api/v1/developer/apps/${app.id}/media/${mediaId}`, { method: "DELETE" }, token);
+      await reloadApp(app.id);
+    } catch (err) {
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("删除媒体失败") });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSubmitOrPublish = async () => {
@@ -389,21 +610,29 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
     setMsg(null);
     setBusy(true);
     try {
-      if (isAdmin) {
+      if (canStaffPublish) {
+        const publishBody: Record<string, unknown> = {
+          is_featured: publishFeatured,
+          featured_rank: publishFeatured ? 10 : 100,
+        };
+        // Only super admins may configure trusted GitHub auto-publish; volunteers omit this field
+        if (isAdmin) {
+          publishBody.auto_publish_github = trustedAutoPublish;
+        }
         const published = await apiFetch<AppDetail>(
           `/api/v1/admin/apps/${app.id}/publish`,
           {
             method: "POST",
-            body: JSON.stringify({
-              is_featured: publishFeatured,
-              featured_rank: publishFeatured ? 10 : 100,
-              auto_publish_github: trustedAutoPublish,
-            }),
+            body: JSON.stringify(publishBody),
           },
           token
         );
-        setApp(published);
-        onChanged(published);
+        applyServerSnapshot(published);
+        setPublishFeatured(Boolean(published.is_featured));
+        if (isAdmin) {
+          setTrustedAutoPublish(Boolean(published.auto_publish_github));
+        }
+        onChanged?.(published);
         setMsg({ type: "success", text: ct("应用「{name}」已正式发布到 Qmart 应用商店！", { name: published.name }) });
       } else {
         const submitted = await apiFetch<AppDetail>(
@@ -411,8 +640,8 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
           { method: "POST" },
           token
         );
-        setApp(submitted);
-        onChanged(submitted);
+        applyServerSnapshot(submitted);
+        onChanged?.(submitted);
         setMsg({ type: "success", text: ct("已提交至管理员审核队列，审核通过后将立即上线！") });
       }
     } catch (err) {
@@ -438,7 +667,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
           {[
             { n: 1 as const, title: ct("1. 来源与包体解析"), desc: ct("GitHub 抓取或上传 HAP/APP/ZIP") },
             { n: 2 as const, title: ct("2. 三端截图与视频"), desc: ct("手机 / 平板 / PC 各最多 10 张图") },
-            { n: 3 as const, title: isAdmin ? ct("3. 核验并发布上架") : ct("3. 提交管理员审核"), desc: ct("检查完整性并上架开放") },
+            { n: 3 as const, title: canStaffPublish ? ct("3. 核验并发布上架") : ct("3. 提交管理员审核"), desc: ct("检查完整性并上架开放") },
           ].map((item) => (
             <button
               key={item.n}
@@ -464,7 +693,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
         </div>
       </div>
 
-      {isAdmin && app && (
+      {canStaffPublish && app && (
         <div
           style={{
             padding: "10px 14px",
@@ -544,7 +773,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
                     <label>{ct("应用分类")}</label>
                     <AxSelect value={category} options={categoryOptions} onChange={setCategory} />
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
                     <div className="field">
                       <label>{ct("华为应用市场 AppGallery 链接（可选）")}</label>
                       <input
@@ -561,6 +790,24 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
                         value={step1AppTestUrl}
                         onChange={(e) => setStep1AppTestUrl(e.target.value)}
                         placeholder="https://appgallery.huawei.com/apptest/..."
+                      />
+                    </div>
+                    <div className="field">
+                      <label>{ct("AppGallery 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
+                      <input
+                        className="input"
+                        value={step1AppGalleryRegions}
+                        onChange={(e) => setStep1AppGalleryRegions(e.target.value)}
+                        placeholder="GLOBAL / CN / OVERSEAS / CN,HK,SG"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>{ct("AppTest 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
+                      <input
+                        className="input"
+                        value={step1AppTestRegions}
+                        onChange={(e) => setStep1AppTestRegions(e.target.value)}
+                        placeholder="GLOBAL / CN / OVERSEAS"
                       />
                     </div>
                   </div>
@@ -625,7 +872,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
                     <label>{ct("版本更新日志")}</label>
                     <textarea className="textarea" rows={2} value={manualNotes} onChange={(e) => setManualNotes(e.target.value)} placeholder={ct("本版本新增功能与修复说明")} />
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
                     <div className="field">
                       <label>{ct("华为应用市场 AppGallery 链接（可选）")}</label>
                       <input
@@ -642,6 +889,24 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
                         value={step1AppTestUrl}
                         onChange={(e) => setStep1AppTestUrl(e.target.value)}
                         placeholder="https://appgallery.huawei.com/apptest/..."
+                      />
+                    </div>
+                    <div className="field">
+                      <label>{ct("AppGallery 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
+                      <input
+                        className="input"
+                        value={step1AppGalleryRegions}
+                        onChange={(e) => setStep1AppGalleryRegions(e.target.value)}
+                        placeholder="GLOBAL / CN / OVERSEAS / CN,HK,SG"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>{ct("AppTest 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
+                      <input
+                        className="input"
+                        value={step1AppTestRegions}
+                        onChange={(e) => setStep1AppTestRegions(e.target.value)}
+                        placeholder="GLOBAL / CN / OVERSEAS"
                       />
                     </div>
                   </div>
@@ -727,7 +992,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
                   <label>{ct("应用说明（GitHub 导入时已自动拉取 README，可编辑）")}</label>
                   <textarea className="textarea" rows={5} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} />
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
                   <div className="field">
                     <label>{ct("华为应用市场 AppGallery 链接（可选，支持详情页一键跳转）")}</label>
                     <input
@@ -744,6 +1009,24 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
                       value={editAppTestUrl}
                       onChange={(e) => setEditAppTestUrl(e.target.value)}
                       placeholder="https://appgallery.huawei.com/apptest/..."
+                    />
+                  </div>
+                  <div className="field">
+                    <label>{ct("AppGallery 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
+                    <input
+                      className="input"
+                      value={editAppGalleryRegions}
+                      onChange={(e) => setEditAppGalleryRegions(e.target.value)}
+                      placeholder="GLOBAL / CN / OVERSEAS / CN,HK,SG"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>{ct("AppTest 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
+                    <input
+                      className="input"
+                      value={editAppTestRegions}
+                      onChange={(e) => setEditAppTestRegions(e.target.value)}
+                      placeholder="GLOBAL / CN / OVERSEAS"
                     />
                   </div>
                 </div>
@@ -921,7 +1204,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
             <div>
               <h2>{ct("Step 3 · 上架前完整性检查")}</h2>
               <p>
-                {isAdmin
+                {canStaffPublish
                   ? ct("核验通过后即可直接发布至 Qmart 商店")
                   : ct("核验通过后即可提交至管理员审核，通过后公开上架")}
               </p>
@@ -959,7 +1242,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
               </div>
             </div>
 
-            {isAdmin && (
+            {canStaffPublish && (
               <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
                 <AxSwitch
                   checked={publishFeatured}
@@ -967,7 +1250,7 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
                   label={ct("设为首页精选推荐")}
                   description={ct("置顶展示在 Qmart 应用商店首页")}
                 />
-                {app.github_repo && (
+                {isAdmin && app.github_repo && (
                   <AxSwitch
                     checked={trustedAutoPublish}
                     onChange={setTrustedAutoPublish}
@@ -985,10 +1268,10 @@ export default function AppListingWizard({ token, isAdmin = false, initialApp = 
               <button
                 type="button"
                 className="button button-primary"
-                disabled={busy || app.releases.length === 0 || (!isAdmin && totalImages === 0)}
+                disabled={busy || app.releases.length === 0 || (!canStaffPublish && totalImages === 0)}
                 onClick={handleSubmitOrPublish}
               >
-                {busy ? ct("处理中...") : isAdmin ? ct("立即发布到 Qmart 商店") : ct("提交管理员审核上架")}
+                {busy ? ct("处理中...") : canStaffPublish ? ct("立即发布到 Qmart 商店") : ct("提交管理员审核上架")}
               </button>
             </div>
           </div>

@@ -1,10 +1,15 @@
-"""Tailored App Detail top background image generator for Qmart.
+"""Tailored App Detail top background image generator for Qmart Open Core.
 
 Generates crisp 1280x720 widescreen editorial backdrops combining:
 1. Real multi-hue color harmony extracted from the app's icon + theme_color
 2. Semantic/functional visual motifs inferred from the app's category, name, subtitle, and description
 3. Layered Apple/HarmonyOS liquid-glass geometry, smooth aurora meshes, micro-grain anti-banding,
    and a clean lower luminance zone so app header icons, titles, and badges remain crisp.
+
+Security invariant:
+- `remove_stored_media_file(media_url, expected_app_id=...)` enforces strict per-app
+  path containment under `STORAGE_DIR/apps/<expected_app_id>/hero/` so a crafted or
+  reused `hero_cover_url` on one app can never delete another app's media on disk.
 """
 from __future__ import annotations
 
@@ -968,18 +973,36 @@ def save_hero_cover_bytes(app_id: int, raw: bytes, ext: str = ".jpg") -> str:
     return f"/media/{rel_path.as_posix()}"
 
 
-def remove_stored_media_file(media_url: str | None) -> None:
-    """Safely unlink an old stored /media/ file inside STORAGE_DIR (only under apps/{id}/hero/)."""
+def remove_stored_media_file(
+    media_url: str | None,
+    expected_app_id: int | None = None,
+) -> None:
+    """Safely unlink an old stored /media/ file inside STORAGE_DIR (only under apps/{id}/hero/).
+
+    Security invariant (A2-03): When `expected_app_id` is supplied, the resolved
+    filesystem path MUST sit strictly inside `STORAGE_DIR/apps/<expected_app_id>/hero/`.
+    This prevents cross-app file deletion even if a stale or spoofed `/media/apps/...`
+    URL were ever persisted on a different AppListing.
+    """
     if not media_url or not media_url.startswith("/media/apps/") or "/hero/" not in media_url:
         return
     rel = media_url.removeprefix("/media/").lstrip("/")
-    if ".." in rel:
+    if not rel or ".." in rel:
         return
-    target = (_config.STORAGE_DIR / rel).resolve()
+    storage_root = _config.STORAGE_DIR.resolve()
+    target = (storage_root / rel).resolve()
     try:
-        target.relative_to(_config.STORAGE_DIR.resolve())
+        target.relative_to(storage_root)
     except ValueError:
         return
+    if expected_app_id is not None:
+        expected_dir = (storage_root / "apps" / str(int(expected_app_id)) / "hero").resolve()
+        try:
+            rel_to_hero = target.relative_to(expected_dir)
+        except ValueError:
+            return
+        if not rel_to_hero.parts:
+            return
     if target.is_file():
         target.unlink(missing_ok=True)
 
@@ -998,10 +1021,17 @@ def ensure_app_hero_cover(
         if app.hero_cover_source in {"custom", "ai"} and app.hero_cover_url:
             return False
         if app.hero_cover_url and app.hero_cover_source == "generated":
-            # Verify the file actually exists on disk
+            # Verify the file actually exists on disk inside STORAGE_DIR
             rel = app.hero_cover_url.removeprefix("/media/").lstrip("/")
-            if app.hero_cover_url.startswith("/media/") and (_config.STORAGE_DIR / rel).is_file():
-                return False
+            if app.hero_cover_url.startswith("/media/") and ".." not in rel:
+                storage_root = _config.STORAGE_DIR.resolve()
+                candidate = (storage_root / rel).resolve()
+                try:
+                    candidate.relative_to(storage_root)
+                    if candidate.is_file():
+                        return False
+                except ValueError:
+                    pass
 
     raw_icon = icon_bytes if icon_bytes is not None else _resolve_local_icon_bytes(app.icon_url)
     jpeg_bytes, _domain, resolved_theme = render_app_hero_cover_bytes(
@@ -1020,5 +1050,5 @@ def ensure_app_hero_cover(
     if resolved_theme and (not app.theme_color or app.theme_color.upper() == "#0A59F7"):
         app.theme_color = resolved_theme
     if old_url and old_url != app.hero_cover_url:
-        remove_stored_media_file(old_url)
+        remove_stored_media_file(old_url, expected_app_id=app.id)
     return True

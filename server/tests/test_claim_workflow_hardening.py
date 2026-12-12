@@ -9,7 +9,7 @@ from sqlalchemy import select
 from qmart.auth import hash_password
 from qmart.database import SessionLocal
 from qmart.email_service import get_or_init_email_settings
-from qmart.models import AppListing, EmailDeliveryLog, User
+from qmart.models import AppClaimRequest, AppListing, EmailDeliveryLog, User
 from tests.test_api import client as api_client  # noqa: F401
 
 
@@ -59,6 +59,7 @@ def _seed_users_and_apps():
             subtitle="鸿蒙效率工具",
             description="闭源效率应用",
             category="效率工具",
+            appgallery_url="https://appgallery.huawei.com/app/detail?id=com.closedtool.hmos",
             developer_name_override="OriginalStudio",
             is_curated=True,
             status="published",
@@ -72,6 +73,7 @@ def _seed_users_and_apps():
             description="Open source HarmonyOS tool",
             category="效率工具",
             github_repo="oss-org/osstool",
+            appgallery_url="https://appgallery.huawei.com/app/detail?id=io.osstool.app",
             is_curated=True,
             status="published",
         )
@@ -219,8 +221,14 @@ def test_manual_claim_official_email_confirm_needs_info_role_guard_and_revoke(ap
         assert sbody["email_sent"] is True
         assert sbody["delivery_status"] == "sent"
         assert sbody["claim"]["official_confirm_status"] == "sent"
+        # Security invariant: raw bearer confirmation link is NEVER leaked to volunteers or on email success
+        assert sbody["confirm_url"] == ""
         assert mock_send.call_count == 1
-        confirm_token = sbody["confirm_url"].rstrip("/").split("/")[-1]
+        with SessionLocal() as db:
+            claim1_row = db.get(AppClaimRequest, claim1_id)
+            assert claim1_row is not None and claim1_row.official_confirm_token
+            confirm_token = claim1_row.official_confirm_token
+        assert f"/claim-confirm/{confirm_token}" in mock_send.call_args.kwargs["html"]
 
     # Public GET preview is safe & read-only
     pub_get = api_client.get(f"/api/v1/claims/official-confirm/{confirm_token}")
@@ -288,14 +296,19 @@ def test_manual_claim_official_email_confirm_needs_info_role_guard_and_revoke(ap
     claim2_id = c2.json()["id"]
     assert api_client.post(f"/api/v1/claims/{claim2_id}/verify", headers=dev2_hdr).status_code == 200
 
-    with patch("qmart.email_service.send_cloudflare_email", return_value=(True, "msg-off-2", None)):
+    with patch("qmart.email_service.send_cloudflare_email", return_value=(True, "msg-off-2", None)) as mock_send2:
         sent2 = api_client.post(
             f"/api/v1/admin/claims/{claim2_id}/send-official-confirmation",
             headers=admin_hdr,
             json={"official_email": "support@closedtool.com", "source_note": "官网联系页"},
         )
         assert sent2.status_code == 200
-        tok2 = sent2.json()["confirm_url"].rstrip("/").split("/")[-1]
+        assert sent2.json()["confirm_url"] == ""
+        with SessionLocal() as db:
+            claim2_row = db.get(AppClaimRequest, claim2_id)
+            assert claim2_row is not None and claim2_row.official_confirm_token
+            tok2 = claim2_row.official_confirm_token
+        assert f"/claim-confirm/{tok2}" in mock_send2.call_args.kwargs["html"]
 
     with patch("qmart.email_service.send_cloudflare_email", return_value=(True, "msg-deny-rej", None)):
         denied = api_client.post(

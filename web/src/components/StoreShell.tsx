@@ -1,13 +1,37 @@
 "use client";
 
+/**
+ * Qmart Open Core — Primary Public Storefront Shell.
+ *
+ * Architecture & Privacy Boundaries:
+ * - Renders the desktop AppGallery-style navigation rail, sticky search/filter topbar,
+ *   and responsive mobile quick strip + popover menu.
+ * - Surfaces real-time regional filtering status from `GET /api/v1/region` (ephemeral
+ *   country lookup; raw IPs are never stored during browsing).
+ * - Privacy-by-design: NEVER eagerly creates `qmart_webpush_client_id` in `localStorage`
+ *   on passive page load; `/api/v1/push/status` is queried only if a push ID already exists.
+ * - All legal links (desktop rail & mobile popover) consistently route to `/open-core/terms`,
+ *   `/open-core/privacy`, and `/dmca`.
+ */
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CategoryCountItem, DeviceType, fetchQmartLatest, QmartLatestRelease } from "@/lib/api";
-import { AxIcon } from "./UiControls";
+import {
+  CategoryCountItem,
+  DeviceType,
+  fetchClientRegion,
+  fetchQmartLatest,
+  QmartLatestRelease,
+  RegionInfo,
+} from "@/lib/api";
+import { AxIcon, LanguageDropdown } from "./UiControls";
 import { useTheme } from "@/lib/theme";
 import { QMART_LANGUAGES, useI18n } from "@/lib/i18n";
-import { fetchPushStatus, getWebPushActive, isWebPushSupported, PushStatusData } from "@/lib/webpush";
+import {
+  fetchPushStatus,
+  getExistingPushClientId,
+  PushStatusData,
+} from "@/lib/webpush";
 import UpdatePushModal from "./UpdatePushModal";
 
 export const OFFICIAL_CATEGORIES = [
@@ -22,7 +46,7 @@ export const OFFICIAL_CATEGORIES = [
 ];
 
 interface StoreShellProps {
-  activeNav: "apps" | "explore" | "category" | "detail" | "download" | "privacy" | "terms";
+  activeNav: "apps" | "explore" | "category" | "detail" | "download" | "privacy" | "terms" | "dmca";
   activeCategory?: string;
   categories?: CategoryCountItem[];
   deviceFilter?: "" | DeviceType;
@@ -45,14 +69,17 @@ export default function StoreShell({
   const router = useRouter();
   const { dark, toggleTheme } = useTheme();
   const { choice, locale, setChoice, t, tCategory } = useI18n();
-  const privacyLabel = locale.startsWith("zh") ? "隐私政策" : "Privacy Policy";
-  const termsLabel = locale.startsWith("zh") ? "使用条款" : "Terms of Service";
-  const dmcaLabel = locale.startsWith("zh") ? "DMCA / 下架通道" : "DMCA / Takedown";
+  const isZh = locale.startsWith("zh");
+  const privacyLabel = isZh ? "隐私政策" : "Privacy Policy";
+  const termsLabel = isZh ? "使用条款" : "Terms of Service";
+  const dmcaLabel = isZh ? "DMCA / 下架通道" : "DMCA / Takedown";
+  const openCoreClientLabel = isZh ? "获取 Open Core" : "Get Open Core";
   const [localSearch, setLocalSearch] = useState(searchValue);
   const [pushStatus, setPushStatus] = useState<PushStatusData | null>(null);
   const [pushModalOpen, setPushModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [qmartLatest, setQmartLatest] = useState<QmartLatestRelease | null>(null);
+  const [regionInfo, setRegionInfo] = useState<RegionInfo | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,36 +87,52 @@ export default function StoreShell({
   }, [searchValue]);
 
   useEffect(() => {
-    fetchPushStatus()
-      .then((st) => {
-        setPushStatus(st);
+    let active = true;
+    const existingPushId = getExistingPushClientId();
+    // Keep topbar badge strictly aligned with UpdatePushModal's server-authoritative `configured`
+    // state: never fabricate `configured: true` from an orphaned Service Worker subscription alone.
+    if (existingPushId) {
+      fetchPushStatus(false)
+        .then((st) => {
+          if (active) setPushStatus(st);
+        })
+        .catch(() => {
+          if (active) setPushStatus(null);
+        });
+    }
+    fetchQmartLatest()
+      .then((rel) => {
+        if (active) setQmartLatest(rel);
       })
-      .catch(async () => {
-        if (isWebPushSupported()) {
-          const active = await getWebPushActive().catch(() => false);
-          if (active) {
-            setPushStatus({
-              configured: true,
-              client_id: "",
-              channel: "webpush",
-              enabled: true,
-              endpoint_host: "",
-              meow_nickname: "",
-              meow_verified: false,
-              watched_count: 0,
-            });
-          }
-        }
-      });
-    fetchQmartLatest().then(setQmartLatest).catch(() => {});
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchClientRegion(locale)
+      .then((reg) => {
+        if (active) setRegionInfo(reg);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [locale]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (!mobileMenuRef.current?.contains(e.target as Node)) {
-        setMobileMenuOpen(false);
+      const target = e.target as HTMLElement | null;
+      if (
+        mobileMenuRef.current?.contains(target as Node) ||
+        target?.closest?.('[data-lg-dropdown-portal="true"], .lg-lang-menu')
+      ) {
+        return;
       }
+      setMobileMenuOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMobileMenuOpen(false);
@@ -105,14 +148,21 @@ export default function StoreShell({
   const pushOn = Boolean(
     pushStatus?.configured &&
       pushStatus.enabled &&
-      (pushStatus.channel === "meow" || pushStatus.channel === "webpush")
+      ((pushStatus.channel === "meow" && pushStatus.meow_verified) ||
+        pushStatus.channel === "webpush")
   );
   const pushBadgeLabel =
     pushOn && pushStatus?.channel === "meow"
-      ? "MeoW 已开启"
+      ? t("meowPushOn")
       : pushOn
-        ? "已订阅推送"
-        : "更新推送";
+        ? t("pushSubscribed")
+        : t("pushUpdates");
+
+  const rawCountry = (regionInfo?.country_code || "").trim().toUpperCase();
+  const regionDisplayLabel =
+    !rawCountry || rawCountry === "UNKNOWN" || rawCountry === "GLOBAL"
+      ? t("regionGlobalDefault")
+      : rawCountry;
 
   const countMap = new Map<string, number>();
   (categories || []).forEach((c) => countMap.set(c.name, c.count));
@@ -135,9 +185,9 @@ export default function StoreShell({
       <aside className="store-rail">
         <div className="store-rail-brand">
           <Link href="/" className="brand-mark">
-            <img src="/qmart-logo.png" alt="Qmart" className="logo-img" />
+            <img src="/qmart-logo.png" alt="Qmart Open Core" className="logo-img" />
             <span className="brand-name">Qmart</span>
-            <span className="admin-tag">NEXT</span>
+            <span className="admin-tag">OPEN CORE</span>
           </Link>
         </div>
 
@@ -187,14 +237,14 @@ export default function StoreShell({
             href="/download"
             className={`store-rail-download-card ${activeNav === "download" ? "active" : ""}`}
           >
-            <img src="/qmart-logo.png" alt="Qmart" className="store-rail-download-logo" />
+            <img src="/qmart-logo.png" alt="Qmart Open Core" className="store-rail-download-logo" />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="store-rail-download-title">{t("downloadQmart")}</div>
+              <div className="store-rail-download-title">{openCoreClientLabel}</div>
               <div className="store-rail-download-meta">
-                HarmonyOS · {qmartLatest ? `v${qmartLatest.version_name}` : "HAP"}
+                Open Core · {qmartLatest ? `v${qmartLatest.version_name}` : "GitHub"}
               </div>
             </div>
-            <AxIcon name="download" size={15} />
+            <AxIcon name="github" size={15} />
           </Link>
 
           <Link href="/developer" className="store-rail-item">
@@ -231,14 +281,42 @@ export default function StoreShell({
           </Link>
           <Link
             href="/dmca"
-            className="store-rail-item"
-            style={{ fontSize: 12.5, color: "var(--muted)" }}
+            className={`store-rail-item ${activeNav === "dmca" ? "active" : ""}`}
+            style={{ fontSize: 12.5, color: activeNav === "dmca" ? undefined : "var(--muted)" }}
           >
             <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
               <AxIcon name="book" size={14} />
               {dmcaLabel}
             </span>
           </Link>
+
+          {regionInfo && (
+            <div
+              title={regionInfo.notice}
+              style={{
+                marginTop: 4,
+                padding: "7px 10px",
+                borderRadius: 8,
+                background: "var(--surface-2)",
+                border: "1px solid var(--border)",
+                fontSize: 11,
+                lineHeight: 1.45,
+                color: "var(--muted)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                <strong style={{ color: "var(--text)", fontSize: 11.5 }}>
+                  {isZh ? "当前区域" : "Region"}: {regionDisplayLabel}
+                </strong>
+                <span style={{ color: "var(--success)", fontWeight: 600 }}>Open Core</span>
+              </div>
+              <div style={{ marginTop: 2 }}>
+                {isZh
+                  ? "按区域匹配官方 AppGallery / AppTest 渠道"
+                  : "Region-matched official store channels"}
+              </div>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -306,32 +384,28 @@ export default function StoreShell({
               </div>
             )}
 
-            <select
-              aria-label={t("language")}
-              className="lang-select"
+            <LanguageDropdown
+              ariaLabel={t("language")}
               value={choice}
-              onChange={(e) => setChoice(e.target.value)}
-            >
-              {QMART_LANGUAGES.map((opt) => (
-                <option key={opt.tag} value={opt.tag}>
-                  {opt.name}
-                </option>
-              ))}
-            </select>
+              onChange={setChoice}
+              options={QMART_LANGUAGES}
+            />
 
             <button
               type="button"
               className="icon-button"
               onClick={() => setPushModalOpen(true)}
-              title="配置 MeoW / WebPush 应用更新推送提醒"
+              title={t("pushConfigureTitle")}
               style={pushOn ? { borderColor: "var(--blue)", color: "var(--blue)" } : undefined}
             >
               <AxIcon name="bell" size={14} />
               <span>{pushBadgeLabel}</span>
             </button>
 
-            <button type="button" className="icon-button" onClick={toggleTheme}>
-              <AxIcon name={dark ? "sun" : "moon"} size={14} />
+            <button type="button" className="icon-button lg-theme-toggle" onClick={(e) => toggleTheme(e)}>
+              <span className="lg-theme-icon">
+                <AxIcon name={dark ? "sun" : "moon"} size={14} />
+              </span>
               <span>{dark ? t("lightMode") : t("darkMode")}</span>
             </button>
 
@@ -340,8 +414,8 @@ export default function StoreShell({
                 href="/download"
                 className={`icon-button topbar-download-btn ${activeNav === "download" ? "active" : ""}`}
               >
-                <AxIcon name="download" size={14} />
-                <span>{t("downloadQmart")}</span>
+                <AxIcon name="github" size={14} />
+                <span>{openCoreClientLabel}</span>
               </Link>
             )}
 
@@ -355,12 +429,14 @@ export default function StoreShell({
           <div className="topbar-actions-mobile" ref={mobileMenuRef}>
             <button
               type="button"
-              className="icon-button topbar-mobile-icon-btn"
-              onClick={toggleTheme}
+              className="icon-button topbar-mobile-icon-btn lg-theme-toggle"
+              onClick={(e) => toggleTheme(e)}
               title={dark ? t("lightMode") : t("darkMode")}
               aria-label={dark ? t("lightMode") : t("darkMode")}
             >
-              <AxIcon name={dark ? "sun" : "moon"} size={15} />
+              <span className="lg-theme-icon">
+                <AxIcon name={dark ? "sun" : "moon"} size={15} />
+              </span>
             </button>
 
             <Link
@@ -416,22 +492,16 @@ export default function StoreShell({
 
                 <div className="topbar-mobile-popover-group">
                   <span className="topbar-mobile-popover-label">{t("language")}</span>
-                  <select
-                    aria-label={t("language")}
-                    className="lang-select"
-                    style={{ width: "100%", maxWidth: "none" }}
+                  <LanguageDropdown
+                    ariaLabel={t("language")}
+                    fullWidth
                     value={choice}
-                    onChange={(e) => {
-                      setChoice(e.target.value);
+                    onChange={(next) => {
+                      setChoice(next);
                       setMobileMenuOpen(false);
                     }}
-                  >
-                    {QMART_LANGUAGES.map((opt) => (
-                      <option key={opt.tag} value={opt.tag}>
-                        {opt.name}
-                      </option>
-                    ))}
-                  </select>
+                    options={QMART_LANGUAGES}
+                  />
                 </div>
 
                 <div className="topbar-mobile-popover-group">
@@ -452,10 +522,10 @@ export default function StoreShell({
                   >
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                       <AxIcon name="bell" size={14} />
-                      <span>{pushOn ? pushBadgeLabel : "更新推送（MeoW / WebPush）"}</span>
+                      <span>{pushOn ? pushBadgeLabel : `${t("pushUpdates")} (MeoW / WebPush)`}</span>
                     </span>
                     <span style={{ fontSize: 11, color: pushOn ? "var(--blue)" : "var(--faint)" }}>
-                      {pushOn ? (pushStatus?.channel === "meow" ? "MeoW" : "ON") : "设置"}
+                      {pushOn ? (pushStatus?.channel === "meow" ? "MeoW" : "ON") : t("pushSetup")}
                     </span>
                   </button>
                 </div>
@@ -467,9 +537,9 @@ export default function StoreShell({
                     style={{ width: "100%", height: 36, justifyContent: "center" }}
                     onClick={() => setMobileMenuOpen(false)}
                   >
-                    <AxIcon name="download" size={14} />
+                    <AxIcon name="github" size={14} />
                     <span>
-                      {t("downloadQmart")}
+                      {openCoreClientLabel}
                       {qmartLatest ? ` · v${qmartLatest.version_name}` : ""}
                     </span>
                   </Link>
@@ -484,11 +554,11 @@ export default function StoreShell({
                     <AxIcon name="shield" size={13} />
                     <span>{t("adminConsole")}</span>
                   </Link>
-                  <Link href="/terms" className="icon-button" onClick={() => setMobileMenuOpen(false)}>
+                  <Link href="/open-core/terms" className="icon-button" onClick={() => setMobileMenuOpen(false)}>
                     <AxIcon name="shield" size={13} />
                     <span>{termsLabel}</span>
                   </Link>
-                  <Link href="/privacy" className="icon-button" onClick={() => setMobileMenuOpen(false)}>
+                  <Link href="/open-core/privacy" className="icon-button" onClick={() => setMobileMenuOpen(false)}>
                     <AxIcon name="lock" size={13} />
                     <span>{privacyLabel}</span>
                   </Link>
@@ -497,6 +567,28 @@ export default function StoreShell({
                     <span>{dmcaLabel}</span>
                   </Link>
                 </div>
+
+                {regionInfo && (
+                  <div
+                    style={{
+                      padding: "7px 9px",
+                      borderRadius: 8,
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border)",
+                      fontSize: 11,
+                      color: "var(--muted)",
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    <strong style={{ color: "var(--text)" }}>
+                      {isZh ? "区域" : "Region"}: {regionDisplayLabel}
+                    </strong>{" "}
+                    ·{" "}
+                    {isZh
+                      ? "按当前区域匹配官方 AppGallery / AppTest"
+                      : "Official regional channels active"}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -514,8 +606,8 @@ export default function StoreShell({
             href="/download"
             className={`mobile-rail-pill mobile-rail-download ${activeNav === "download" ? "active" : ""}`}
           >
-            <AxIcon name="download" size={12} />
-            <span>{t("downloadQmart")}</span>
+            <AxIcon name="github" size={12} />
+            <span>{openCoreClientLabel}</span>
           </Link>
           {OFFICIAL_CATEGORIES.map((cat) => (
             <Link

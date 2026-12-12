@@ -1,15 +1,9 @@
-import type { Metadata } from "next";
-import PrivacyPolicyView from "@/components/PrivacyPolicyView";
+/**
+ * Typo-compatibility alias (`/pricavy`) permanently redirecting to the canonical
+ * Qmart Open Core privacy policy at `/open-core/privacy`.
+ */
+import { permanentRedirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "隐私政策 · Qmart",
-  description:
-    "Qmart 原生鸿蒙应用商店（com.cex.qmart）与网页端（mart.qabc.net）隐私政策：数据最小化、本机优先签名、权限说明与用户权利。",
-  alternates: {
-    canonical: "/privacy",
-  },
-};
-
-export default function PricavyPolicyAliasPage() {
-  return <PrivacyPolicyView />;
+export default function OpenCorePricavyRedirectPage() {
+  permanentRedirect("/open-core/privacy");
 }

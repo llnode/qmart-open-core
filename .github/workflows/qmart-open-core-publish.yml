@@ -1,3 +1,19 @@
+# Reusable Zero-Secret GitHub Actions OIDC Claim & Release Sync Workflow
+#
+# How this zero-secret OIDC flow works:
+#   1. GitHub Actions mints a short-lived RS256-signed OIDC JWT proving the exact
+#      `repository`, `repository_owner`, `iss`, and `aud` of the running workflow.
+#   2. This workflow sends that JWT over HTTPS (via stdin, never CLI argv) to
+#      Qmart Open Core's `POST /api/v1/claims/oidc` endpoint.
+#   3. The server verifies the RS256 signature directly against GitHub's public
+#      JWKS (`https://token.actions.githubusercontent.com/.well-known/jwks`),
+#      requiring zero static API keys, passwords, or Personal Access Tokens.
+#
+# IMPORTANT FOR CALLING WORKFLOWS:
+#   Your calling workflow MUST grant `permissions: id-token: write` (plus
+#   `contents: read`) either at the workflow level or on the job invoking this
+#   reusable workflow; otherwise GitHub will not expose the OIDC token endpoint.
+
 name: Qmart Open Core OIDC Claim & Publish
 
 on:
@@ -8,17 +24,17 @@ on:
         required: true
         type: string
       api_base:
-        description: "Qmart Open Core API base URL"
+        description: "Qmart Open Core HTTPS API base URL"
         required: false
         default: "https://mart.qabc.net"
         type: string
       audience:
-        description: "GitHub OIDC audience"
+        description: "GitHub OIDC audience (must match server QMART_GITHUB_OIDC_AUDIENCE)"
         required: false
         default: "qmart-open-core"
         type: string
       tag_name:
-        description: "Release tag to sync (defaults to github.ref_name on tag/release events)"
+        description: "Release tag to sync (defaults to github.ref_name only when github.ref_type == 'tag'; empty on branch runs)"
         required: false
         default: ""
         type: string
@@ -43,6 +59,7 @@ on:
         default: ""
         type: string
 
+# Least-privilege permissions required for requesting a GitHub Actions OIDC JWT.
 permissions:
   id-token: write
   contents: read
@@ -52,45 +69,96 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Request GitHub OIDC JWT and sync with Qmart Open Core
+        shell: bash
         env:
           API_BASE: ${{ inputs.api_base }}
           AUDIENCE: ${{ inputs.audience }}
           APP_SLUG: ${{ inputs.app_slug }}
-          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
+          # Only fall back to github.ref_name on actual tag/release refs so manual
+          # workflow_dispatch runs on a branch (e.g. main, release/1.2) never pass
+          # a branch name as a release tag.
+          TAG_NAME: ${{ inputs.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
           APPGALLERY_URL: ${{ inputs.appgallery_url }}
           APPTEST_URL: ${{ inputs.apptest_url }}
           APPGALLERY_REGIONS: ${{ inputs.appgallery_regions }}
           APPTEST_REGIONS: ${{ inputs.apptest_regions }}
         run: |
-          OIDC_TOKEN=$(curl -fsSL \
-            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${AUDIENCE}" \
-            | python3 -c "import json,sys; print(json.load(sys.stdin)['value'])")
+          set -euo pipefail
 
-          PAYLOAD=$(python3 - <<'PY'
-          import json, os
-          def split_regions(raw):
+          # Never transmit short-lived OIDC JWTs over plaintext HTTP.
+          if ! [[ "${API_BASE}" == https://* ]]; then
+            echo "::error::api_base must start with https:// so OIDC JWTs are never transmitted over plaintext HTTP." >&2
+            exit 1
+          fi
+
+          if [[ -z "${APP_SLUG}" ]]; then
+            echo "::error::app_slug input must not be empty." >&2
+            exit 1
+          fi
+
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+            echo "::error::GitHub OIDC request environment variables are missing. Ensure the caller workflow grants 'permissions: id-token: write'." >&2
+            exit 1
+          fi
+
+          # Request a short-lived GitHub OIDC JWT with properly URL-encoded audience.
+          OIDC_RESPONSE=$(curl -fsSL --proto =https --proto-redir =https -G \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            --data-urlencode "audience=${AUDIENCE}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}")
+
+          OIDC_TOKEN=$(printf '%s' "${OIDC_RESPONSE}" | python3 -c "import json, sys; print((json.load(sys.stdin).get('value') or '').strip())")
+          unset OIDC_RESPONSE
+
+          if [[ -z "${OIDC_TOKEN}" ]]; then
+            echo "::error::Failed to obtain GitHub OIDC token (empty value)." >&2
+            exit 1
+          fi
+
+          # Immediately mask the JWT in workflow logs and export it for the Python stdin builder.
+          echo "::add-mask::${OIDC_TOKEN}"
+          export OIDC_TOKEN
+
+          # Stream the JSON payload directly from Python into curl stdin (--data-binary @-)
+          # so the OIDC JWT never appears on curl's command line or in /proc/<pid>/cmdline.
+          # Capture both HTTP status and response body so 4xx/5xx diagnostics remain visible.
+          RESP_FILE=$(mktemp)
+          trap 'rm -f "${RESP_FILE}"' EXIT
+          HTTP_STATUS=$(python3 - <<'PY' | curl -sS --proto =https --proto-redir =https -o "${RESP_FILE}" -w "%{http_code}" -X POST -H "Content-Type: application/json" --data-binary @- "${API_BASE%/}/api/v1/claims/oidc"
+          import json
+          import os
+
+
+          def split_regions(raw: str) -> list[str] | None:
               vals = [x.strip().upper() for x in raw.replace(";", ",").split(",") if x.strip()]
-              return vals if vals else None
-          body = {
-              "app_slug": os.environ["APP_SLUG"],
-              "oidc_token": os.environ["OIDC_TOKEN"],
+              return vals or None
+
+
+          body: dict[str, object] = {
+              "app_slug": os.environ["APP_SLUG"].strip(),
+              "oidc_token": os.environ["OIDC_TOKEN"].strip(),
           }
-          if os.environ.get("TAG_NAME"):
-              body["tag_name"] = os.environ["TAG_NAME"]
-          if os.environ.get("APPGALLERY_URL"):
-              body["appgallery_url"] = os.environ["APPGALLERY_URL"]
-          if os.environ.get("APPTEST_URL"):
-              body["apptest_url"] = os.environ["APPTEST_URL"]
-          if os.environ.get("APPGALLERY_REGIONS"):
-              body["appgallery_regions"] = split_regions(os.environ["APPGALLERY_REGIONS"])
-          if os.environ.get("APPTEST_REGIONS"):
-              body["apptest_regions"] = split_regions(os.environ["APPTEST_REGIONS"])
+          if os.environ.get("TAG_NAME", "").strip():
+              body["tag_name"] = os.environ["TAG_NAME"].strip()
+          if os.environ.get("APPGALLERY_URL", "").strip():
+              body["appgallery_url"] = os.environ["APPGALLERY_URL"].strip()
+          if os.environ.get("APPTEST_URL", "").strip():
+              body["apptest_url"] = os.environ["APPTEST_URL"].strip()
+          if os.environ.get("APPGALLERY_REGIONS", "").strip():
+              regions = split_regions(os.environ["APPGALLERY_REGIONS"])
+              if regions:
+                  body["appgallery_regions"] = regions
+          if os.environ.get("APPTEST_REGIONS", "").strip():
+              regions = split_regions(os.environ["APPTEST_REGIONS"])
+              if regions:
+                  body["apptest_regions"] = regions
+
           print(json.dumps(body))
           PY
           )
-
-          curl -fsSL -X POST \
-            -H "Content-Type: application/json" \
-            -d "$PAYLOAD" \
-            "${API_BASE%/}/api/v1/claims/oidc"
+          cat "${RESP_FILE}"
+          echo ""
+          if [[ "${HTTP_STATUS}" -lt 200 || "${HTTP_STATUS}" -ge 300 ]]; then
+            echo "::error::Qmart Open Core OIDC claim/sync failed with HTTP ${HTTP_STATUS}." >&2
+            exit 1
+          fi

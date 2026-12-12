@@ -102,9 +102,11 @@ def _make_mp4(width: int, height: int, duration_sec: int = 30) -> bytes:
 def client(tmp_path: Path):
     db_file = tmp_path / "test_qmart.db"
     storage_dir = tmp_path / "uploads"
+    state_dir = tmp_path / "state"
     db_url = f"sqlite:///{db_file}"
     os.environ["QMART_DATABASE_URL"] = db_url
     os.environ["QMART_STORAGE_DIR"] = str(storage_dir)
+    os.environ["QMART_STATE_DIR"] = str(state_dir)
     os.environ["QMART_ADMIN_EMAIL"] = "admin@qmart.test"
     os.environ["QMART_ADMIN_PASSWORD"] = "AdminPass123!"
     os.environ["QMART_UPDATE_CHECK_ENABLED"] = "0"
@@ -114,11 +116,18 @@ def client(tmp_path: Path):
     import qmart.database as db_mod
     import qmart.main as main_mod
     import qmart.push_service as push_mod
+    import qmart.qly_google_auth as gauth_mod
+    import qmart.routers.claims as claims_mod
     import qmart.routers.developer as dev_mod
+    import qmart.routers.explore as explore_mod
+    import qmart.routers.push as push_router_mod
+    import qmart.routers.storefront as storefront_mod
+    import qmart.routers.takedowns as takedowns_mod
     import qmart.update_checker as upd_mod
 
     config_mod.DATABASE_URL = db_url
     config_mod.STORAGE_DIR = storage_dir
+    config_mod.STATE_DIR = state_dir
     config_mod.BOOTSTRAP_ADMIN_EMAIL = "admin@qmart.test"
     config_mod.BOOTSTRAP_ADMIN_PASSWORD = "AdminPass123!"
     config_mod.UPDATE_CHECK_ENABLED = False
@@ -126,6 +135,14 @@ def client(tmp_path: Path):
     push_mod.VAPID_KEYS_FILE = tmp_path / "vapid.json"
     push_mod._vapid_cache = None
     upd_mod.UPDATE_CHECK_ENABLED = False
+    gauth_mod.STATE_DIR = state_dir
+    gauth_mod._pending.clear()
+    push_router_mod._MEOW_NICK_LAST_SENT.clear()
+    push_router_mod._MEOW_IP_TIMESTAMPS.clear()
+    push_router_mod._TEST_PUSH_LAST_SENT.clear()
+    push_router_mod._QMART_LATEST_LAST_REFRESH_MONO = 0.0
+    takedowns_mod._TAKEDOWN_IP_TIMESTAMPS.clear()
+    claims_mod._OIDC_JTI_CACHE.clear()
 
     db_mod.engine.dispose()
     db_mod.engine = db_mod._make_engine(db_url)
@@ -135,6 +152,8 @@ def client(tmp_path: Path):
     main_mod.BOOTSTRAP_ADMIN_EMAIL = "admin@qmart.test"
     main_mod.BOOTSTRAP_ADMIN_PASSWORD = "AdminPass123!"
     dev_mod.STORAGE_DIR = storage_dir
+    explore_mod.STORAGE_DIR = storage_dir
+    storefront_mod.STORAGE_DIR = storage_dir
 
     app = main_mod.create_app()
     with TestClient(app) as tc:
@@ -425,18 +444,25 @@ def test_explore_7day_lifecycle_and_republish(client: TestClient):
     )
     admin_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
     now = datetime.now(timezone.utc)
+    seeded = seed_published_app(
+        bundle_name="org.qmart.explorelife",
+        slug="explore-life",
+        name="ExploreLife",
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=org.qmart.explorelife",
+    )
+    app_id = seeded["id"]
 
     # Create 5 cards across today (two priorities), 3d ago, 9d ago (>7d archived), and unpublished
     c_today_low = client.post(
         "/api/v1/admin/explore/cards",
         headers=admin_headers,
-        json={"card_type": "editorial_banner", "title": "今日次优先", "sort_order": 20, "is_published": True},
+        json={"card_type": "editorial_banner", "title": "今日次优先", "app_ids": [app_id], "sort_order": 20, "is_published": True},
     )
     assert c_today_low.status_code == 201, c_today_low.text
     c_today_high = client.post(
         "/api/v1/admin/explore/cards",
         headers=admin_headers,
-        json={"card_type": "editorial_banner", "title": "今日最高优先", "sort_order": 5, "is_published": True},
+        json={"card_type": "editorial_banner", "title": "今日最高优先", "app_ids": [app_id], "sort_order": 5, "is_published": True},
     )
     assert c_today_high.status_code == 201
     c_hist_3d = client.post(
@@ -445,6 +471,7 @@ def test_explore_7day_lifecycle_and_republish(client: TestClient):
         json={
             "card_type": "editorial_banner",
             "title": "三天前历史推荐",
+            "app_ids": [app_id],
             "sort_order": 1,
             "is_published": True,
             "published_at": (now - timedelta(days=3)).isoformat(),
@@ -457,6 +484,7 @@ def test_explore_7day_lifecycle_and_republish(client: TestClient):
         json={
             "card_type": "editorial_banner",
             "title": "九天前归档卡片",
+            "app_ids": [app_id],
             "sort_order": 1,
             "is_published": True,
             "published_at": (now - timedelta(days=9)).isoformat(),
@@ -467,7 +495,7 @@ def test_explore_7day_lifecycle_and_republish(client: TestClient):
     c_unpub = client.post(
         "/api/v1/admin/explore/cards",
         headers=admin_headers,
-        json={"card_type": "editorial_banner", "title": "已下架卡片", "sort_order": 1, "is_published": False},
+        json={"card_type": "editorial_banner", "title": "已下架卡片", "app_ids": [app_id], "sort_order": 1, "is_published": False},
     )
     assert c_unpub.status_code == 201
 
@@ -598,7 +626,7 @@ def test_admin_ingest_and_app_claim_verification(client: TestClient):
     assert removed_resp.status_code in (404, 405)
 
     seeded = seed_published_app(
-        bundle_name="com.example.hmos.player",
+        bundle_name="org.hmplayer.hmos",
         name="HMPlayer",
         slug="hmplayer",
         subtitle="鸿蒙原生高帧率视频播放器",
@@ -607,6 +635,7 @@ def test_admin_ingest_and_app_claim_verification(client: TestClient):
         github_repo="example-org/hmplayer",
         supported_devices=["phone", "tablet", "pc_2in1"],
         icon_url="/media/apps/hmplayer/icon.png",
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=org.hmplayer.hmos",
         killer_score=88,
         is_killer_app=True,
         github_stars=620,
@@ -779,6 +808,7 @@ def test_webpush_sync_installed_check_update_and_algorithmic_explore(client: Tes
             category=cat,
             github_repo=repo,
             supported_devices=["phone", "tablet", "pc_2in1"],
+            appgallery_url=f"https://appgallery.huawei.com/app/detail?id={bundle}",
             is_featured=(idx == 0),
             github_stars=320 + idx * 90,
             releases=[
@@ -819,8 +849,11 @@ def test_webpush_sync_installed_check_update_and_algorithmic_explore(client: Tes
     assert sbody["updates"][0]["latest_version_name"] == "2.4.0"
 
     # 3. Single-app check-update endpoint (mocked GitHub conditional 304)
-    with patch("qmart.update_checker._fetch_github_releases_conditional", return_value=(304, None, '"etag-1"')):
-        chk = client.post("/api/v1/apps/creader/check-update?force=true")
+    with (
+        patch("qmart.update_checker._probe_github_latest_tag_zero_quota", return_value=None),
+        patch("qmart.update_checker._fetch_github_releases_conditional", return_value=(304, None, '"etag-1"')),
+    ):
+        chk = client.post("/api/v1/apps/creader/check-update?force=true", headers=admin_headers)
         assert chk.status_code == 200, chk.text
         cbody = chk.json()
         assert cbody["checked"] is True
@@ -831,7 +864,7 @@ def test_webpush_sync_installed_check_update_and_algorithmic_explore(client: Tes
     with patch("qmart.update_checker.httpx.Client", side_effect=RuntimeError("offline")):
         latest = client.get("/api/v1/qmart/latest?refresh=true")
         assert latest.status_code == 200, latest.text
-        assert latest.json()["repo"] == "llnode/qmart"
+        assert latest.json()["repo"] == "llnode/qmart-open-core"
 
     # 5. Explore card editorial HTML story page includes story narrative + per-app download entries
     first_card_id = fbody["cards"][0]["id"]
@@ -840,7 +873,7 @@ def test_webpush_sync_installed_check_update_and_algorithmic_explore(client: Tes
     sdata = story_resp.json()
     assert "story-section" in sdata["story_html"]
     assert "app-list-row" in sdata["story_html"]
-    assert "qmart://install/" in sdata["story_html"]
+    assert "qmart-opencore://install/" in sdata["story_html"]
 
 
 def test_anti_poisoning_image_moderation_and_anti_forgery(client: TestClient):
@@ -876,6 +909,7 @@ def test_anti_poisoning_image_moderation_and_anti_forgery(client: TestClient):
         category="效率工具",
         github_repo="indiedev/solonote-releases",
         supported_devices=["phone", "tablet"],
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=net.indie.releaseonly",
         releases=[
             {
                 "tag_name": "v1.0.0",
@@ -942,11 +976,14 @@ def test_anti_poisoning_image_moderation_and_anti_forgery(client: TestClient):
             ],
         }
     ]
-    with patch(
-        "qmart.update_checker._fetch_github_releases_conditional",
-        return_value=(200, poisoned_release_payload, '"etag-poison"'),
+    with (
+        patch("qmart.update_checker._probe_github_latest_tag_zero_quota", return_value=None),
+        patch(
+            "qmart.update_checker._fetch_github_releases_conditional",
+            return_value=(200, poisoned_release_payload, '"etag-poison"'),
+        ),
     ):
-        chk = client.post("/api/v1/apps/solonote/check-update?force=true")
+        chk = client.post("/api/v1/apps/solonote/check-update?force=true", headers=admin_headers)
         assert chk.status_code == 404
         assert "自动下架" in chk.json()["detail"]
 

@@ -1,5 +1,18 @@
 "use client";
 
+/**
+ * Qmart Open Core — Admin & Community Volunteer Operations Console (`/admin`).
+ *
+ * Role-Based Access Control (RBAC) & Architecture:
+ * - Shared staff views (`SHARED_STAFF_NAV_KEYS`): installs telemetry, review queue & history,
+ *   GitHub curation wizard, banners, Explore curation, ownership claims, DMCA takedowns, and catalog tables.
+ * - Super-admin-only views (`ADMIN_ONLY_NAV_KEYS`): developer PII directory (`developers`),
+ *   volunteer management (`volunteers`), and Cloudflare email settings (`email`).
+ * - Clamps `?nav=` immediately via `effectiveNav` so volunteers never see a 1-frame heading/table
+ *   mismatch or fire forbidden `/api/v1/admin/developers` requests; passes `isAdmin={isSuperAdmin}`
+ *   + `isStaff={true}` to `AppListingWizard` so volunteers can publish without sending `auto_publish_github`.
+ */
+
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -7,6 +20,7 @@ import ConsoleShell, { ConsoleAuthBar, ConsoleNavGroup } from "@/components/Cons
 import AppListingWizard from "@/components/AppListingWizard";
 import ExploreCuratorPanel from "@/components/ExploreCuratorPanel";
 import AdminClaimsPanel from "@/components/AdminClaimsPanel";
+import AdminTakedownsPanel from "@/components/AdminTakedownsPanel";
 import StoreBannersPanel from "@/components/StoreBannersPanel";
 import AdminInstallStatsPanel from "@/components/AdminInstallStatsPanel";
 import AdminDevelopersPanel from "@/components/AdminDevelopersPanel";
@@ -19,33 +33,52 @@ import {
   AdminInstallStats,
   AdminReviewHistory,
   AdminReviewHistoryItem,
+  AdminReviewQueuesSummary,
+  ApiError,
   apiFetch,
   AppDetail,
   AppSummary,
   AuthResponse,
   GoogleLoginPoll,
   GoogleLoginStart,
+  safeExternalUrl,
+  safeGetItem,
+  safeRemoveItem,
+  safeSetItem,
+  TakedownAdminOut,
   UserInfo,
 } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
 
 const ADMIN_TOKEN_KEY = "qmart_admin_token";
 
-const VALID_NAV_KEYS = new Set([
+const SHARED_STAFF_NAV_KEYS = [
   "installs",
   "pending",
   "curate",
   "banners",
   "explore",
   "claims",
+  "takedowns",
   "published",
   "featured",
   "all",
-  "developers",
-  "volunteers",
-  "email",
-  "volunteer_me",
-]);
+];
+
+const ADMIN_ONLY_NAV_KEYS = ["developers", "volunteers", "email"];
+const ADMIN_ALLOWED_NAV_KEYS = new Set([...SHARED_STAFF_NAV_KEYS, ...ADMIN_ONLY_NAV_KEYS]);
+const VOLUNTEER_ALLOWED_NAV_KEYS = new Set([...SHARED_STAFF_NAV_KEYS, "volunteer_me"]);
+const VALID_NAV_KEYS = new Set([...SHARED_STAFF_NAV_KEYS, ...ADMIN_ONLY_NAV_KEYS, "volunteer_me"]);
+
+function clampNavForRole(targetNav: string, role?: string | null): string {
+  if (role === "admin") {
+    return ADMIN_ALLOWED_NAV_KEYS.has(targetNav) ? targetNav : "pending";
+  }
+  if (role === "volunteer") {
+    return VOLUNTEER_ALLOWED_NAV_KEYS.has(targetNav) ? targetNav : "pending";
+  }
+  return VALID_NAV_KEYS.has(targetNav) ? targetNav : "pending";
+}
 
 export default function AdminConsolePage() {
   const router = useRouter();
@@ -53,10 +86,11 @@ export default function AdminConsolePage() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserInfo | null>(null);
 
-  const [email, setEmail] = useState("admin@qmart.local");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [googleTx, setGoogleTx] = useState<GoogleLoginStart | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const pollActiveRef = useRef(false);
 
   const [nav, setNav] = useState("pending");
   const [pendingSubTab, setPendingSubTab] = useState<"pending" | "rejected" | "history">("pending");
@@ -65,6 +99,8 @@ export default function AdminConsolePage() {
   const [reviewHistory, setReviewHistory] = useState<AdminReviewHistory | null>(null);
   const [installStats, setInstallStats] = useState<AdminInstallStats | null>(null);
   const [devOverview, setDevOverview] = useState<AdminDevelopersOverview | null>(null);
+  const [takedowns, setTakedowns] = useState<TakedownAdminOut[]>([]);
+  const [queuesSummary, setQueuesSummary] = useState<AdminReviewQueuesSummary | null>(null);
   const [tableSearch, setTableSearch] = useState("");
   const [wizardApp, setWizardApp] = useState<AppDetail | null>(null);
   const [msg, setMsg] = useState<{ type: "error" | "success"; text: string } | null>(null);
@@ -83,9 +119,10 @@ export default function AdminConsolePage() {
   };
 
   const selectNav = (nextNav: string, nextSub?: "pending" | "rejected" | "history") => {
-    setNav(nextNav);
+    const allowedNav = clampNavForRole(nextNav, user?.role);
+    setNav(allowedNav);
     if (nextSub) setPendingSubTab(nextSub);
-    syncUrlParams(nextNav, nextSub ?? (nextNav === "pending" ? pendingSubTab : undefined));
+    syncUrlParams(allowedNav, nextSub ?? (allowedNav === "pending" ? pendingSubTab : undefined));
   };
 
   const buildAppDetailHref = (
@@ -95,7 +132,7 @@ export default function AdminConsolePage() {
     overrideSub?: "pending" | "rejected" | "history"
   ) => {
     const qs = new URLSearchParams();
-    const targetNav = overrideNav || nav;
+    const targetNav = overrideNav || clampNavForRole(nav, user?.role);
     qs.set("from", targetNav);
     const targetSub = overrideSub ?? (targetNav === "pending" ? pendingSubTab : undefined);
     if (targetNav === "pending" && targetSub && targetSub !== "pending") {
@@ -123,6 +160,10 @@ export default function AdminConsolePage() {
     if (status === "pending_review") return <span className="ax-badge ax-badge-warning"><i />{ct("待审核")}</span>;
     if (status === "rejected") return <span className="ax-badge ax-badge-danger"><i />{ct("已驳回")}</span>;
     if (status === "unpublished") return <span className="ax-badge"><i />{ct("已下架")}</span>;
+    if (status === "taken_down") return <span className="ax-badge ax-badge-danger"><i />{ct("已下架")}</span>;
+    if (status === "under_review") return <span className="ax-badge ax-badge-info"><i />{ct("核查中")}</span>;
+    if (status === "counter_notice") return <span className="ax-badge ax-badge-success"><i />{ct("已收抗辩")}</span>;
+    if (status === "submitted") return <span className="ax-badge ax-badge-warning"><i />{ct("待受理")}</span>;
     return <span className="ax-badge"><i />{ct("草稿")}</span>;
   };
 
@@ -134,56 +175,89 @@ export default function AdminConsolePage() {
     return <span className="ax-badge"><i />{outcome}</span>;
   };
 
+  // Clamp `?nav=` against role-allowed keys once the authenticated role is known
   useEffect(() => {
-    const saved = window.localStorage.getItem(ADMIN_TOKEN_KEY);
+    if (!user) return;
+    const allowed = clampNavForRole(nav, user.role);
+    if (allowed !== nav) {
+      setNav(allowed);
+      syncUrlParams(allowed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.role, nav]);
+
+  // Unconditional unmount cleanup for Google login polling
+  useEffect(() => {
+    return () => {
+      pollActiveRef.current = false;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const saved = safeGetItem(ADMIN_TOKEN_KEY);
     if (!saved) return;
+    let active = true;
     setToken(saved);
     apiFetch<UserInfo>("/api/v1/auth/me", {}, saved)
       .then((u) => {
+        if (!active) return;
         if (u.role !== "admin" && u.role !== "volunteer") throw new Error("not staff");
         setUser(u);
       })
       .catch(() => {
-        window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+        if (!active) return;
+        safeRemoveItem(ADMIN_TOKEN_KEY);
         setToken(null);
       });
     return () => {
-      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+      active = false;
     };
   }, []);
 
-  const loadAllApps = async (tk = token) => {
+  const loadAllApps = async (tk = token, role = user?.role) => {
     if (!tk) return;
     try {
-      const [list, historyRes, statsRes, devsRes] = await Promise.all([
+      const [list, historyRes, statsRes, devsRes, tdRes, queuesRes] = await Promise.all([
         apiFetch<AppSummary[]>("/api/v1/admin/apps", {}, tk),
         apiFetch<AdminReviewHistory>("/api/v1/admin/review-history?limit=200", {}, tk).catch(() => null),
         apiFetch<AdminInstallStats>("/api/v1/admin/stats/installs", {}, tk).catch(() => null),
-        apiFetch<AdminDevelopersOverview>("/api/v1/admin/developers", {}, tk).catch(() => null),
+        role === "admin"
+          ? apiFetch<AdminDevelopersOverview>("/api/v1/admin/developers", {}, tk).catch(() => null)
+          : Promise.resolve(null),
+        apiFetch<TakedownAdminOut[]>("/api/v1/admin/takedowns", {}, tk).catch(() => null),
+        apiFetch<AdminReviewQueuesSummary>("/api/v1/admin/queues/summary", {}, tk).catch(() => null),
       ]);
       setAllApps(list);
       if (historyRes) setReviewHistory(historyRes);
       if (statsRes) setInstallStats(statsRes);
       if (devsRes) setDevOverview(devsRes);
+      if (tdRes) setTakedowns(tdRes);
+      if (queuesRes) setQueuesSummary(queuesRes);
     } catch (err) {
-      const m = err instanceof Error ? err.message : "";
-      if (m.includes("401") || m.includes("失效") || m.includes("权限")) {
-        window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        safeRemoveItem(ADMIN_TOKEN_KEY);
         setToken(null);
         setUser(null);
-        setMsg({ type: "error", text: m || ct("登录权限已变更或会话已失效，请重新登录。") });
+        setMsg({ type: "error", text: err.message || ct("登录权限已变更或会话已失效，请重新登录。") });
+        return;
       }
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载运营数据失败") });
     }
   };
 
   useEffect(() => {
-    if (token && (user?.role === "admin" || user?.role === "volunteer")) loadAllApps(token);
+    if (token && (user?.role === "admin" || user?.role === "volunteer")) loadAllApps(token, user.role);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, user]);
 
   const stopGooglePolling = () => {
-    if (pollTimerRef.current) {
-      window.clearInterval(pollTimerRef.current);
+    pollActiveRef.current = false;
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
     setGoogleTx(null);
@@ -195,15 +269,26 @@ export default function AdminConsolePage() {
     stopGooglePolling();
     try {
       const started = await apiFetch<GoogleLoginStart>("/api/v1/auth/google/start", { method: "POST" });
-      setGoogleTx(started);
-      window.open(started.authorization_url, "_blank", "noopener,noreferrer");
+      const authUrl = safeExternalUrl(started.authorization_url);
+      if (!authUrl) throw new Error(ct("无效的 Google 授权链接"));
+      setGoogleTx({ ...started, authorization_url: authUrl });
+      window.open(authUrl, "_blank", "noopener,noreferrer");
 
-      pollTimerRef.current = window.setInterval(async () => {
+      pollActiveRef.current = true;
+      const pollOnce = async () => {
+        if (!pollActiveRef.current) return;
+        const expiresAtMs = started.expires_at < 1e12 ? started.expires_at * 1000 : started.expires_at;
+        if (started.expires_at > 0 && Date.now() >= expiresAtMs) {
+          stopGooglePolling();
+          setMsg({ type: "error", text: ct("Google 登录已失效") });
+          return;
+        }
         try {
           const res = await apiFetch<GoogleLoginPoll>("/api/v1/auth/google/poll", {
             method: "POST",
             body: JSON.stringify({ transaction_id: started.transaction_id }),
           });
+          if (!pollActiveRef.current) return;
           if (res.status === "complete" && res.access_token && res.user) {
             stopGooglePolling();
             if (res.user.role !== "admin" && res.user.role !== "volunteer") {
@@ -213,15 +298,19 @@ export default function AdminConsolePage() {
               });
               return;
             }
-            window.localStorage.setItem(ADMIN_TOKEN_KEY, res.access_token);
+            safeSetItem(ADMIN_TOKEN_KEY, res.access_token);
             setToken(res.access_token);
             setUser(res.user);
+            return;
           }
+          pollTimerRef.current = window.setTimeout(pollOnce, 3200);
         } catch (err) {
+          if (!pollActiveRef.current) return;
           stopGooglePolling();
           setMsg({ type: "error", text: err instanceof Error ? err.message : ct("Google 登录已失效") });
         }
-      }, 3200);
+      };
+      pollTimerRef.current = window.setTimeout(pollOnce, 3200);
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("发起 Google 登录失败") });
     } finally {
@@ -242,7 +331,7 @@ export default function AdminConsolePage() {
         setMsg({ type: "error", text: ct("拒绝访问：仅管理员或 Qmart Community Volunteer 账号可登录运营后台。") });
         return;
       }
-      window.localStorage.setItem(ADMIN_TOKEN_KEY, res.access_token);
+      safeSetItem(ADMIN_TOKEN_KEY, res.access_token);
       setToken(res.access_token);
       setUser(res.user);
     } catch (err) {
@@ -254,7 +343,7 @@ export default function AdminConsolePage() {
 
   const handleLogout = () => {
     stopGooglePolling();
-    window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+    safeRemoveItem(ADMIN_TOKEN_KEY);
     setToken(null);
     setUser(null);
   };
@@ -306,7 +395,13 @@ export default function AdminConsolePage() {
           <form onSubmit={handleLogin}>
             <div className="field">
               <label>{ct("账号（邮箱或用户名）")}</label>
-              <input className="input" required value={email} onChange={(e) => setEmail(e.target.value)} />
+              <input
+                className="input"
+                required
+                placeholder="admin@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
             </div>
             <div className="field">
               <label>{ct("密码")}</label>
@@ -327,19 +422,23 @@ export default function AdminConsolePage() {
     );
   }
 
+  const isSuperAdmin = user.role === "admin";
+  const isVolunteer = user.role === "volunteer";
+  const effectiveNav = clampNavForRole(nav, user.role);
+
   const pendingApps = allApps.filter((a) => a.status === "pending_review");
   const rejectedAndUnpublishedApps = allApps.filter((a) => a.status === "rejected" || a.status === "unpublished");
   const publishedApps = allApps.filter((a) => a.status === "published");
   const featuredApps = publishedApps.filter((a) => a.is_featured);
 
   const baseVisibleApps =
-    nav === "pending"
+    effectiveNav === "pending"
       ? pendingSubTab === "rejected"
         ? rejectedAndUnpublishedApps
         : pendingApps
-      : nav === "published"
+      : effectiveNav === "published"
       ? publishedApps
-      : nav === "featured"
+      : effectiveNav === "featured"
       ? featuredApps
       : allApps;
 
@@ -372,8 +471,12 @@ export default function AdminConsolePage() {
     (reviewHistory?.blocked_count ?? 0) +
     (reviewHistory?.unpublished_count ?? 0);
 
-  const isSuperAdmin = user.role === "admin";
-  const isVolunteer = user.role === "volunteer";
+  const openTakedownsCount =
+    queuesSummary?.pending_takedowns_count ??
+    takedowns.filter(
+      (t) => t.status === "submitted" || t.status === "under_review" || t.status === "counter_notice"
+    ).length;
+  const openClaimsCount = queuesSummary?.pending_claims_count;
 
   const groups: ConsoleNavGroup[] = [
     {
@@ -384,7 +487,8 @@ export default function AdminConsolePage() {
         { key: "curate", label: ct("GitHub 一键收录"), icon: "plus" },
         { key: "banners", label: ct("重磅推荐横幅"), icon: "image" },
         { key: "explore", label: ct("探索页推荐编排"), icon: "overview" },
-        { key: "claims", label: ct("应用认领审核"), icon: "check" },
+        { key: "claims", label: ct("应用认领审核"), icon: "check", badge: openClaimsCount || undefined },
+        { key: "takedowns", label: ct("DMCA / 下架工单"), icon: "shield", badge: openTakedownsCount || undefined },
         { key: "published", label: ct("已发布应用"), icon: "check", badge: publishedApps.length },
         { key: "featured", label: ct("精选推荐位"), icon: "star", badge: featuredApps.length },
         { key: "all", label: ct("全部应用"), icon: "list", badge: allApps.length },
@@ -399,7 +503,6 @@ export default function AdminConsolePage() {
             { key: "email", label: ct("邮件通知设置"), icon: "bell" },
           ]
         : [
-            { key: "developers", label: ct("开发者管理"), icon: "users", badge: devOverview?.total_developers },
             { key: "volunteer_me", label: ct("志愿者身份与离职"), icon: "shield" },
           ],
     },
@@ -413,6 +516,7 @@ export default function AdminConsolePage() {
     banners: ct("首页与分类重磅推荐横幅"),
     explore: ct("探索页推荐编排"),
     claims: ct("开发者应用认领审核"),
+    takedowns: ct("DMCA / 合规下架工单"),
     published: ct("已发布应用"),
     featured: ct("精选推荐位"),
     all: ct("全部应用"),
@@ -430,26 +534,26 @@ export default function AdminConsolePage() {
       workspaceSubtitle={isVolunteer ? ct("社区志愿者 · {email}", { email: user.email }) : user.email}
       workspaceAvatarUrl={user.avatar_url}
       groups={groups}
-      activeKey={nav}
+      activeKey={effectiveNav}
       onSelect={(k) => {
         selectNav(k);
         setMsg(null);
         if (k === "curate") setWizardApp(null);
       }}
       onLogout={handleLogout}
-      breadcrumb={titleMap[nav] || ct("管理后台")}
+      breadcrumb={titleMap[effectiveNav] || ct("管理后台")}
     >
       <div className="page-heading">
         <div>
           <div className="eyebrow">{isVolunteer ? "QMART COMMUNITY VOLUNTEER" : "ADMIN OPERATIONS"}</div>
-          <h1>{titleMap[nav]}</h1>
+          <h1>{titleMap[effectiveNav]}</h1>
           <p>
             {isVolunteer
               ? ct("感谢协助共建 Qmart 社区！你可以审核待上架应用、管理已发布内容、设置图标/顶部背景图与截图，并编排首页横幅与探索卡片。")
               : ct("核验包体元数据、HarmonyOS 权限、SHA-256、图标/顶部背景图与三端截图后发布，或邀请 Qmart Community Volunteer 共同维护。")}
           </p>
         </div>
-        {nav !== "curate" && (
+        {effectiveNav !== "curate" && (
           <button
             type="button"
             className="button button-primary"
@@ -464,9 +568,9 @@ export default function AdminConsolePage() {
         )}
       </div>
 
-      {nav === "installs" ? (
+      {effectiveNav === "installs" ? (
         <AdminInstallStatsPanel token={token} />
-      ) : nav === "developers" ? (
+      ) : effectiveNav === "developers" && isSuperAdmin ? (
         <AdminDevelopersPanel
           token={token}
           isSuperAdmin={isSuperAdmin}
@@ -476,36 +580,39 @@ export default function AdminConsolePage() {
             router.push(`/admin/apps/${appId}?from=developers`);
           }}
         />
-      ) : nav === "volunteers" && isSuperAdmin ? (
+      ) : effectiveNav === "volunteers" && isSuperAdmin ? (
         <AdminVolunteersPanel token={token} />
-      ) : nav === "email" && isSuperAdmin ? (
+      ) : effectiveNav === "email" && isSuperAdmin ? (
         <AdminEmailSettingsPanel token={token} />
-      ) : nav === "volunteer_me" && isVolunteer ? (
+      ) : effectiveNav === "volunteer_me" && isVolunteer ? (
         <VolunteerSelfPanel
           token={token}
           onResigned={(farewell) => {
-            window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+            safeRemoveItem(ADMIN_TOKEN_KEY);
             setToken(null);
             setUser(null);
             setMsg({ type: "success", text: farewell });
           }}
         />
-      ) : nav === "curate" ? (
+      ) : effectiveNav === "curate" ? (
         <AppListingWizard
           token={token}
-          isAdmin={true}
+          isAdmin={isSuperAdmin}
+          isStaff={true}
           initialApp={wizardApp}
           onChanged={(updated) => {
             setWizardApp(updated);
             loadAllApps();
           }}
         />
-      ) : nav === "banners" ? (
+      ) : effectiveNav === "banners" ? (
         <StoreBannersPanel token={token} publishedApps={publishedApps} />
-      ) : nav === "explore" ? (
+      ) : effectiveNav === "explore" ? (
         <ExploreCuratorPanel token={token} publishedApps={publishedApps} />
-      ) : nav === "claims" ? (
+      ) : effectiveNav === "claims" ? (
         <AdminClaimsPanel token={token} userRole={user?.role} onChanged={() => loadAllApps()} />
+      ) : effectiveNav === "takedowns" ? (
+        <AdminTakedownsPanel token={token} userRole={user?.role} allApps={allApps} onChanged={() => loadAllApps()} />
       ) : (
         <>
           <div className="stats-grid">
@@ -519,16 +626,18 @@ export default function AdminConsolePage() {
                 })}
               </div>
             </div>
-            <div className="stat-card" style={{ cursor: "pointer" }} onClick={() => selectNav("developers")}>
-              <div className="stat-top"><span>{ct("注册开发者")}</span></div>
-              <strong>{formatNumber(devOverview?.total_developers ?? 0)}</strong>
-              <div className="stat-meta">
-                {ct("今日新增 +{today} · 已交应用 {withApps} →", {
-                  today: formatNumber(devOverview?.registered_today ?? 0),
-                  withApps: formatNumber(devOverview?.developers_with_apps ?? 0),
-                })}
+            {isSuperAdmin && (
+              <div className="stat-card" style={{ cursor: "pointer" }} onClick={() => selectNav("developers")}>
+                <div className="stat-top"><span>{ct("注册开发者")}</span></div>
+                <strong>{formatNumber(devOverview?.total_developers ?? 0)}</strong>
+                <div className="stat-meta">
+                  {ct("今日新增 +{today} · 已交应用 {withApps} →", {
+                    today: formatNumber(devOverview?.registered_today ?? 0),
+                    withApps: formatNumber(devOverview?.developers_with_apps ?? 0),
+                  })}
+                </div>
               </div>
-            </div>
+            )}
             <div
               className="stat-card"
               style={{ cursor: "pointer" }}
@@ -579,24 +688,24 @@ export default function AdminConsolePage() {
             <div className="panel-header" style={{ flexWrap: "wrap", gap: 12 }}>
               <div>
                 <h2>
-                  {nav === "pending"
+                  {effectiveNav === "pending"
                     ? pendingSubTab === "rejected"
                       ? ct("已驳回与已下架应用 ({count})", { count: formatNumber(visibleApps.length) })
                       : pendingSubTab === "history"
                       ? ct("历史审核与拒绝记录 ({count})", { count: formatNumber(historyItems.length) })
                       : ct("待审核队列 ({count})", { count: formatNumber(visibleApps.length) })
-                    : `${titleMap[nav]} (${formatNumber(visibleApps.length)})`}
+                    : `${titleMap[effectiveNav]} (${formatNumber(visibleApps.length)})`}
                 </h2>
                 <p>
-                  {nav === "pending" && pendingSubTab === "history"
+                  {effectiveNav === "pending" && pendingSubTab === "history"
                     ? ct("汇总所有人工审核通过/驳回/下架日志，以及系统自动安全拦截与防搬运拒绝记录")
-                    : nav === "pending" && pendingSubTab === "rejected"
+                    : effectiveNav === "pending" && pendingSubTab === "rejected"
                     ? ct("展示所有当前处于已驳回或已下架状态的应用及处理原因，可点击「审查 / 编辑」复核或重新上架")
                     : ct("点击「审查 / 编辑」查看完整媒体、权限或直接修改已发布应用的全部信息")}
                 </p>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                {nav === "pending" && (
+                {effectiveNav === "pending" && (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       type="button"
@@ -625,7 +734,7 @@ export default function AdminConsolePage() {
                   <AxIcon name="search" size={14} />
                   <input
                     placeholder={
-                      nav === "pending" && pendingSubTab === "history"
+                      effectiveNav === "pending" && pendingSubTab === "history"
                         ? ct("搜索应用、仓库、拒绝原因、审核人...")
                         : ct("搜索应用名、包名、开发者、备注...")
                     }
@@ -636,7 +745,7 @@ export default function AdminConsolePage() {
               </div>
             </div>
 
-            {nav === "pending" && pendingSubTab === "history" ? (
+            {effectiveNav === "pending" && pendingSubTab === "history" ? (
               <>
                 <div
                   style={{
@@ -751,7 +860,7 @@ export default function AdminConsolePage() {
                       <th>{ct("应用")}</th>
                       <th>{ct("包名")}</th>
                       <th>{ct("来源")}</th>
-                      <th>{nav === "pending" && pendingSubTab === "rejected" ? ct("驳回 / 下架原因") : ct("版本")}</th>
+                      <th>{effectiveNav === "pending" && pendingSubTab === "rejected" ? ct("驳回 / 下架原因") : ct("版本")}</th>
                       <th>{ct("状态")}</th>
                       <th style={{ textAlign: "right" }}>{ct("操作")}</th>
                     </tr>
@@ -760,12 +869,12 @@ export default function AdminConsolePage() {
                     {visibleApps.length === 0 ? (
                       <tr>
                         <td colSpan={6} style={{ textAlign: "center", padding: 36 }}>
-                          <div style={{ color: "var(--muted)", marginBottom: nav === "pending" ? 12 : 0 }}>
-                            {nav === "pending" && pendingSubTab === "pending"
+                          <div style={{ color: "var(--muted)", marginBottom: effectiveNav === "pending" ? 12 : 0 }}>
+                            {effectiveNav === "pending" && pendingSubTab === "pending"
                               ? ct("当前待审核队列为空")
                               : ct("当前列表为空")}
                           </div>
-                          {nav === "pending" && pendingSubTab === "pending" && (
+                          {effectiveNav === "pending" && pendingSubTab === "pending" && (
                             <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
                               <button
                                 type="button"
@@ -816,7 +925,7 @@ export default function AdminConsolePage() {
                               : ct("本地上传包")}
                           </td>
                           <td style={{ maxWidth: 340, whiteSpace: "normal", fontSize: 12.5, lineHeight: 1.45 }}>
-                            {nav === "pending" && pendingSubTab === "rejected" ? (
+                            {effectiveNav === "pending" && pendingSubTab === "rejected" ? (
                               <span>{app.review_note || ct("（未填写原因）")}</span>
                             ) : (
                               <span>{app.latest_version ? `v${app.latest_version}` : "-"}</span>
@@ -825,7 +934,7 @@ export default function AdminConsolePage() {
                           <td>
                             <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
                               {statusBadge(app.status)}
-                              {nav === "pending" && pendingSubTab === "rejected" && (
+                              {effectiveNav === "pending" && pendingSubTab === "rejected" && (
                                 <span style={{ fontSize: 11, color: "var(--muted)" }}>{formatDateTime(app.updated_at)}</span>
                               )}
                             </div>
@@ -834,9 +943,9 @@ export default function AdminConsolePage() {
                             <div style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
                               <Link
                                 href={buildAppDetailHref(app.id, "review")}
-                                className={`button ${nav === "pending" && pendingSubTab === "pending" ? "button-primary" : ""}`}
+                                className={`button ${effectiveNav === "pending" && pendingSubTab === "pending" ? "button-primary" : ""}`}
                               >
-                                {nav === "pending" && pendingSubTab === "pending" ? ct("审批") : ct("审查")}
+                                {effectiveNav === "pending" && pendingSubTab === "pending" ? ct("审批") : ct("审查")}
                               </Link>
                               <Link href={buildAppDetailHref(app.id, "edit")} className="button">
                                 {ct("编辑")}
@@ -852,7 +961,7 @@ export default function AdminConsolePage() {
             )}
           </div>
 
-          {nav === "pending" && pendingSubTab === "pending" && reviewHistory && reviewHistory.items.length > 0 && (
+          {effectiveNav === "pending" && pendingSubTab === "pending" && reviewHistory && reviewHistory.items.length > 0 && (
             <div className="panel">
               <div className="panel-header">
                 <div>

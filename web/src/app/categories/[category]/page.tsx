@@ -10,16 +10,26 @@ import {
   CategoryHubData,
   DeviceType,
   mediaUrl,
+  safeOfficialStoreUrl,
 } from "@/lib/api";
 import StoreShell from "@/components/StoreShell";
 import HeroBannerCarousel from "@/components/HeroBannerCarousel";
 import PagedAppShelf from "@/components/PagedAppShelf";
 import { useI18n } from "@/lib/i18n";
 
+function safeDecodeParam(raw?: string): string {
+  if (!raw) return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function CategoryPageInner() {
   const params = useParams<{ category: string }>();
   const searchParams = useSearchParams();
-  const categoryName = decodeURIComponent(params?.category || "");
+  const categoryName = safeDecodeParam(params?.category);
   const rankMode =
     searchParams.get("rank") === "downloads"
       ? "downloads"
@@ -27,7 +37,8 @@ function CategoryPageInner() {
       ? "rating"
       : null;
 
-  const { t, tCategory } = useI18n();
+  const { locale, t, tCategory } = useI18n();
+  const isZh = locale.startsWith("zh");
   const [deviceFilter, setDeviceFilter] = useState<"" | DeviceType>("");
   const [hub, setHub] = useState<CategoryHubData | null>(null);
   const [rankingApps, setRankingApps] = useState<AppSummary[]>([]);
@@ -44,9 +55,10 @@ function CategoryPageInner() {
       try {
         const dev = deviceFilter || "all";
         const catPath = encodeURIComponent(categoryName);
+        const langQs = `&lang=${encodeURIComponent(locale)}`;
         const [catsRes, hubRes] = await Promise.all([
-          apiFetch<AppsHomeData>(`/api/v1/store/apps-home?device=${encodeURIComponent(dev)}`),
-          apiFetch<CategoryHubData>(`/api/v1/store/categories/${catPath}?device=${encodeURIComponent(dev)}`),
+          apiFetch<AppsHomeData>(`/api/v1/store/apps-home?device=${encodeURIComponent(dev)}${langQs}`),
+          apiFetch<CategoryHubData>(`/api/v1/store/categories/${catPath}?device=${encodeURIComponent(dev)}${langQs}`),
         ]);
         if (!active) return;
         setHomeCats(catsRes.categories);
@@ -54,7 +66,7 @@ function CategoryPageInner() {
 
         if (rankMode) {
           const ranked = await apiFetch<AppSummary[]>(
-            `/api/v1/store/categories/${catPath}/ranking?by=${rankMode}&device=${encodeURIComponent(dev)}&limit=100`
+            `/api/v1/store/categories/${catPath}/ranking?by=${rankMode}&device=${encodeURIComponent(dev)}&limit=100${langQs}`
           );
           if (!active) return;
           setRankingApps(ranked);
@@ -72,7 +84,7 @@ function CategoryPageInner() {
     return () => {
       active = false;
     };
-  }, [categoryName, deviceFilter, rankMode]);
+  }, [categoryName, deviceFilter, rankMode, locale]);
 
   const catUrl = `/categories/${encodeURIComponent(categoryName)}`;
 
@@ -182,7 +194,13 @@ function CategoryPageInner() {
                       </div>
                     </div>
                     <span className="button" style={{ height: 32, borderRadius: 999 }}>
-                      {t("getPackage")}
+                      {safeOfficialStoreUrl(app.appgallery_url, "appgallery")
+                        ? "AppGallery"
+                        : safeOfficialStoreUrl(app.apptest_url, "apptest")
+                          ? "AppTest"
+                          : isZh
+                            ? "查看"
+                            : "View"}
                     </span>
                   </Link>
                 );

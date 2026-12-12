@@ -1,3 +1,11 @@
+/**
+ * Qmart Open Core — HarmonyOS Multi-Display & Window Topology Controller.
+ *
+ * Owns window resize, avoid-area, window-status, and display hot-plug listeners for
+ * Phone, Foldable, Tablet, PC 2in1, Car/HiCar, and SuperLauncher projections. Coalesces
+ * rapid resize events into bounded refreshes and applies orientation / maximize policies
+ * computed by `DisplayLayoutPolicy`.
+ */
 import { display, window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -44,6 +52,14 @@ function toDisplaySnapshot(item: display.Display): DisplaySnapshotInfo {
   };
 }
 
+/**
+ * Adaptive display/window topology controller for HarmonyOS NEXT.
+ *
+ * Owns the single set of `windowSizeChange`, `avoidAreaChange`, `displayIdChange`,
+ * `windowStatusChange`, and system `display` listeners, coalescing bursts (such as
+ * live multi-window resize drags) into at most one in-flight refresh plus one
+ * trailing refresh so IPC calls never pile up into an unbounded queue.
+ */
 export class WindowDisplayAdapter {
   private static mainWindow?: window.Window;
   private static attached: boolean = false;
@@ -69,7 +85,10 @@ export class WindowDisplayAdapter {
   private static cacheBustedDisplayIds: Set<number> = new Set();
   private static fullScreenAppliedDisplayIds: Set<number> = new Set();
   private static retryTimer: number = -1;
-  private static refreshChain: Promise<void> = Promise.resolve();
+  private static refreshInFlight: boolean = false;
+  private static refreshPending: boolean = false;
+  private static pendingAutoMaximize: boolean = false;
+  private static pendingSize?: window.Size = undefined;
 
   private static clearRetryTimer(): void {
     if (WindowDisplayAdapter.retryTimer >= 0) {
@@ -176,6 +195,9 @@ export class WindowDisplayAdapter {
       try { display.off('change', WindowDisplayAdapter.onSystemDisplayChanged); } catch (_) {}
     }
     WindowDisplayAdapter.clearRetryTimer();
+    WindowDisplayAdapter.refreshPending = false;
+    WindowDisplayAdapter.pendingAutoMaximize = false;
+    WindowDisplayAdapter.pendingSize = undefined;
     WindowDisplayAdapter.mainWindow = undefined;
     WindowDisplayAdapter.onMetricsSynced = undefined;
     WindowDisplayAdapter.attached = false;
@@ -206,9 +228,32 @@ export class WindowDisplayAdapter {
   }
 
   static scheduleRefresh(allowAutoMaximize: boolean = false, latestSize?: window.Size): void {
-    WindowDisplayAdapter.refreshChain = WindowDisplayAdapter.refreshChain
-      .then(() => WindowDisplayAdapter.refresh(allowAutoMaximize, latestSize))
-      .catch(() => {});
+    WindowDisplayAdapter.pendingAutoMaximize = WindowDisplayAdapter.pendingAutoMaximize || allowAutoMaximize;
+    if (latestSize !== undefined) {
+      WindowDisplayAdapter.pendingSize = latestSize;
+    }
+    if (WindowDisplayAdapter.refreshInFlight) {
+      WindowDisplayAdapter.refreshPending = true;
+      return;
+    }
+    WindowDisplayAdapter.drainRefreshLoop();
+  }
+
+  private static drainRefreshLoop(): void {
+    WindowDisplayAdapter.refreshInFlight = true;
+    const autoMax = WindowDisplayAdapter.pendingAutoMaximize;
+    const size = WindowDisplayAdapter.pendingSize;
+    WindowDisplayAdapter.pendingAutoMaximize = false;
+    WindowDisplayAdapter.pendingSize = undefined;
+    WindowDisplayAdapter.refreshPending = false;
+    WindowDisplayAdapter.refresh(autoMax, size)
+      .catch(() => {})
+      .then(() => {
+        WindowDisplayAdapter.refreshInFlight = false;
+        if (WindowDisplayAdapter.refreshPending && WindowDisplayAdapter.attached) {
+          WindowDisplayAdapter.drainRefreshLoop();
+        }
+      });
   }
 
   static async refresh(allowAutoMaximize: boolean = false, latestSize?: window.Size): Promise<void> {

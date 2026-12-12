@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * Lazy-loaded 24-locale translation hook for Developer & Admin Console UI.
+ *
+ * State-flow invariant:
+ * Tracks `{ locale, dict }` as a coupled tuple so rapidly switching languages never
+ * renders strings from a previous locale's dictionary while the next JSON chunk loads.
+ */
 import { useCallback, useEffect, useState } from "react";
 import { useI18n } from "./i18n";
 import enUSPack from "./consoleLocales/en-US.json";
@@ -46,21 +53,24 @@ function interpolate(template: string, vars?: Record<string, string | number>): 
 export function useConsoleI18n() {
   const i18n = useI18n();
   const { locale, t } = i18n;
-  const [dict, setDict] = useState<ConsoleDict | null>(() => CACHE.get(locale) ?? null);
+  const [loadedPack, setLoadedPack] = useState<{ locale: string; dict: ConsoleDict | null }>(() => ({
+    locale,
+    dict: CACHE.get(locale) ?? null,
+  }));
 
   useEffect(() => {
     if (locale === "zh-Hans") {
-      setDict(null);
+      setLoadedPack({ locale, dict: null });
       return;
     }
     const cached = CACHE.get(locale);
     if (cached) {
-      setDict(cached);
+      setLoadedPack({ locale, dict: cached });
       return;
     }
     const loader = LOADERS[locale];
     if (!loader) {
-      setDict(EN_US);
+      setLoadedPack({ locale, dict: EN_US });
       return;
     }
     let cancelled = false;
@@ -68,25 +78,32 @@ export function useConsoleI18n() {
       .then((mod) => {
         const loaded = (mod.default || mod) as ConsoleDict;
         CACHE.set(locale, loaded);
-        if (!cancelled) setDict(loaded);
+        if (!cancelled) setLoadedPack({ locale, dict: loaded });
       })
       .catch(() => {
-        if (!cancelled) setDict(EN_US);
+        if (!cancelled) setLoadedPack({ locale, dict: EN_US });
       });
     return () => {
       cancelled = true;
     };
   }, [locale]);
 
+  const activeDict =
+    locale === "zh-Hans"
+      ? null
+      : loadedPack.locale === locale
+        ? loadedPack.dict
+        : CACHE.get(locale) ?? null;
+
   const ct = useCallback(
     (zhKey: string, vars?: Record<string, string | number>): string => {
       const raw =
         locale === "zh-Hans"
           ? zhKey
-          : (dict && dict[zhKey]) || EN_US[zhKey] || zhKey;
+          : (activeDict && activeDict[zhKey]) || EN_US[zhKey] || zhKey;
       return interpolate(raw, vars);
     },
-    [locale, dict]
+    [locale, activeDict]
   );
 
   const tDevice = useCallback(

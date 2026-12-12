@@ -22,6 +22,7 @@ def test_two_stage_precision_search_and_store_links_endpoint(api_client):
                 "description": desc,
                 "category": "效率工具",
                 "supported_devices": ["phone", "tablet", "pc_2in1"],
+                "appgallery_url": f"https://appgallery.huawei.com/app/detail?id={bundle}",
             },
         )
         assert r.status_code in (200, 201), r.text
@@ -36,7 +37,7 @@ def test_two_stage_precision_search_and_store_links_endpoint(api_client):
 
     # App A: featured app whose long description mentions "Qly" and "quantum-ledger", but name is unrelated
     a_id = create_and_publish(
-        "com.example.featurednoise",
+        "org.qmart.featurednoise",
         "SuperNote",
         "Markdown notebook",
         "Inspired by Qly Mail and includes quantum-ledger sync.",
@@ -44,7 +45,7 @@ def test_two_stage_precision_search_and_store_links_endpoint(api_client):
     )
     # App B: subtitle mentions Qly
     create_and_publish(
-        "com.example.qlyhelper",
+        "org.qmart.qlyhelper",
         "MailCompanion",
         "Best Qly plugin helper",
         "Works alongside mail apps.",

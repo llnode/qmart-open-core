@@ -168,13 +168,45 @@ DSH_GO_CARD_I18N: dict[str, LocalizedCardMeta] = {
 
 
 # ==============================================================================
-# DSH GO (`dsh-go`, Card 17) — Full Rich Editorial Story (22 Non-ZH Locales)
+# DSH GO (`dsh-go`, Card 17) — Full Rich Editorial Story (All 24 Locales)
 # ==============================================================================
 
 DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
+    "zh-Hans": LocalizedStoryBundle(
+        paragraphs=(
+            "由原作者 ccch1mneyyy 基于 AGPL-3.0 协议开源打造（社区独立开源客户端，与官方无隶属关系），DSH Go 把你的鸿蒙手机或平板变成一座随身 AI 工程工作台。它内置免 Root 的本地 Linux 沙盒（Ubuntu、Node.js 与 DSH 引擎），无需外接电脑就能在口袋里运行 Python 脚本、生成表格报表并直接查阅产出文件。",
+            "当重度代码库留在桌面工作站或云服务器时，一键主机切换面板即可通过 SSH 或 ds-harness-remote 直连家里的电脑、Mac 或 Linux 主机。你可以实时跟踪代码差异、在生成中途插话纠偏或排队追加指令、将冗长的工具日志折叠为清晰摘要、内联预览 HTML/SVG/音视频与 ZIP 交付物，并支持鸿蒙后台与锁屏语音通话保活。",
+            "细节打磨贯穿每一处场景：平板端自动展开自适应双栏侧边工作区，一键在原生客户端与官方 Web 界面之间切换；Phone Control 将参数化技能脚本回放与三级确认保护结合，守住敏感操作边界。会话结束后还可导出精美长图卡片、逐步执行回放或可随时撤销的端到端加密分享链接，并搭配自定义液态玻璃主题与像素鲸鱼伙伴 Deepy。",
+        ),
+        features=(
+            ("内置本机 Ubuntu 沙盒 + 多主机 SSH", "免 Root 在本机运行 DSH 引擎，或一键切换连接桌面 PC、Mac 与远程服务器查看终端进度与实时代码差异。"),
+            ("实时插话纠偏与丰富文件内联预览", "生成过程中随时打断或排队补充指令，自动折叠工具调用步骤，原地切换消息版本并直接预览 HTML/SVG/ZIP/媒体文件。"),
+            ("Phone Control 与三级安全确认护栏", "支持自动化执行与参数化技能回放，自由选择每次询问、任务级确认或始终允许，并对敏感操作提供严格保护。"),
+            ("平板双栏布局、原生/Web 切换与加密分享", "大屏自适应双栏、鸿蒙后台语音保活、一键切换原生与 Web 视图、可撤销端到端加密链接及自定义主题工坊。"),
+        ),
+        wide_caption="DSH Go 官方 v1.7.0 平板自适应双栏与横屏工作台",
+        duo_caption="鸿蒙手机端本地 Linux 任务执行与多主机 SSH 快捷切换",
+        whisper="源自原作者 ccch1mneyyy 的 AGPL-3.0 开源作品——把完整工作站的掌控力装进口袋。",
+    ),
+    "zh-Hant": LocalizedStoryBundle(
+        paragraphs=(
+            "由原作者 ccch1mneyyy 基於 AGPL-3.0 協議開源打造（社群獨立開源用戶端，與官方無隸屬關係），DSH Go 把你的鴻蒙手機或平板變成一座隨身 AI 工程工作台。它內建免 Root 的本地 Linux 沙盒（Ubuntu、Node.js 與 DSH 引擎），無需外接電腦就能在口袋裡執行 Python 腳本、產生表格報表並直接檢視產出檔案。",
+            "當重度程式碼庫留在桌面工作站或雲端伺服器時，一鍵主機切換面板即可透過 SSH 或 ds-harness-remote 直連家裡的電腦、Mac 或 Linux 主機。你可以即時追蹤程式碼差異、在產生中途插話糾偏或排隊追加指令、將冗長的工具日誌摺疊為清晰摘要、內聯預覽 HTML/SVG/影音與 ZIP 交付物，並支援鴻蒙背景與鎖屏語音通話保活。",
+            "細節打磨貫穿每一處場景：平板端自動展開自適應雙欄側邊工作區，一鍵在原生用戶端與官方 Web 介面之間切換；Phone Control 將參數化技能腳本回放與三級確認保護結合，守住敏感操作邊界。會話結束後還可匯出精美長圖卡片、逐步執行回放或可隨時撤銷的端對端加密分享連結，並搭配自訂液態玻璃主題與像素鯨魚夥伴 Deepy。",
+        ),
+        features=(
+            ("內建本機 Ubuntu 沙盒 + 多主機 SSH", "免 Root 在本機執行 DSH 引擎，或一鍵切換連線桌面 PC、Mac 與遠端伺服器檢視終端進度與即時程式碼差異。"),
+            ("即時插話糾偏與豐富檔案內聯預覽", "產生過程中隨時打斷或排隊補充指令，自動摺疊工具呼叫步驟，原地切換訊息版本並直接預覽 HTML/SVG/ZIP/媒體檔案。"),
+            ("Phone Control 與三級安全確認護欄", "支援自動化執行與參數化技能回放，自由選擇每次詢問、任務級確認或始終允許，並對敏感操作提供嚴格保護。"),
+            ("平板雙欄佈局、原生/Web 切換與加密分享", "大螢幕自適應雙欄、鴻蒙背景語音保活、一鍵切換原生與 Web 檢視、可撤銷端對端加密連結及自訂主題工坊。"),
+        ),
+        wide_caption="DSH Go 官方 v1.7.0 平板自適應雙欄與橫屏工作台",
+        duo_caption="鴻蒙手機端本地 Linux 任務執行與多主機 SSH 快捷切換",
+        whisper="源自原作者 ccch1mneyyy 的 AGPL-3.0 開源作品——把完整工作站的掌控力裝進口袋。",
+    ),
     "en-US": LocalizedStoryBundle(
         paragraphs=(
-            "Built by upstream author ccch1mneyyy under AGPL-3.0 (an independent open-source client, not affiliated with DeepSeek), DSH Go turns your HarmonyOS phone or tablet into a capable DeepSeek Harness workspace. It ships a self-contained local Linux runtime—Ubuntu, Node.js, and the DSH engine—with zero root required, so generating spreadsheets, running Python scripts, and inspecting output files works right inside your pocket.",
+            "Built by upstream author ccch1mneyyy under AGPL-3.0 (an independent community open-source client), DSH Go turns your HarmonyOS phone or tablet into a capable AI Agent Harness workspace. It ships a self-contained local Linux runtime—Ubuntu, Node.js, and the DSH engine—with zero root required, so generating spreadsheets, running Python scripts, and inspecting output files works right inside your pocket.",
             "When heavier projects live on your desk or in the cloud, a single host-switcher sheet connects over SSH or ds-harness-remote to your home PC, studio Mac, or Linux server. You can follow live code diffs, interrupt or queue follow-up instructions mid-generation without waiting for long runs to stop, collapse multi-step tool logs into crisp summaries, preview HTML, SVG, audio, video, or ZIP deliverables inline, and keep real-time voice calls running in the background or on the lock screen.",
             "Every layer shows thoughtful polish: tablets unlock an adaptive dual-pane sidebar layout, one tap flips between the native client and the official Web interface, and Phone Control adds parameterized skill replay guarded by a three-tier confirmation sheet that protects sensitive actions. Wrap up a session by exporting stylized long share cards, step-by-step execution replays, or revocable end-to-end encrypted links—and customize the space with glass themes and the Deepy pixel whale companion.",
         ),
@@ -190,7 +222,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "en-GB": LocalizedStoryBundle(
         paragraphs=(
-            "Created by original upstream author ccch1mneyyy under AGPL-3.0 (an independent community client, not affiliated with DeepSeek), DSH Go brings a full DeepSeek Harness workspace to HarmonyOS phones and tablets. Its built-in local Linux environment—Ubuntu, Node.js, and the DSH engine—requires no root access, letting you run scripts and produce spreadsheets or charts directly on the device.",
+            "Created by original upstream author ccch1mneyyy under AGPL-3.0 (an independent community open-source client), DSH Go brings a full AI Agent Harness workspace to HarmonyOS phones and tablets. Its built-in local Linux environment—Ubuntu, Node.js, and the DSH engine—requires no root access, letting you run scripts and produce spreadsheets or charts directly on the device.",
             "Whenever work sits on a desktop or server, the host switcher connects via SSH or ds-harness-remote to your PC, Mac, or Linux box. You can inspect live diffs, steer or queue prompts mid-generation instead of waiting for long loops to finish, fold noisy tool calls into tidy summaries, preview HTML, SVG, media, or ZIP files inline, and continue background or lock-screen voice calls on HarmonyOS.",
             "Attention to detail carries across every workflow: tablets open a responsive dual-pane sidebar, one tap switches between the native client and the official Web view, and Phone Control pairs skill-script replay with three-tier confirmation to safeguard sensitive actions. Export polished share cards, step-by-step replays, or revocable end-to-end encrypted links, all framed in custom glass themes alongside the Deepy pixel whale.",
         ),
@@ -206,7 +238,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "ja-JP": LocalizedStoryBundle(
         paragraphs=(
-            "原作者 ccch1mneyyy によって AGPL-3.0 で公開されている DSH Go（DeepSeek 公式アプリではない独立オープンソースクライアント）は、HarmonyOS スマホ・タブレットを本格的な DeepSeek Harness 作業台へ変えます。ルート権限不要で Ubuntu・Node.js・DSH エンジンをローカル内蔵しているため、表計算やグラフ出力、スクリプト実行まで端末単体で完結します。",
+            "原作者 ccch1mneyyy によって AGPL-3.0 で公開されている DSH Go（独立コミュニティによるオープンソースクライアント）は、HarmonyOS スマホ・タブレットを本格的な AI Agent Harness 作業台へ変えます。ルート権限不要で Ubuntu・Node.js・DSH エンジンをローカル内蔵しているため、表計算やグラフ出力、スクリプト実行まで端末単体で完結します。",
             "重い開発作業がデスクトップやサーバー側にあるときは、ホスト切替シートから SSH または ds-harness-remote で自宅 PC・スタジオ Mac・リモートサーバーへ瞬時に接続。生成中でも待たずに割り込み指示やメッセージ予約ができ、複数ステップのツール呼び出しも自動で要約表示。HTML・SVG・音声・動画・ZIP のインラインプレビューや、HarmonyOS でのバックグラウンド／ロック画面音声通話にも対応します。",
             "細部の完成度も抜群です。タブレットでは左右 2 ペインの適応レイアウトが開き、ネイティブ画面と公式 Web 画面もワンタップで切替可能。端末操作機能ではスキル記録・再生に加えて 3 段階の確認ガードが機密操作を守ります。さらに暗号化共有リンク・実行リプレイ・長尺共有カード・カスタムテーマスタジオ、そしてピクセルクジラの Deepy も楽しめます。",
         ),
@@ -222,7 +254,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "ko-KR": LocalizedStoryBundle(
         paragraphs=(
-            "원작자 ccch1mneyyy가 AGPL-3.0으로 공개한 오픈소스 클라이언트 DSH Go(DeepSeek 공식 앱이 아닌 독립 커뮤니티 프로젝트)는 HarmonyOS 폰과 태블릿을 본격적인 DeepSeek Harness 워크스페이스로 바꿔줍니다. 루팅 없이 내장된 로컬 Ubuntu·Node.js·DSH 엔진 덕분에 스프레드시트 생성과 스크립트 실행을 기기에서 바로 처리할 수 있습니다.",
+            "원작자 ccch1mneyyy가 AGPL-3.0으로 공개한 오픈소스 클라이언트 DSH Go(독립 커뮤니티 오픈소스 프로젝트)는 HarmonyOS 폰과 태블릿을 본격적인 AI Agent Harness 워크스페이스로 바꿔줍니다. 루팅 없이 내장된 로컬 Ubuntu·Node.js·DSH 엔진 덕분에 스프레드시트 생성과 스크립트 실행을 기기에서 바로 처리할 수 있습니다.",
             "더 큰 코드베이스가 데스크톱이나 서버에 있다면 호스트 전환 시트에서 SSH 또는 ds-harness-remote로 집 PC, 작업실 Mac, 리눅스 서버에 바로 연결할 수 있습니다. 답변 생성 도중에도 기다리지 않고 즉시 개입하거나 다음 지시를 대기열에 넣을 수 있으며, 다단계 도구 호출 요약 접기, HTML·SVG·오디오·비디오·ZIP 인라인 미리보기, HarmonyOS 백그라운드·잠금화면 음성 통화까지 지원합니다.",
             "태블릿 가로 모드에서는 2단 사이드바 레이아웃이 자동으로 펼쳐지고, 네이티브 UI와 공식 Web UI를 탭 한 번으로 오갈 수 있습니다. 스마트폰 제어 기능은 스킬 스크립트 재생과 함께 민감한 동작을 보호하는 3단계 확인창을 제공합니다. 세션이 끝나면 스타일리시한 공유 카드, 실행 리플레이, 만료·취소 가능한 종단간 암호화 링크로 공유하고, 커스텀 테마와 픽셀 고래 Deepy로 나만의 공간을 꾸며보세요.",
         ),
@@ -238,7 +270,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "fr-FR": LocalizedStoryBundle(
         paragraphs=(
-            "Développé en open source sous licence AGPL-3.0 par l'auteur original ccch1mneyyy (client communautaire indépendant, non affilié à DeepSeek), DSH Go transforme votre téléphone ou tablette HarmonyOS en véritable poste DeepSeek Harness. Il embarque un environnement Linux local complet — Ubuntu, Node.js et le moteur DSH — sans accès root, pour exécuter des scripts et produire des fichiers directement sur l'appareil.",
+            "Développé en open source sous licence AGPL-3.0 par l'auteur original ccch1mneyyy (client communautaire open source indépendant), DSH Go transforme votre téléphone ou tablette HarmonyOS en véritable poste AI Agent Harness. Il embarque un environnement Linux local complet — Ubuntu, Node.js et le moteur DSH — sans accès root, pour exécuter des scripts et produire des fichiers directement sur l'appareil.",
             "Pour les projets stockés sur ordinateur ou serveur, un sélecteur d'hôtes relie instantanément via SSH ou ds-harness-remote votre PC, votre Mac ou vos machines distantes. Vous pouvez suivre les diffs de code, réorienter ou mettre en file d'attente un message pendant la génération sans attendre, replier les appels d'outils en résumés lisibles, prévisualiser HTML, SVG, audio, vidéo ou ZIP, et poursuivre vos appels vocaux en arrière-plan sur HarmonyOS.",
             "Sur tablette, l'interface adopte un double volet adaptatif avec liste des conversations, tout en permettant de basculer d'un geste entre l'interface native et la vue Web officielle. Le contrôle du téléphone associe relecture de scripts et confirmation à trois niveaux pour protéger les actions sensibles, tandis que le studio de thèmes, le compagnon baleine pixelisée Deepy et les liens de partage chiffrés de bout en bout soignent chaque détail.",
         ),
@@ -254,7 +286,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "de-DE": LocalizedStoryBundle(
         paragraphs=(
-            "Das von Originalautor ccch1mneyyy unter AGPL-3.0 entwickelte DSH Go (ein unabhängiger Open-Source-Client ohne Verbindung zu DeepSeek) verwandelt HarmonyOS-Smartphones und -Tablets in einen vollwertigen DeepSeek-Harness-Arbeitsplatz. Eine integrierte lokale Linux-Umgebung mit Ubuntu, Node.js und DSH-Engine läuft ganz ohne Root, sodass Tabellen, Diagramme und Skripte direkt auf dem Gerät entstehen.",
+            "Das von Originalautor ccch1mneyyy unter AGPL-3.0 entwickelte DSH Go (ein unabhängiger Community-Open-Source-Client) verwandelt HarmonyOS-Smartphones und -Tablets in einen vollwertigen AI-Agent-Harness-Arbeitsplatz. Eine integrierte lokale Linux-Umgebung mit Ubuntu, Node.js und DSH-Engine läuft ganz ohne Root, sodass Tabellen, Diagramme und Skripte direkt auf dem Gerät entstehen.",
             "Liegen größere Projekte auf dem Desktop oder Server, verbindet der Host-Wechsler per SSH oder ds-harness-remote direkt mit PC, Mac oder Linux-Rechner. Während der Generierung lassen sich laufende Antworten jederzeit umlenken oder Folgeaufträge einreihen, Werkzeugschritte übersichtlich einklappen, HTML, SVG, Medien und ZIP-Archive direkt prüfen sowie Hintergrund- und Sperrbildschirm-Sprachanrufe unter HarmonyOS nutzen.",
             "Auf Tablets entfaltet sich ein zweispaltiges Seitenleisten-Layout, ein Tipp wechselt verlustfrei zwischen nativer App und offizieller Web-Ansicht, und die Gerätesteuerung sichert sensible Aktionen mit einer dreistufigen Bestätigung ab. Zum Abschluss teilen Sie stilisierte Karten, Schritt-für-Schritt-Wiedergaben oder widerrufbare Ende-zu-Ende-verschlüsselte Links – abgerundet durch Glas-Themes und den Pixel-Wal Deepy.",
         ),
@@ -270,7 +302,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "es-ES": LocalizedStoryBundle(
         paragraphs=(
-            "Creado por el autor original ccch1mneyyy bajo licencia AGPL-3.0 (un cliente comunitario independiente, sin afiliación con DeepSeek), DSH Go convierte tu móvil o tablet HarmonyOS en un completo espacio de trabajo DeepSeek Harness. Incluye un entorno Linux local con Ubuntu, Node.js y el motor DSH sin necesidad de root, para ejecutar scripts y generar archivos directamente en el dispositivo.",
+            "Creado por el autor original ccch1mneyyy bajo licencia AGPL-3.0 (un cliente comunitario de código abierto independiente), DSH Go convierte tu móvil o tablet HarmonyOS en un completo espacio de trabajo AI Agent Harness. Incluye un entorno Linux local con Ubuntu, Node.js y el motor DSH sin necesidad de root, para ejecutar scripts y generar archivos directamente en el dispositivo.",
             "Cuando el trabajo pesado vive en tu ordenador o servidor, el selector de hosts conecta por SSH o ds-harness-remote con tu PC, Mac o máquina Linux. Puedes revisar diffs en directo, intervenir o encolar instrucciones sin esperar a que termine la respuesta, plegar las llamadas a herramientas en resúmenes limpios, previsualizar HTML, SVG, audio, vídeo o ZIP y mantener llamadas de voz en segundo plano en HarmonyOS.",
             "En tablets se despliega una barra lateral adaptativa de doble panel, un toque alterna entre la interfaz nativa y la vista Web oficial, y el control del teléfono combina repetición de scripts con una confirmación en tres niveles para proteger acciones sensibles. Comparte tarjetas visuales, reproducciones paso a paso o enlaces cifrados de extremo a extremo revocables, todo con temas de cristal y la ballena pixelada Deepy.",
         ),
@@ -286,7 +318,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "es-419": LocalizedStoryBundle(
         paragraphs=(
-            "Desarrollado por su autor original ccch1mneyyy bajo licencia AGPL-3.0 (un cliente abierto independiente, no afiliado a DeepSeek), DSH Go convierte tu teléfono o tablet HarmonyOS en un verdadero espacio de trabajo DeepSeek Harness. Trae integrado un entorno Linux local con Ubuntu, Node.js y el motor DSH sin requerir root, listo para correr scripts y entregar archivos directo en el equipo.",
+            "Desarrollado por su autor original ccch1mneyyy bajo licencia AGPL-3.0 (un cliente comunitario de código abierto independiente), DSH Go convierte tu teléfono o tablet HarmonyOS en un verdadero espacio de trabajo AI Agent Harness. Trae integrado un entorno Linux local con Ubuntu, Node.js y el motor DSH sin requerir root, listo para correr scripts y entregar archivos directo en el equipo.",
             "Si tus proyectos viven en la computadora o en un servidor, el selector de hosts se conecta por SSH o ds-harness-remote a tu PC, Mac o servidor Linux. Permite seguir diffs en tiempo real, interrumpir o poner mensajes en cola mientras genera, contraer los pasos de herramientas, previsualizar HTML, SVG, audio, video o ZIP y continuar llamadas de voz en segundo plano en HarmonyOS.",
             "En tablets activa un diseño adaptable de doble panel, un toque alterna entre la app nativa y la interfaz Web oficial, y el control del teléfono suma scripts reutilizables protegidos por tres niveles de confirmación para acciones sensibles. Además puedes compartir tarjetas estilizadas, repeticiones del proceso o enlaces cifrados de extremo a extremo revocables, junto con temas de vidrio y la ballena pixelada Deepy.",
         ),
@@ -302,7 +334,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "pt-PT": LocalizedStoryBundle(
         paragraphs=(
-            "Criado pelo autor original ccch1mneyyy sob licença AGPL-3.0 (um cliente comunitário independente, sem afiliação à DeepSeek), o DSH Go transforma o seu telemóvel ou tablet HarmonyOS num espaço de trabalho DeepSeek Harness completo. Integra um ambiente Linux local com Ubuntu, Node.js e motor DSH sem root, permitindo correr scripts e gerar ficheiros diretamente no dispositivo.",
+            "Criado pelo autor original ccch1mneyyy sob licença AGPL-3.0 (um cliente comunitário independente de código aberto), o DSH Go transforma o seu telemóvel ou tablet HarmonyOS num espaço de trabalho AI Agent Harness completo. Integra um ambiente Linux local com Ubuntu, Node.js e motor DSH sem root, permitindo correr scripts e gerar ficheiros diretamente no dispositivo.",
             "Quando os projetos estão no computador ou servidor, o seletor de anfitriões liga-se por SSH ou ds-harness-remote ao seu PC, Mac ou máquina Linux. Pode acompanhar diffs em direto, intervir ou colocar instruções em fila durante a geração, recolher registos de ferramentas, pré-visualizar HTML, SVG, áudio, vídeo ou ZIP e manter chamadas de voz em segundo plano no HarmonyOS.",
             "Em tablets surge uma barra lateral de duplo painel, um toque alterna entre a interface nativa e a vista Web oficial, e o controlo do telemóvel junta repetição de scripts com confirmação em três níveis para proteger ações sensíveis. Partilhe cartões visuais, repetições passo a passo ou ligações encriptadas ponta a ponta revogáveis, acompanhados por temas em vidro e pela baleia em píxeis Deepy.",
         ),
@@ -318,7 +350,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "pt-BR": LocalizedStoryBundle(
         paragraphs=(
-            "Desenvolvido pelo autor original ccch1mneyyy sob licença AGPL-3.0 (um cliente independente de código aberto, sem vínculo oficial com a DeepSeek), o DSH Go transforma seu celular ou tablet HarmonyOS em um workspace DeepSeek Harness completo. Ele traz um ambiente Linux local com Ubuntu, Node.js e motor DSH sem precisar de root, gerando planilhas, gráficos e rodando scripts direto no aparelho.",
+            "Desenvolvido pelo autor original ccch1mneyyy sob licença AGPL-3.0 (um cliente comunitário independente de código aberto), o DSH Go transforma seu celular ou tablet HarmonyOS em um workspace AI Agent Harness completo. Ele traz um ambiente Linux local com Ubuntu, Node.js e motor DSH sem precisar de root, gerando planilhas, gráficos e rodando scripts direto no aparelho.",
             "Quando o código principal está no desktop ou servidor, o seletor de hosts conecta via SSH ou ds-harness-remote ao seu PC, Mac ou servidor Linux. Você acompanha diffs ao vivo, interrompe ou enfileira mensagens no meio da geração sem esperar o ciclo terminar, recolhe chamadas de ferramentas em resumos limpos, visualiza HTML, SVG, áudio, vídeo ou ZIP e mantém chamadas de voz em segundo plano no HarmonyOS.",
             "No tablet, o layout abre automaticamente em painel duplo com lista de conversas, um toque alterna entre a interface nativa e a versão Web oficial, e o controle do celular combina scripts parametrizados com confirmação em três níveis para proteger ações sensíveis. Finalize compartilhando cards longos, replays passo a passo ou links com criptografia de ponta a ponta revogáveis, com estúdio de temas e a baleia pixelada Deepy.",
         ),
@@ -334,7 +366,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "it-IT": LocalizedStoryBundle(
         paragraphs=(
-            "Realizzato dall'autore originale ccch1mneyyy con licenza AGPL-3.0 (client open source indipendente, non affiliato a DeepSeek), DSH Go trasforma smartphone e tablet HarmonyOS in un vero ambiente DeepSeek Harness. Include un runtime Linux locale completo di Ubuntu, Node.js e motore DSH senza root, per eseguire script e generare file direttamente sul dispositivo.",
+            "Realizzato dall'autore originale ccch1mneyyy con licenza AGPL-3.0 (client open source comunitario indipendente), DSH Go trasforma smartphone e tablet HarmonyOS in un vero ambiente AI Agent Harness. Include un runtime Linux locale completo di Ubuntu, Node.js e motore DSH senza root, per eseguire script e generare file direttamente sul dispositivo.",
             "Quando i progetti risiedono sul computer o su un server, il selettore host si collega via SSH o ds-harness-remote a PC, Mac o macchine Linux. Puoi seguire i diff del codice dal vivo, intervenire o accodare richieste durante la generazione senza attendere, comprimere le chiamate agli strumenti in riepiloghi puliti, aprire anteprime HTML, SVG, audio, video o ZIP e mantenere attive le chiamate vocali in background su HarmonyOS.",
             "Su tablet si apre un layout adattivo a doppia colonna, un tocco passa dall'interfaccia nativa alla vista Web ufficiale e il controllo del telefono abbina script riutilizzabili a una conferma su tre livelli che tutela le operazioni sensibili. Esporta schede di condivisione, replay passo passo o link cifrati end-to-end revocabili, personalizzando lo spazio con temi in vetro e la balena pixel Deepy.",
         ),
@@ -350,7 +382,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "nl-NL": LocalizedStoryBundle(
         paragraphs=(
-            "DSH Go, gebouwd door oorspronkelijk auteur ccch1mneyyy onder AGPL-3.0 (een onafhankelijke open-sourceclient, niet gelieerd aan DeepSeek), verandert je HarmonyOS-telefoon of -tablet in een volwaardige DeepSeek Harness-werkplek. Dankzij de ingebouwde lokale Linux-omgeving met Ubuntu, Node.js en de DSH-engine zonder root draai je scripts en genereer je bestanden rechtstreeks op het toestel.",
+            "DSH Go, gebouwd door oorspronkelijk auteur ccch1mneyyy onder AGPL-3.0 (een onafhankelijke open-source communityclient), verandert je HarmonyOS-telefoon of -tablet in een volwaardige AI Agent Harness-werkplek. Dankzij de ingebouwde lokale Linux-omgeving met Ubuntu, Node.js en de DSH-engine zonder root draai je scripts en genereer je bestanden rechtstreeks op het toestel.",
             "Staan je grotere projecten op een desktop of server, dan schakelt de hostkiezer via SSH of ds-harness-remote direct over naar je pc, Mac of Linux-server. Volg code-diffs live, stuur halverwege het genereren bij of zet vervolgopdrachten in de wachtrij, klap tool-stappen overzichtelijk in, bekijk HTML, SVG, media of ZIP direct en voer spraakgesprekken op de achtergrond onder HarmonyOS.",
             "Op tablets verschijnt automatisch een adaptieve zijbalk met twee kolommen, één tik wisselt tussen de native app en de officiële webweergave, en telefoonbediening koppelt skill-scripts aan drietraps bevestiging voor gevoelige acties. Deel fraaie kaarten, stap-voor-stap replays of intrekbare end-to-end versleutelde links in een zelfgekozen glasthema met pixelwalvis Deepy.",
         ),
@@ -366,7 +398,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "ru-RU": LocalizedStoryBundle(
         paragraphs=(
-            "Созданный оригинальным автором ccch1mneyyy под лицензией AGPL-3.0 (независимый открытый клиент, не связанный с DeepSeek), DSH Go превращает смартфон или планшет на HarmonyOS в полноценную рабочую среду DeepSeek Harness. Встроенное локальное окружение Linux (Ubuntu, Node.js и движок DSH) работает без root-доступа, позволяя запускать скрипты и получать таблицы и графики прямо на устройстве.",
+            "Созданный оригинальным автором ccch1mneyyy под лицензией AGPL-3.0 (независимый открытый клиент сообщества), DSH Go превращает смартфон или планшет на HarmonyOS в полноценную рабочую среду AI Agent Harness. Встроенное локальное окружение Linux (Ubuntu, Node.js и движок DSH) работает без root-доступа, позволяя запускать скрипты и получать таблицы и графики прямо на устройстве.",
             "Если рабочие проекты находятся на компьютере или сервере, переключатель хостов по SSH или ds-harness-remote мгновенно подключается к домашнему ПК, рабочему Mac или Linux-серверу. Вы видите diff кода в реальном времени, можете вмешаться или поставить следующее сообщение в очередь прямо во время генерации, сворачивать вызовы инструментов, открывать HTML, SVG, медиа и ZIP внутри чата и вести голосовые звонки в фоне на HarmonyOS.",
             "На планшетах раскрывается адаптивный двухпанельный интерфейс со списком сессий, одно касание переключает между нативным клиентом и официальным веб-интерфейсом, а управление телефоном сочетает воспроизведение скриптов с трехуровневым подтверждением для защиты чувствительных действий. Сессиями удобно делиться через длинные карточки, пошаговые повторы или отзываемые сквозно-шифрованные ссылки, настраивая оформление в студии тем рядом с пиксельным китом Deepy.",
         ),
@@ -382,7 +414,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "pl-PL": LocalizedStoryBundle(
         paragraphs=(
-            "Stworzony przez oryginalnego autora ccch1mneyyy na licencji AGPL-3.0 (niezależny klient open source, niepowiązany z DeepSeek), DSH Go zamienia telefon lub tablet HarmonyOS w pełnoprawną przestrzeń roboczą DeepSeek Harness. Wbudowane lokalne środowisko Linux — Ubuntu, Node.js i silnik DSH — działa bez roota, umożliwiając uruchamianie skryptów oraz tworzenie arkuszy i wykresów prosto w kieszeni.",
+            "Stworzony przez oryginalnego autora ccch1mneyyy na licencji AGPL-3.0 (niezależny klient open source społeczności), DSH Go zamienia telefon lub tablet HarmonyOS w pełnoprawną przestrzeń roboczą AI Agent Harness. Wbudowane lokalne środowisko Linux — Ubuntu, Node.js i silnik DSH — działa bez roota, umożliwiając uruchamianie skryptów oraz tworzenie arkuszy i wykresów prosto w kieszeni.",
             "Gdy cięższe zadania czekają na komputerze lub serwerze, przełącznik hostów łączy się przez SSH lub ds-harness-remote z domowym PC, firmowym Makiem czy serwerem Linux. Możesz śledzić diffy kodu na żywo, korygować kurs lub kolejkować polecenia w trakcie generowania, zwijać kroki narzędzi w czytelne podsumowania, podglądać HTML, SVG, multimedia i ZIP oraz prowadzić połączenia głosowe w tle na HarmonyOS.",
             "Na tabletach włącza się dwukolumnowy układ z paskiem rozmów, jedno stuknięcie przełącza widok natywny i oficjalny Web, a sterowanie telefonem łączy skrypty umiejętności z trzystopniowym potwierdzeniem chroniącym wrażliwe operacje. Gotowe sesje udostępnisz jako karty graficzne, odtwarzane kroki lub odwoływalne linki z szyfrowaniem end-to-end — w wybranych szklanych motywach z pikselowym wielorybem Deepy.",
         ),
@@ -398,7 +430,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "tr-TR": LocalizedStoryBundle(
         paragraphs=(
-            "Asıl geliştirici ccch1mneyyy tarafından AGPL-3.0 lisansıyla sunulan DSH Go (DeepSeek'e bağlı olmayan bağımsız açık kaynak istemci), HarmonyOS telefon ve tabletinizi güçlü bir DeepSeek Harness çalışma alanına dönüştürür. Root gerektirmeyen dahili yerel Linux ortamı — Ubuntu, Node.js ve DSH motoru — sayesinde komut dosyaları çalıştırıp tablo ve grafik dosyalarını doğrudan cihazda üretebilirsiniz.",
+            "Asıl geliştirici ccch1mneyyy tarafından AGPL-3.0 lisansıyla sunulan DSH Go (bağımsız topluluk açık kaynak istemcisi), HarmonyOS telefon ve tabletinizi güçlü bir AI Agent Harness çalışma alanına dönüştürür. Root gerektirmeyen dahili yerel Linux ortamı — Ubuntu, Node.js ve DSH motoru — sayesinde komut dosyaları çalıştırıp tablo ve grafik dosyalarını doğrudan cihazda üretebilirsiniz.",
             "Daha büyük projeler masaüstünüzde veya sunucuda duruyorsa, ana bilgisayar değiştirici SSH ya da ds-harness-remote üzerinden ev PC'nize, Mac'inize veya Linux sunucunuza bağlanır. Canlı kod farklarını izleyebilir, yanıt üretilirken beklemeden araya girip yeni talimat sıraya alabilir, araç adımlarını özetleyebilir, HTML/SVG/medya/ZIP önizleyebilir ve HarmonyOS'ta arka plan veya kilit ekranı sesli görüşmeleri sürdürebilirsiniz.",
             "Tabletlerde çift sütunlu uyarlanabilir kenar çubuğu açılır; tek dokunuşla yerel arayüz ile resmi Web görünümü arasında geçiş yapılır; Telefon Kontrolü ise hassas işlemleri koruyan üç kademeli onay mekanizmasıyla beceri betiklerini güvenle yürütür. Şık paylaşım kartları, adım adım tekrarlar, iptal edilebilir uçtan uca şifreli bağlantılar, cam temalar ve piksel balina Deepy deneyimi tamamlar.",
         ),
@@ -414,7 +446,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "ar": LocalizedStoryBundle(
         paragraphs=(
-            "طُوّر تطبيق DSH Go بواسطة المطور الأصلي ccch1mneyyy بترخيص AGPL-3.0 مفتوح المصدر (كتطبيق مجتمعي مستقل غير تابع لـ DeepSeek)، ليحوّل هاتفك أو جهازك اللوحي بنظام HarmonyOS إلى مساحة عمل متكاملة لـ DeepSeek Harness. يضم التطبيق بيئة لينكس محلية مدمجة تشمل Ubuntu وNode.js ومحرك DSH دون الحاجة لصلاحيات الجذر، ما يتيح تشغيل السكربتات وتوليد الجداول والملفات مباشرة على جهازك.",
+            "طُوّر تطبيق DSH Go بواسطة المطور الأصلي ccch1mneyyy بترخيص AGPL-3.0 مفتوح المصدر (تطبيق مجتمعي مستقل ومفتوح المصدر)، ليحوّل هاتفك أو جهازك اللوحي بنظام HarmonyOS إلى مساحة عمل متكاملة لـ AI Agent Harness. يضم التطبيق بيئة لينكس محلية مدمجة تشمل Ubuntu وNode.js ومحرك DSH دون الحاجة لصلاحيات الجذر، ما يتيح تشغيل السكربتات وتوليد الجداول والملفات مباشرة على جهازك.",
             "وعندما تكون مشاريعك الكبرى على حاسوبك أو خادمك، يتيح مبدّل المضيفين الاتصال فوراً عبر SSH أو ds-harness-remote بحاسوب المنزل أو جهاز Mac أو خادم لينكس. يمكنك متابعة فروقات الشيفرة لحظياً، والتدخل أو جدولة تعليمات جديدة أثناء التوليد دون انتظار، وطي خطوات الأدوات في ملخصات منظمة، ومعاينة ملفات HTML وSVG والصوت والفيديو وZIP مباشرة، مع دعم المكالمات الصوتية في الخلفية وعلى شاشة القفل في HarmonyOS.",
             "وعلى الأجهزة اللوحية ينفتح تخطيط متكيف من عمودين مع شريط جانبي للمحادثات، بينما تتيح نقرة واحدة التبديل بين الواجهة الأصلية وواجهة الويب الرسمية. كما يجمع التحكم بالهاتف بين إعادة تشغيل سكربتات المهارات ونظام تأكيد من ثلاث درجات لحماية الإجراءات الحساسة، إلى جانب بطاقات المشاركة وإعادة العرض وروابط المشاركة المشفرة القابلة للإلغاء واستوديو السمات ورفيق الحوت البكسلي Deepy.",
         ),
@@ -430,7 +462,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "id-ID": LocalizedStoryBundle(
         paragraphs=(
-            "Dibuat oleh penulis asli ccch1mneyyy di bawah lisensi AGPL-3.0 (klien komunitas sumber terbuka independen, tidak berafiliasi dengan DeepSeek), DSH Go menyulap ponsel atau tablet HarmonyOS Anda menjadi ruang kerja DeepSeek Harness yang utuh. Lingkungan Linux lokal bawaan — Ubuntu, Node.js, dan mesin DSH — berjalan tanpa root sehingga skrip, tabel, dan grafik dapat dihasilkan langsung di perangkat.",
+            "Dibuat oleh penulis asli ccch1mneyyy di bawah lisensi AGPL-3.0 (klien komunitas sumber terbuka independen), DSH Go menyulap ponsel atau tablet HarmonyOS Anda menjadi ruang kerja AI Agent Harness yang utuh. Lingkungan Linux lokal bawaan — Ubuntu, Node.js, dan mesin DSH — berjalan tanpa root sehingga skrip, tabel, dan grafik dapat dihasilkan langsung di perangkat.",
             "Saat proyek besar berada di komputer atau server, pemilih host langsung menghubungkan via SSH atau ds-harness-remote ke PC rumah, Mac studio, atau server Linux Anda. Pantau diff kode secara langsung, interupsi atau antrekan instruksi di tengah generasi tanpa menunggu, lipat ringkasan pemanggilan alat, pratinjau HTML, SVG, audio, video, atau ZIP secara inline, serta lanjutkan panggilan suara latar belakang di HarmonyOS.",
             "Di tablet tersedia tata letak bilah samping dua panel adaptif, satu ketukan beralih antara antarmuka asli dan tampilan Web resmi, dan Kontrol Ponsel memadukan pemutaran ulang skrip keahlian dengan konfirmasi tiga tingkat untuk melindungi tindakan sensitif. Bagikan kartu panjang bergaya, tayangan ulang proses, atau tautan terenkripsi ujung-ke-ujung yang dapat dicabut, lengkap dengan studio tema kaca dan paus piksel Deepy.",
         ),
@@ -446,7 +478,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "vi-VN": LocalizedStoryBundle(
         paragraphs=(
-            "Được tác giả gốc ccch1mneyyy phát triển mã nguồn mở theo giấy phép AGPL-3.0 (ứng dụng cộng đồng độc lập, không trực thuộc DeepSeek), DSH Go biến điện thoại và máy tính bảng HarmonyOS thành không gian làm việc DeepSeek Harness hoàn chỉnh. Môi trường Linux cục bộ tích hợp sẵn Ubuntu, Node.js và nhân DSH không cần root giúp chạy script và xuất bảng tính, biểu đồ ngay trên thiết bị.",
+            "Được tác giả gốc ccch1mneyyy phát triển mã nguồn mở theo giấy phép AGPL-3.0 (ứng dụng cộng đồng mã nguồn mở độc lập), DSH Go biến điện thoại và máy tính bảng HarmonyOS thành không gian làm việc AI Agent Harness hoàn chỉnh. Môi trường Linux cục bộ tích hợp sẵn Ubuntu, Node.js và nhân DSH không cần root giúp chạy script và xuất bảng tính, biểu đồ ngay trên thiết bị.",
             "Khi dự án lớn nằm trên máy tính hay máy chủ, bảng chuyển đổi host kết nối tức thì qua SSH hoặc ds-harness-remote tới PC, Mac hoặc máy chủ Linux. Bạn có thể theo dõi diff mã nguồn trực tiếp, chen lời chỉnh hướng hoặc xếp hàng yêu cầu ngay khi AI đang chạy, thu gọn nhật ký công cụ, xem trước HTML, SVG, âm thanh, video, ZIP tại chỗ và giữ cuộc gọi thoại nền hay màn hình khóa trên HarmonyOS.",
             "Trên máy tính bảng, giao diện tự động mở bố cục hai cột trực quan; một chạm chuyển qua lại giữa giao diện gốc và giao diện Web chính thức; còn tính năng điều khiển điện thoại kết hợp phát lại kịch bản kỹ năng với xác nhận ba mức bảo vệ thao tác nhạy cảm. Kết thúc phiên bằng thẻ ảnh chia sẻ, phát lại từng bước hoặc liên kết mã hóa đầu cuối có thể thu hồi, cùng xưởng chủ đề kính và cá voi pixel Deepy.",
         ),
@@ -462,7 +494,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "th-TH": LocalizedStoryBundle(
         paragraphs=(
-            "พัฒนาโดยผู้สร้างต้นฉบับ ccch1mneyyy ภายใต้สัญญาอนุญาตโอเพนซอร์ส AGPL-3.0 (แอปชุมชนอิสระ ไม่ได้เป็นแอปทางการของ DeepSeek) DSH Go เปลี่ยนมือถือและแท็บเล็ต HarmonyOS ให้เป็นพื้นที่ทำงาน DeepSeek Harness เต็มรูปแบบ มาพร้อมสภาพแวดล้อม Linux ในเครื่องอย่าง Ubuntu, Node.js และเอนจิน DSH โดยไม่ต้องรูท ให้รันสคริปต์และสร้างไฟล์ตารางหรือกราฟได้ทันที",
+            "พัฒนาโดยผู้สร้างต้นฉบับ ccch1mneyyy ภายใต้สัญญาอนุญาตโอเพนซอร์ส AGPL-3.0 (แอปชุมชนโอเพนซอร์สอิสระ) DSH Go เปลี่ยนมือถือและแท็บเล็ต HarmonyOS ให้เป็นพื้นที่ทำงาน AI Agent Harness เต็มรูปแบบ มาพร้อมสภาพแวดล้อม Linux ในเครื่องอย่าง Ubuntu, Node.js และเอนจิน DSH โดยไม่ต้องรูท ให้รันสคริปต์และสร้างไฟล์ตารางหรือกราฟได้ทันที",
             "เมื่อโปรเจกต์ใหญ่อยู่บนคอมพิวเตอร์หรือเซิร์ฟเวอร์ ตัวสลับโฮสต์จะเชื่อมต่อผ่าน SSH หรือ ds-harness-remote ไปยัง PC, Mac หรือเซิร์ฟเวอร์ Linux ได้ทันที คุณสามารถดู diff โค้ดแบบสด แทรกคำสั่งหรือต่อคิวระหว่างที่ AI กำลังประมวลผล ยุบขั้นตอนเครื่องมือให้อ่านง่าย พรีวิวไฟล์ HTML, SVG, เสียง, วิดีโอ และ ZIP รวมถึงโทรเสียงเบื้องหลังหรือขณะล็อกหน้าจอบน HarmonyOS ได้",
             "บนแท็บเล็ตจะปรับเป็นเลย์เอาต์สองคอลัมน์โดยอัตโนมัติ แตะครั้งเดียวสลับระหว่างหน้าจอเนทีฟและหน้าเว็บทางการได้ ส่วนฟีเจอร์ควบคุมโทรศัพท์มาพร้อมการเล่นสคริปต์ทักษะซ้ำและระบบยืนยันความปลอดภัย 3 ระดับเพื่อปกป้องการกระทำสำคัญ พร้อมแชร์การ์ดยาว รีเพลย์ขั้นตอน ลิงก์เข้ารหัสแบบต้นทางถึงปลายทางที่เพิกถอนได้ สตูดิโอธีมกระจก และวาฬพิกเซล Deepy",
         ),
@@ -478,7 +510,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "ms-MY": LocalizedStoryBundle(
         paragraphs=(
-            "Dibina oleh pencipta asal ccch1mneyyy di bawah lesen sumber terbuka AGPL-3.0 (klien komuniti bebas, bukan aplikasi rasmi DeepSeek), DSH Go menukar telefon dan tablet HarmonyOS anda kepada ruang kerja DeepSeek Harness serba lengkap. Persekitaran Linux tempatan terbina — Ubuntu, Node.js dan enjin DSH — berjalan tanpa root supaya skrip, hamparan dan carta boleh dijana terus pada peranti.",
+            "Dibina oleh pencipta asal ccch1mneyyy di bawah lesen sumber terbuka AGPL-3.0 (klien komuniti sumber terbuka bebas), DSH Go menukar telefon dan tablet HarmonyOS anda kepada ruang kerja AI Agent Harness serba lengkap. Persekitaran Linux tempatan terbina — Ubuntu, Node.js dan enjin DSH — berjalan tanpa root supaya skrip, hamparan dan carta boleh dijana terus pada peranti.",
             "Apabila projek lebih besar berada di komputer atau pelayan, penukar hos menyambung terus melalui SSH atau ds-harness-remote ke PC, Mac atau pelayan Linux anda. Jejaki diff kod secara langsung, campur tangan atau susun mesej dalam giliran ketika penjanaan berlangsung, lipat langkah alat dengan kemas, pratonton HTML, SVG, audio, video atau ZIP, serta kekalkan panggilan suara latar belakang pada HarmonyOS.",
             "Pada tablet, susun atur bar sisi dua panel terbuka secara adaptif, satu ketikan menukar antara paparan natif dan antaramuka Web rasmi, manakala Kawalan Telefon menggabungkan ulang tayang skrip kemahiran dengan pengesahan tiga tahap bagi melindungi tindakan sensitif. Kongsi kad visual, ulang tayang langkah demi langkah atau pautan disulitkan hujung ke hujung yang boleh dibatalkan, bersama studio tema kaca dan ikan paus piksel Deepy.",
         ),
@@ -494,7 +526,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "fil-PH": LocalizedStoryBundle(
         paragraphs=(
-            "Nilikha ng orihinal na may-akda na si ccch1mneyyy sa ilalim ng lisensyang AGPL-3.0 (independiyenteng open-source client, hindi opisyal na app ng DeepSeek), ginagawang ganap na DeepSeek Harness workspace ng DSH Go ang iyong HarmonyOS phone o tablet. May nakapaloob itong lokal na Linux runtime — Ubuntu, Node.js, at DSH engine — nang walang kailangang root para makapagpatakbo ng script at makagawa ng mga file direkta sa device.",
+            "Nilikha ng orihinal na may-akda na si ccch1mneyyy sa ilalim ng lisensyang AGPL-3.0 (independiyenteng open-source community client), ginagawang ganap na AI Agent Harness workspace ng DSH Go ang iyong HarmonyOS phone o tablet. May nakapaloob itong lokal na Linux runtime — Ubuntu, Node.js, at DSH engine — nang walang kailangang root para makapagpatakbo ng script at makagawa ng mga file direkta sa device.",
             "Kapag nasa desktop o server ang mas malalaking proyekto, agad kumokonekta ang host switcher sa pamamagitan ng SSH o ds-harness-remote sa iyong PC, Mac, o Linux server. Masusubaybayan mo ang live code diffs, makapapasok o makapagpila ng bagong utos habang nagge-generate pa, maitutupi ang mga tool call, makikita agad ang preview ng HTML, SVG, audio, video, o ZIP, at maitutuloy ang background voice calls sa HarmonyOS.",
             "Sa tablet, awtomatikong lumilitaw ang dual-pane sidebar layout; isang pindot lang para magpalit sa pagitan ng native UI at opisyal na Web view; at pinagsasama ng Phone Control ang skill script replay at tatlong antas ng kumpirmasyon para protektahan ang mga sensitibong aksyon. Maaari ka ring magbahagi ng share cards, step-by-step replay, o mababawing end-to-end encrypted links kasama ng glass themes at pixel whale na si Deepy.",
         ),
@@ -510,7 +542,7 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
     ),
     "sw": LocalizedStoryBundle(
         paragraphs=(
-            "Imeundwa na mwandishi asili ccch1mneyyy chini ya leseni ya chanzo huria ya AGPL-3.0 (mteja huru wa jamii, asiye na uhusiano rasmi na DeepSeek), DSH Go hugeuza simu au kompyuta kibao yako ya HarmonyOS kuwa nafasi kamili ya kazi ya DeepSeek Harness. Ina mazingira ya ndani ya Linux — Ubuntu, Node.js na injini ya DSH — bila kuhitaji root, ili uweze kuendesha skripti na kutoa faili moja kwa moja kwenye kifaa.",
+            "Imeundwa na mwandishi asili ccch1mneyyy chini ya leseni ya chanzo huria ya AGPL-3.0 (mteja huru wa chanzo huria wa jamii), DSH Go hugeuza simu au kompyuta kibao yako ya HarmonyOS kuwa nafasi kamili ya kazi ya AI Agent Harness. Ina mazingira ya ndani ya Linux — Ubuntu, Node.js na injini ya DSH — bila kuhitaji root, ili uweze kuendesha skripti na kutoa faili moja kwa moja kwenye kifaa.",
             "Miradi mikubwa ikiwa kwenye kompyuta au seva, kibadilishaji cha mwenyeji huunganisha kupitia SSH au ds-harness-remote kwenye PC, Mac au seva yako ya Linux. Unaweza kufuatilia mabadiliko ya msimbo mubashara, kuingilia kati au kupanga maagizo mapya wakati jibu linaendelea, kukunja hatua za zana kwa ufupi, kukagua faili za HTML, SVG, sauti, video au ZIP, na kuendelea na simu za sauti chinichini kwenye HarmonyOS.",
             "Kwenye kompyuta kibao mpangilio wa safu mbili hufunguka kiotomatiki, mguso mmoja hubadilisha kati ya mwonekano wa asili na wavuti rasmi, na udhibiti wa simu huunganisha marudio ya skripti za ujuzi na uthibitisho wa ngazi tatu kulinda hatua nyeti. Shiriki kadi maridadi, marudio ya hatua au viungo vilivyosimbwa mwisho hadi mwisho vinavyoweza kufutwa, pamoja na studio ya mandhari na nyangumi wa pikseli Deepy.",
         ),
@@ -528,9 +560,10 @@ DSH_GO_STORY_I18N: dict[str, LocalizedStoryBundle] = {
 
 
 def resolve_dsh_go_for_card(card_id: int | None, app_slugs: list[str] | None = None) -> bool:
+    # Prefer verified app_slugs so unrelated self-hosted cards with ID 17 are never hijacked.
+    if app_slugs is not None and len(app_slugs) > 0:
+        return len(app_slugs) == 1 and app_slugs[0].strip().lower() == DSH_GO_SLUG
     if card_id == DSH_GO_STORY_CARD_ID:
-        return True
-    if app_slugs and len(app_slugs) == 1 and app_slugs[0].strip().lower() == DSH_GO_SLUG:
         return True
     return False
 

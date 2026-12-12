@@ -8,6 +8,8 @@ import {
   AuthResponse,
   GoogleLoginPoll,
   GoogleLoginStart,
+  safeExternalUrl,
+  safeSetItem,
   VolunteerInvitePreview,
 } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
@@ -50,21 +52,42 @@ function VolunteerJoinContent() {
   // Google login relay
   const [googleTx, setGoogleTx] = useState<GoogleLoginStart | null>(null);
   const pollRef = useRef<number | null>(null);
+  const pollActiveRef = useRef(false);
+  const redirectTimerRef = useRef<number | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "error" | "success"; text: string } | null>(null);
 
   const stopGooglePoll = () => {
-    if (pollRef.current) {
-      window.clearInterval(pollRef.current);
+    pollActiveRef.current = false;
+    if (pollRef.current !== null) {
+      window.clearTimeout(pollRef.current);
       pollRef.current = null;
     }
     setGoogleTx(null);
   };
 
   useEffect(() => {
-    return () => stopGooglePoll();
+    return () => {
+      pollActiveRef.current = false;
+      if (pollRef.current !== null) {
+        window.clearTimeout(pollRef.current);
+        pollRef.current = null;
+      }
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+    };
   }, []);
+
+  const resetInviteCode = () => {
+    stopGooglePoll();
+    setPreview(null);
+    setActiveToken("");
+    setTokenInput("");
+    setMsg(null);
+  };
 
   const fetchPreview = async (tk: string) => {
     const clean = tk.trim();
@@ -98,12 +121,13 @@ function VolunteerJoinContent() {
   }, [initialToken]);
 
   const finishJoin = (auth: AuthResponse) => {
-    window.localStorage.setItem(ADMIN_TOKEN_KEY, auth.access_token);
+    safeSetItem(ADMIN_TOKEN_KEY, auth.access_token);
     setMsg({
       type: "success",
       text: ct("欢迎加入 Qmart Community Volunteer，{name}！正在前往运营审核后台...", { name: auth.user.display_name }),
     });
-    setTimeout(() => {
+    if (redirectTimerRef.current !== null) window.clearTimeout(redirectTimerRef.current);
+    redirectTimerRef.current = window.setTimeout(() => {
       router.push("/admin");
     }, 900);
   };
@@ -167,15 +191,26 @@ function VolunteerJoinContent() {
     stopGooglePoll();
     try {
       const started = await apiFetch<GoogleLoginStart>("/api/v1/auth/google/start", { method: "POST" });
-      setGoogleTx(started);
-      window.open(started.authorization_url, "_blank", "noopener,noreferrer");
+      const authUrl = safeExternalUrl(started.authorization_url);
+      if (!authUrl) throw new Error(ct("无效的 Google 授权链接"));
+      setGoogleTx({ ...started, authorization_url: authUrl });
+      window.open(authUrl, "_blank", "noopener,noreferrer");
 
-      pollRef.current = window.setInterval(async () => {
+      pollActiveRef.current = true;
+      const pollOnce = async () => {
+        if (!pollActiveRef.current) return;
+        const expiresAtMs = started.expires_at < 1e12 ? started.expires_at * 1000 : started.expires_at;
+        if (started.expires_at > 0 && Date.now() >= expiresAtMs) {
+          stopGooglePoll();
+          setMsg({ type: "error", text: ct("Google 登录已失效") });
+          return;
+        }
         try {
           const polled = await apiFetch<GoogleLoginPoll>("/api/v1/auth/google/poll", {
             method: "POST",
             body: JSON.stringify({ transaction_id: started.transaction_id }),
           });
+          if (!pollActiveRef.current) return;
           if (polled.status === "complete" && polled.access_token) {
             stopGooglePoll();
             try {
@@ -191,12 +226,16 @@ function VolunteerJoinContent() {
                 text: acceptErr instanceof Error ? acceptErr.message : ct("Google 账号接受志愿者邀请失败"),
               });
             }
+            return;
           }
+          pollRef.current = window.setTimeout(pollOnce, 3200);
         } catch (pollErr) {
+          if (!pollActiveRef.current) return;
           stopGooglePoll();
           setMsg({ type: "error", text: pollErr instanceof Error ? pollErr.message : ct("Google 登录已失效") });
         }
-      }, 3200);
+      };
+      pollRef.current = window.setTimeout(pollOnce, 3200);
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("发起 Google 登录失败") });
     } finally {
@@ -270,11 +309,21 @@ function VolunteerJoinContent() {
                 lineHeight: 1.7,
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
                 <strong>{ct("邀请码：{code}", { code: preview.invite_code })}</strong>
-                <span className={`ax-badge ${preview.valid ? "ax-badge-success" : "ax-badge-danger"}`}>
-                  {preview.valid ? ct("邀请有效") : inviteStatusLabel(preview.status)}
-                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span className={`ax-badge ${preview.valid ? "ax-badge-success" : "ax-badge-danger"}`}>
+                    {preview.valid ? ct("邀请有效") : inviteStatusLabel(preview.status)}
+                  </span>
+                  <button
+                    type="button"
+                    className="button"
+                    style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                    onClick={resetInviteCode}
+                  >
+                    {ct("更换邀请码")}
+                  </button>
+                </div>
               </div>
               <div style={{ color: "var(--muted)" }}>
                 {preview.invited_name
@@ -300,8 +349,13 @@ function VolunteerJoinContent() {
             </div>
 
             {!preview.valid ? (
-              <div className="alert alert-error" style={{ marginBottom: 14 }}>
-                {preview.reason || ct("该邀请当前不可用，请联系 Qmart 管理员重新发送邀请链接。")}
+              <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 14 }}>
+                <div className="alert alert-error" style={{ marginBottom: 0 }}>
+                  {preview.reason || ct("该邀请当前不可用，请联系 Qmart 管理员重新发送邀请链接。")}
+                </div>
+                <button type="button" className="button" style={{ alignSelf: "flex-start" }} onClick={resetInviteCode}>
+                  {ct("输入其他邀请码")}
+                </button>
               </div>
             ) : (
               <>

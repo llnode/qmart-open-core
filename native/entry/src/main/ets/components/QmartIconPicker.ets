@@ -1,10 +1,22 @@
+/**
+ * Qmart Open Core — Dynamic Launcher App Icon Picker.
+ *
+ * Displays 32 curated Liquid Glass icon styles across four iconic brand shapes
+ * (Glass Bag, Storefront, App Grid, Vitrine × 8 luminous finishes) and switches
+ * the launcher icon via HarmonyOS `bundleManager.getAlternateIcons()` /
+ * `setAlternateIcon()`. Strictly gated behind `deviceInfo.sdkApiVersion >= 26` +
+ * runtime function checks so API 24/25 runtimes display a clean localized
+ * unsupported notice instead of throwing.
+ */
 import { bundleManager } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { QMART_DEFAULT_ACCENT } from '../data/QmartAppearance';
 import { QmartI18n } from '../data/QmartI18n';
 import { I18n } from '../data/I18n';
+import { errorText } from '../jobs/ErrorText';
 
-export type QmartIconGroupId = 'pearl' | 'chrome' | 'ring';
+export type QmartIconGroupId = 'bag' | 'storefront' | 'appgrid' | 'vitrine';
 
 export interface QmartIconGroupMeta {
   id: QmartIconGroupId;
@@ -21,41 +33,52 @@ export interface QmartIconOption {
 }
 
 export const QMART_ICON_GROUPS: QmartIconGroupMeta[] = [
-  { id: 'pearl', titleKey: '珍珠玻璃' },
-  { id: 'chrome', titleKey: '液态金属' },
-  { id: 'ring', titleKey: '曜石流光' }
+  { id: 'bag', titleKey: '购物袋' },
+  { id: 'storefront', titleKey: '商店展亭' },
+  { id: 'appgrid', titleKey: '应用矩阵' },
+  { id: 'vitrine', titleKey: '橱窗立方' }
 ];
 
 export const QMART_ICON_OPTIONS: QmartIconOption[] = [
-  // Group 1: 珍珠液态玻璃 (01–08)
-  { id: '',                    index: 1,  nameKey: '珍珠白',   badgeKey: '默认', group: 'pearl',  image: $r('app.media.app_icon_01') },
-  { id: 'pearl_sunset_orange', index: 2,  nameKey: '落日暖橙', badgeKey: '单色', group: 'pearl',  image: $r('app.media.app_icon_02') },
-  { id: 'pearl_champagne',     index: 3,  nameKey: '香槟钛金', badgeKey: '单色', group: 'pearl',  image: $r('app.media.app_icon_03') },
-  { id: 'pearl_cyber_blue',    index: 4,  nameKey: '星辰蓝紫', badgeKey: '双色', group: 'pearl',  image: $r('app.media.app_icon_04') },
-  { id: 'pearl_emerald_cyan',  index: 5,  nameKey: '翡翠青绿', badgeKey: '双色', group: 'pearl',  image: $r('app.media.app_icon_05') },
-  { id: 'pearl_sakura_violet', index: 6,  nameKey: '樱花粉紫', badgeKey: '双色', group: 'pearl',  image: $r('app.media.app_icon_06') },
-  { id: 'pearl_aurora',        index: 7,  nameKey: '极光三色', badgeKey: '三色', group: 'pearl',  image: $r('app.media.app_icon_07') },
-  { id: 'pearl_sunset',        index: 8,  nameKey: '晚霞流光', badgeKey: '三色', group: 'pearl',  image: $r('app.media.app_icon_08') },
+  // Group 1: 液态玻璃购物袋 (A_bag, 01–08)
+  { id: '',                     index: 1,  nameKey: '黑曜珍珠', badgeKey: '默认', group: 'bag',        image: $r('app.media.app_icon_01') },
+  { id: 'bag_sapphire',         index: 2,  nameKey: '鸿蒙钴蓝', badgeKey: '单色', group: 'bag',        image: $r('app.media.app_icon_02') },
+  { id: 'bag_champagne',        index: 3,  nameKey: '香槟鎏金', badgeKey: '单色', group: 'bag',        image: $r('app.media.app_icon_03') },
+  { id: 'bag_emerald',          index: 4,  nameKey: '翠玉碧琉', badgeKey: '双色', group: 'bag',        image: $r('app.media.app_icon_04') },
+  { id: 'bag_sakura',           index: 5,  nameKey: '绯樱紫晶', badgeKey: '双色', group: 'bag',        image: $r('app.media.app_icon_05') },
+  { id: 'bag_sunset',           index: 6,  nameKey: '落日琥珀', badgeKey: '双色', group: 'bag',        image: $r('app.media.app_icon_06') },
+  { id: 'bag_aurora',           index: 7,  nameKey: '极光三色', badgeKey: '三色', group: 'bag',        image: $r('app.media.app_icon_07') },
+  { id: 'bag_opal',             index: 8,  nameKey: '幻彩蛋白', badgeKey: '三色', group: 'bag',        image: $r('app.media.app_icon_08') },
 
-  // Group 2: 液态金属琉璃 (09–16)
-  { id: 'chrome_mercury',      index: 9,  nameKey: '液态水银', badgeKey: '原色', group: 'chrome', image: $r('app.media.app_icon_09') },
-  { id: 'chrome_gold',         index: 10, nameKey: '黑金流光', badgeKey: '单色', group: 'chrome', image: $r('app.media.app_icon_10') },
-  { id: 'chrome_crimson',      index: 11, nameKey: '绯红宝石', badgeKey: '单色', group: 'chrome', image: $r('app.media.app_icon_11') },
-  { id: 'chrome_cobalt',       index: 12, nameKey: '冰川蓝青', badgeKey: '双色', group: 'chrome', image: $r('app.media.app_icon_12') },
-  { id: 'chrome_amber_rose',   index: 13, nameKey: '琥珀玫瑰', badgeKey: '双色', group: 'chrome', image: $r('app.media.app_icon_13') },
-  { id: 'chrome_mint_teal',    index: 14, nameKey: '薄荷翠青', badgeKey: '双色', group: 'chrome', image: $r('app.media.app_icon_14') },
-  { id: 'chrome_nebula',       index: 15, nameKey: '星云幻紫', badgeKey: '三色', group: 'chrome', image: $r('app.media.app_icon_15') },
-  { id: 'chrome_prism',        index: 16, nameKey: '棱镜青金', badgeKey: '三色', group: 'chrome', image: $r('app.media.app_icon_16') },
+  // Group 2: 液态玻璃商店展亭 (B_storefront, 09–16)
+  { id: 'storefront_obsidian',  index: 9,  nameKey: '黑曜珍珠', badgeKey: '原色', group: 'storefront', image: $r('app.media.app_icon_09') },
+  { id: 'storefront_sapphire',  index: 10, nameKey: '鸿蒙钴蓝', badgeKey: '单色', group: 'storefront', image: $r('app.media.app_icon_10') },
+  { id: 'storefront_champagne', index: 11, nameKey: '香槟鎏金', badgeKey: '单色', group: 'storefront', image: $r('app.media.app_icon_11') },
+  { id: 'storefront_emerald',   index: 12, nameKey: '翠玉碧琉', badgeKey: '双色', group: 'storefront', image: $r('app.media.app_icon_12') },
+  { id: 'storefront_sakura',    index: 13, nameKey: '绯樱紫晶', badgeKey: '双色', group: 'storefront', image: $r('app.media.app_icon_13') },
+  { id: 'storefront_sunset',    index: 14, nameKey: '落日琥珀', badgeKey: '双色', group: 'storefront', image: $r('app.media.app_icon_14') },
+  { id: 'storefront_aurora',    index: 15, nameKey: '极光三色', badgeKey: '三色', group: 'storefront', image: $r('app.media.app_icon_15') },
+  { id: 'storefront_opal',      index: 16, nameKey: '幻彩蛋白', badgeKey: '三色', group: 'storefront', image: $r('app.media.app_icon_16') },
 
-  // Group 3: 曜石霓虹流光 (17–24)
-  { id: 'ring_obsidian',       index: 17, nameKey: '曜石冰银', badgeKey: '原色', group: 'ring',   image: $r('app.media.app_icon_17') },
-  { id: 'ring_amber',          index: 18, nameKey: '熔岩橙环', badgeKey: '单色', group: 'ring',   image: $r('app.media.app_icon_18') },
-  { id: 'ring_sapphire',       index: 19, nameKey: '深海蓝环', badgeKey: '单色', group: 'ring',   image: $r('app.media.app_icon_19') },
-  { id: 'ring_gold_bronze',    index: 20, nameKey: '鎏金古铜', badgeKey: '双色', group: 'ring',   image: $r('app.media.app_icon_20') },
-  { id: 'ring_ice_violet',     index: 21, nameKey: '冰蓝紫环', badgeKey: '双色', group: 'ring',   image: $r('app.media.app_icon_21') },
-  { id: 'ring_jade_blue',      index: 22, nameKey: '玉青深蓝', badgeKey: '双色', group: 'ring',   image: $r('app.media.app_icon_22') },
-  { id: 'ring_aurora_tri',     index: 23, nameKey: '极光流影', badgeKey: '三色', group: 'ring',   image: $r('app.media.app_icon_23') },
-  { id: 'ring_harmony_tri',    index: 24, nameKey: '鸿蒙幻彩', badgeKey: '三色', group: 'ring',   image: $r('app.media.app_icon_24') }
+  // Group 3: 液态玻璃应用矩阵 (C_appgrid, 17–24)
+  { id: 'appgrid_obsidian',     index: 17, nameKey: '黑曜珍珠', badgeKey: '原色', group: 'appgrid',    image: $r('app.media.app_icon_17') },
+  { id: 'appgrid_sapphire',     index: 18, nameKey: '鸿蒙钴蓝', badgeKey: '单色', group: 'appgrid',    image: $r('app.media.app_icon_18') },
+  { id: 'appgrid_champagne',    index: 19, nameKey: '香槟鎏金', badgeKey: '单色', group: 'appgrid',    image: $r('app.media.app_icon_19') },
+  { id: 'appgrid_emerald',      index: 20, nameKey: '翠玉碧琉', badgeKey: '双色', group: 'appgrid',    image: $r('app.media.app_icon_20') },
+  { id: 'appgrid_sakura',       index: 21, nameKey: '绯樱紫晶', badgeKey: '双色', group: 'appgrid',    image: $r('app.media.app_icon_21') },
+  { id: 'appgrid_sunset',       index: 22, nameKey: '落日琥珀', badgeKey: '双色', group: 'appgrid',    image: $r('app.media.app_icon_22') },
+  { id: 'appgrid_aurora',       index: 23, nameKey: '极光三色', badgeKey: '三色', group: 'appgrid',    image: $r('app.media.app_icon_23') },
+  { id: 'appgrid_opal',         index: 24, nameKey: '幻彩蛋白', badgeKey: '三色', group: 'appgrid',    image: $r('app.media.app_icon_24') },
+
+  // Group 4: 液态玻璃橱窗立方 (D_vitrine, 25–32)
+  { id: 'vitrine_obsidian',     index: 25, nameKey: '黑曜珍珠', badgeKey: '原色', group: 'vitrine',    image: $r('app.media.app_icon_25') },
+  { id: 'vitrine_sapphire',     index: 26, nameKey: '鸿蒙钴蓝', badgeKey: '单色', group: 'vitrine',    image: $r('app.media.app_icon_26') },
+  { id: 'vitrine_champagne',    index: 27, nameKey: '香槟鎏金', badgeKey: '单色', group: 'vitrine',    image: $r('app.media.app_icon_27') },
+  { id: 'vitrine_emerald',      index: 28, nameKey: '翠玉碧琉', badgeKey: '双色', group: 'vitrine',    image: $r('app.media.app_icon_28') },
+  { id: 'vitrine_sakura',       index: 29, nameKey: '绯樱紫晶', badgeKey: '双色', group: 'vitrine',    image: $r('app.media.app_icon_29') },
+  { id: 'vitrine_sunset',       index: 30, nameKey: '落日琥珀', badgeKey: '双色', group: 'vitrine',    image: $r('app.media.app_icon_30') },
+  { id: 'vitrine_aurora',       index: 31, nameKey: '极光三色', badgeKey: '三色', group: 'vitrine',    image: $r('app.media.app_icon_31') },
+  { id: 'vitrine_opal',         index: 32, nameKey: '幻彩蛋白', badgeKey: '三色', group: 'vitrine',    image: $r('app.media.app_icon_32') }
 ];
 
 export function findQmartIconById(iconId: string): QmartIconOption {
@@ -84,17 +107,53 @@ export struct QmartIconPicker {
   @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
   @Prop embedded: boolean = false;
   @State private selectedId: string = '';
-  @State private activeGroup: QmartIconGroupId = 'pearl';
+  @State private activeGroup: QmartIconGroupId = 'bag';
   @State private busy: boolean = false;
+  @State private dynamicIconSupported: boolean = true;
   @State private statusTip: string = '';
+  private disposed: boolean = false;
 
   aboutToAppear(): void {
+    this.disposed = false;
+    this.dynamicIconSupported = this.supportsDynamicIcons();
+    if (!this.dynamicIconSupported) {
+      this.selectedId = '';
+      this.activeGroup = 'bag';
+      this.statusTip = QmartI18n.t('icon_unsupported', this.locale);
+      AppStorage.setOrCreate<string>('qmartSelectedIconId', '');
+      return;
+    }
     this.syncCurrentIcon();
   }
 
+  aboutToDisappear(): void {
+    this.disposed = true;
+  }
+
+  private supportsDynamicIcons(): boolean {
+    try {
+      return deviceInfo.sdkApiVersion >= 26 &&
+        typeof bundleManager.getAlternateIcons === 'function' &&
+        typeof bundleManager.setAlternateIcon === 'function';
+    } catch (_) {
+      return false;
+    }
+  }
+
   private async syncCurrentIcon(): Promise<void> {
+    if (!this.supportsDynamicIcons()) {
+      this.dynamicIconSupported = false;
+      this.selectedId = '';
+      this.activeGroup = 'bag';
+      this.statusTip = QmartI18n.t('icon_unsupported', this.locale);
+      AppStorage.setOrCreate<string>('qmartSelectedIconId', '');
+      return;
+    }
     try {
       const list = await bundleManager.getAlternateIcons();
+      if (this.disposed) {
+        return;
+      }
       let activeId: string = '';
       for (let i = 0; i < list.length; i++) {
         if (list[i].enabled) {
@@ -107,14 +166,21 @@ export struct QmartIconPicker {
       this.activeGroup = matched.group;
       AppStorage.setOrCreate<string>('qmartSelectedIconId', matched.id);
     } catch (_err) {
+      if (this.disposed) {
+        return;
+      }
       this.selectedId = '';
-      this.activeGroup = 'pearl';
+      this.activeGroup = 'bag';
       AppStorage.setOrCreate<string>('qmartSelectedIconId', '');
     }
   }
 
   private formatIndex(num: number): string {
     return num < 10 ? `0${num}` : String(num);
+  }
+
+  private tIcon(zh: string): string {
+    return I18n.tForLocale(zh, this.locale);
   }
 
   private currentOption(): QmartIconOption {
@@ -131,31 +197,45 @@ export struct QmartIconPicker {
   }
 
   private async applyIcon(option: QmartIconOption): Promise<void> {
+    if (!this.supportsDynamicIcons()) {
+      this.dynamicIconSupported = false;
+      this.statusTip = QmartI18n.t('icon_unsupported', this.locale);
+      promptAction.showToast({ message: QmartI18n.t('icon_unsupported', this.locale) });
+      return;
+    }
     if (this.busy || this.selectedId === option.id) {
       return;
     }
     this.busy = true;
     this.statusTip = '';
-    const optLabel = I18n.t(option.nameKey);
+    const optLabel = this.tIcon(option.nameKey);
     try {
       await bundleManager.setAlternateIcon(option.id);
+      if (this.disposed) {
+        return;
+      }
       this.selectedId = option.id;
       this.activeGroup = option.group;
       AppStorage.setOrCreate<string>('qmartSelectedIconId', option.id);
       promptAction.showToast({ message: QmartI18n.tf('icon_switched', { 'name': optLabel }, this.locale) });
     } catch (err) {
-      const msg = String(err);
-      if (option.id === '' && msg.indexOf('17700309') >= 0) {
+      if (this.disposed) {
+        return;
+      }
+      const code = (err as BusinessError)?.code;
+      if (option.id === '' && code === 17700309) {
         this.selectedId = '';
-        this.activeGroup = 'pearl';
+        this.activeGroup = 'bag';
         AppStorage.setOrCreate<string>('qmartSelectedIconId', '');
         promptAction.showToast({ message: QmartI18n.tf('icon_restored', { 'name': optLabel }, this.locale) });
       } else {
-        this.statusTip = QmartI18n.tf('icon_switch_failed', { 'err': msg }, this.locale);
+        this.statusTip = QmartI18n.tf('icon_switch_failed', { 'err': errorText(err) }, this.locale);
         promptAction.showToast({ message: QmartI18n.t('icon_unsupported', this.locale) });
       }
     } finally {
-      this.busy = false;
+      if (!this.disposed) {
+        this.busy = false;
+      }
     }
   }
 
@@ -196,7 +276,7 @@ export struct QmartIconPicker {
       .width(58)
       .height(58)
 
-      Text(I18n.t(opt.nameKey))
+      Text(this.tIcon(opt.nameKey))
         .fontSize(11.5)
         .fontWeight(this.selectedId === opt.id ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(
@@ -208,7 +288,7 @@ export struct QmartIconPicker {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .textAlign(TextAlign.Center)
 
-      Text(I18n.t(opt.badgeKey))
+      Text(this.tIcon(opt.badgeKey))
         .fontSize(10)
         .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
         .maxLines(1)
@@ -244,7 +324,7 @@ export struct QmartIconPicker {
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
-          Text(`#${this.formatIndex(this.currentOption().index)} · ${I18n.t(this.currentOption().nameKey)} · ${I18n.t('24 款可选')}`)
+          Text(`#${this.formatIndex(this.currentOption().index)} · ${this.tIcon(this.currentOption().nameKey)} · ${this.tIcon('32 款可选')}`)
             .fontSize(12)
             .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
             .maxLines(1)
@@ -255,17 +335,20 @@ export struct QmartIconPicker {
       }
       .width('100%')
 
-      // 3-Group Material Segmented Switcher (SafeHouse 3 × 8 = 24 icons)
+      // 4-Group Liquid Glass Shape Segmented Switcher (4 × 8 = 32 icons)
       Row({ space: 6 }) {
         ForEach(QMART_ICON_GROUPS, (grp: QmartIconGroupMeta) => {
-          Text(I18n.t(grp.titleKey))
-            .fontSize(12.5)
+          Text(this.tIcon(grp.titleKey))
+            .fontSize(12)
             .fontWeight(this.activeGroup === grp.id ? FontWeight.Bold : FontWeight.Medium)
             .fontColor(
               this.activeGroup === grp.id
                 ? Color.White
                 : (this.darkMode ? '#C7CBD4' : '#4B5563')
             )
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: 4, right: 4 })
             .textAlign(TextAlign.Center)
             .layoutWeight(1)
             .height(32)
@@ -278,7 +361,7 @@ export struct QmartIconPicker {
             .onClick(() => {
               this.activeGroup = grp.id;
             })
-        }, (grp: QmartIconGroupMeta) => `grp-${grp.id}`)
+        }, (grp: QmartIconGroupMeta) => `grp-${grp.id}-${this.activeGroup === grp.id ? 1 : 0}-${this.locale}-${this.darkMode ? 1 : 0}-${this.accentColor}`)
       }
       .width('100%')
 
@@ -288,17 +371,17 @@ export struct QmartIconPicker {
           Row({ space: 6 }) {
             ForEach(rowItems, (opt: QmartIconOption) => {
               this.IconCell(opt)
-            }, (opt: QmartIconOption) => `qmart-icon-${opt.id || 'default'}-${this.selectedId === opt.id ? 1 : 0}`)
+            }, (opt: QmartIconOption) => `qmart-icon-${opt.id || 'default'}-${this.selectedId === opt.id ? 1 : 0}-${this.locale}-${this.darkMode ? 1 : 0}-${this.accentColor}`)
           }
           .width('100%')
-        }, (_rowItems: QmartIconOption[], rIdx: number) => `${this.activeGroup}-row-${rIdx}`)
+        }, (_rowItems: QmartIconOption[], rIdx: number) => `${this.activeGroup}-row-${rIdx}-${this.locale}-${this.darkMode ? 1 : 0}-${this.accentColor}`)
       }
       .width('100%')
 
-      if (this.statusTip.length > 0) {
-        Text(this.statusTip)
+      if (!this.dynamicIconSupported || this.statusTip.length > 0) {
+        Text(this.dynamicIconSupported ? this.statusTip : QmartI18n.t('icon_unsupported', this.locale))
           .fontSize(12)
-          .fontColor('#D93025')
+          .fontColor(this.dynamicIconSupported ? '#D93025' : (this.darkMode ? '#8E8E93' : '#7A828E'))
           .width('100%')
       }
     }

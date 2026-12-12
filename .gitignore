@@ -1,14 +1,42 @@
+# Python / Backend
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Server Runtime Data & Private State
 /server/data/
+/server/data/state/
+
+# Environment & Secrets (keep .env.example templates tracked)
+.env
+.env.*
+!.env.example
+
+# Web / Next.js
 node_modules/
 .next/
+
+# HarmonyOS / OpenHarmony Build Outputs & Local Config
 .hvigor/
 oh_modules/
 entry/build/
 build/
+local.properties
+*.hap
+*.app
+*.hsp
+
+# Signing Certificates, Keystores & Private Keys (never commit secrets)
+*.p12
+*.cer
+*.p7b
+*.csr
+*.jks
+*.keystore
+*.pem
+*.key
+
+# OS & Logs
 .DS_Store
 *.log
-.env

@@ -1,8 +1,8 @@
 """Live catalog safety & authenticity audit script.
 
 Runs anti-poisoning text moderation, image moderation, and anti-forgery checks across all
-published apps in Qmart's database. Defaults to --dry-run so findings can be reviewed before
-applying automated takedowns (--apply).
+published apps in Qmart's database. Defaults to dry-run (zero DB mutations) so both hard
+violations and `review_needed` image flags can be inspected before applying `--apply`.
 """
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -31,6 +32,9 @@ def main() -> int:
     ensure_schema_columns()
 
     findings: list[dict[str, object]] = []
+    blocked_count = 0
+    review_needed_count = 0
+
     with SessionLocal() as db:
         apps = db.scalars(
             select(AppListing)
@@ -45,7 +49,11 @@ def main() -> int:
                 apply_takedown=args.apply,
                 trigger_source="cli_catalog_audit",
             )
-            if not verdict.allowed:
+            if not verdict.allowed or verdict.action == "review_needed":
+                if not verdict.allowed:
+                    blocked_count += 1
+                elif verdict.action == "review_needed":
+                    review_needed_count += 1
                 findings.append(
                     {
                         "id": app.id,
@@ -55,6 +63,7 @@ def main() -> int:
                         "github_repo": app.github_repo,
                         "category": verdict.category,
                         "action": verdict.action,
+                        "allowed": verdict.allowed,
                         "score": verdict.score,
                         "reason": verdict.reason,
                         "evidence": verdict.evidence,
@@ -68,6 +77,8 @@ def main() -> int:
                 {
                     "scanned": len(apps),
                     "flagged": len(findings),
+                    "blocked_or_takedown": blocked_count,
+                    "review_needed": review_needed_count,
                     "applied": args.apply,
                     "findings": findings,
                 },

@@ -1,8 +1,20 @@
 "use client";
 
+/**
+ * Qmart Open Core — Developer Ownership Claim Review Panel (`AdminClaimsPanel`).
+ *
+ * RBAC & Verification Invariants:
+ * - Lists incoming app ownership claim tickets (`github_oidc`, `github_file`, `github_release`,
+ *   `dns_txt`, `hap_cert`, and `manual`) with status filtering and audit notes.
+ * - Matches server RBAC (`claims.py`): Community Volunteers may inspect claims, request more info,
+ *   or approve/reject auto-verified repo/DNS claims, while `requires_admin_only` claims (`hap_cert`
+ *   and `manual`), official-email secondary confirmation, and claim revocation are restricted to
+ *   super admins (`userRole === "admin"`).
+ */
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { apiFetch, AppClaimItem, AppClaimOfficialEmailResult } from "@/lib/api";
+import { apiFetch, AppClaimItem, AppClaimOfficialEmailResult, safeExternalUrl } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
 import { AxIcon } from "./UiControls";
 
@@ -47,13 +59,23 @@ export default function AdminClaimsPanel({
     expired: { label: ct("官方确认链接已过期"), cls: "ax-badge-warning" },
   };
 
-  const loadClaims = async () => {
-    const rows = await apiFetch<AppClaimItem[]>("/api/v1/admin/claims", {}, token);
-    setClaims(rows);
+  const loadClaims = async (isCancelled?: () => boolean) => {
+    try {
+      const rows = await apiFetch<AppClaimItem[]>("/api/v1/admin/claims", {}, token);
+      if (isCancelled?.()) return;
+      setClaims(rows);
+    } catch (err) {
+      if (isCancelled?.()) return;
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载认领列表失败") });
+    }
   };
 
   useEffect(() => {
-    loadClaims().catch(() => undefined);
+    let active = true;
+    loadClaims(() => !active);
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -119,10 +141,11 @@ export default function AdminClaimsPanel({
     }
   };
 
-  const handleSendOfficialEmail = async (claimId: number) => {
-    const officialEmail = (officialEmailById[claimId] || "").trim();
-    const sourceNote = (officialSourceById[claimId] || "").trim();
-    const note = (officialNoteById[claimId] || "").trim();
+  const handleSendOfficialEmail = async (claim: AppClaimItem) => {
+    const claimId = claim.id;
+    const officialEmail = (officialEmailById[claimId] ?? claim.official_contact_email ?? "").trim();
+    const sourceNote = (officialSourceById[claimId] ?? claim.official_email_source ?? "").trim();
+    const note = (officialNoteById[claimId] ?? "").trim();
     if (!officialEmail || !officialEmail.includes("@")) {
       setMsg({ type: "error", text: ct("请输入独立查证后的官方开发者邮箱。") });
       return;
@@ -181,7 +204,7 @@ export default function AdminClaimsPanel({
           <div>
             <h2>{ct("开发者应用认领审核 ({count})", { count: formatNumber(claims.length) })}</h2>
             <p>
-              {ct("GitHub/DNS 自动核验快速终审；人工与证书认领仅限超级管理员放行，并支持向独立查证的官方邮箱发送二次确认信。")}
+              {ct("GitHub Actions OIDC、仓库文件与 DNS 核验支持自动验证；人工与证书认领仅限超级管理员放行，并支持向独立查证的官方邮箱发送二次确认信。")}
             </p>
           </div>
           <button type="button" className="button" onClick={() => loadClaims()}>
@@ -245,7 +268,9 @@ export default function AdminClaimsPanel({
                       <strong style={{ fontSize: 14 }}>{c.app_name}</strong>
                       <span style={{ fontFamily: "monospace", fontSize: 11.5, color: "var(--muted)" }}>{c.bundle_name}</span>
                       <span className={`ax-badge ${badge.cls}`}><i />{badge.label}</span>
-                      <span className="ax-badge ax-badge-info">{c.method}</span>
+                      <span className="ax-badge ax-badge-info">
+                        {c.method === "github_oidc" ? "GitHub Actions OIDC" : c.method}
+                      </span>
                       {c.auto_verified && <span className="ax-badge ax-badge-success">{ct("系统自动核验通过")}</span>}
                       {c.requires_admin_only && isOpen && (
                         <span className="ax-badge ax-badge-warning">{ct("仅超级管理员终审")}</span>
@@ -274,9 +299,13 @@ export default function AdminClaimsPanel({
                   {c.proof_url && (
                     <div style={{ fontSize: 12.5 }}>
                       <strong>{ct("公开证明链接：")}</strong>
-                      <a href={c.proof_url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--blue)", wordBreak: "break-all" }}>
-                        {c.proof_url}
-                      </a>
+                      {safeExternalUrl(c.proof_url) ? (
+                        <a href={safeExternalUrl(c.proof_url)} target="_blank" rel="noopener noreferrer" style={{ color: "var(--blue)", wordBreak: "break-all" }}>
+                          {c.proof_url}
+                        </a>
+                      ) : (
+                        <code style={{ wordBreak: "break-all" }}>{c.proof_url}</code>
+                      )}
                     </div>
                   )}
 
@@ -305,7 +334,7 @@ export default function AdminClaimsPanel({
                     <div style={{ fontSize: 12, color: "var(--muted)" }}>{ct("审核备注：{note}", { note: c.review_note })}</div>
                   )}
 
-                  {isOpen && officialPanelId === c.id && (
+                  {isSuperAdmin && isOpen && officialPanelId === c.id && (
                     <div
                       style={{
                         padding: 12,
@@ -328,20 +357,20 @@ export default function AdminClaimsPanel({
                           className="input"
                           type="email"
                           placeholder={ct("官方开发者邮箱（如 dev@example.com）")}
-                          value={officialEmailById[c.id] || c.official_contact_email || ""}
+                          value={officialEmailById[c.id] ?? c.official_contact_email ?? ""}
                           onChange={(e) => setOfficialEmailById((prev) => ({ ...prev, [c.id]: e.target.value }))}
                         />
                         <input
                           className="input"
                           placeholder={ct("独立查证来源（如 GitHub commit / 官网联系页）")}
-                          value={officialSourceById[c.id] || c.official_email_source || ""}
+                          value={officialSourceById[c.id] ?? c.official_email_source ?? ""}
                           onChange={(e) => setOfficialSourceById((prev) => ({ ...prev, [c.id]: e.target.value }))}
                         />
                       </div>
                       <input
                         className="input"
                         placeholder={ct("给官方开发者的补充说明（可选）")}
-                        value={officialNoteById[c.id] || ""}
+                        value={officialNoteById[c.id] ?? ""}
                         onChange={(e) => setOfficialNoteById((prev) => ({ ...prev, [c.id]: e.target.value }))}
                       />
                       <div style={{ display: "flex", gap: 8 }}>
@@ -349,7 +378,7 @@ export default function AdminClaimsPanel({
                           type="button"
                           className="button button-primary"
                           disabled={busyId === c.id}
-                          onClick={() => handleSendOfficialEmail(c.id)}
+                          onClick={() => handleSendOfficialEmail(c)}
                         >
                           {ct("发送官方确认邮件")}
                         </button>
@@ -373,14 +402,16 @@ export default function AdminClaimsPanel({
                         value={noteById[c.id] || ""}
                         onChange={(e) => setNoteById((prev) => ({ ...prev, [c.id]: e.target.value }))}
                       />
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={busyId === c.id}
-                        onClick={() => setOfficialPanelId(officialPanelId === c.id ? null : c.id)}
-                      >
-                        {c.official_confirm_status === "sent" ? ct("重发官方确认信") : ct("发官方邮箱确认")}
-                      </button>
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busyId === c.id}
+                          onClick={() => setOfficialPanelId(officialPanelId === c.id ? null : c.id)}
+                        >
+                          {c.official_confirm_status === "sent" ? ct("重发官方确认信") : ct("发官方邮箱确认")}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="button"

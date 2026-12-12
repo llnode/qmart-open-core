@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
-"""Backfill tailored App Detail top background images (`hero_cover_url`) for ALL apps in Qmart.
+"""Backfill tailored App Detail top background images (`hero_cover_url`) for apps in Qmart Open Core.
 
-Usage:
-    PYTHONPATH=/opt/qmart/server .venv/bin/python scripts/generate_all_hero_covers.py
-    PYTHONPATH=/opt/qmart/server .venv/bin/python scripts/generate_all_hero_covers.py --force-generated
+Usage (from `server/`):
+    python3 scripts/generate_all_hero_covers.py
+    python3 scripts/generate_all_hero_covers.py --force-generated
+
+Safety invariant:
+  - Previous cover files on disk are unlinked ONLY AFTER `db.commit()` succeeds so an
+    interrupted batch or DB error never deletes still-referenced media assets.
 """
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+SERVER_DIR = Path(__file__).resolve().parents[1]
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
 
 from sqlalchemy import select
 
@@ -39,8 +49,14 @@ def _render_job(row: tuple[int, str, str, str, str, str, str | None, str | None]
     return app_id, jpeg_bytes, domain, resolved_theme
 
 
+def _flush_pending_removals(urls: list[str]) -> None:
+    for old_url in urls:
+        remove_stored_media_file(old_url)
+    urls.clear()
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate bespoke hero cover images for all Qmart apps.")
+    parser = argparse.ArgumentParser(description="Generate bespoke hero cover images for Qmart apps.")
     parser.add_argument(
         "--force-generated",
         action="store_true",
@@ -91,6 +107,7 @@ def main() -> None:
         generated = 0
         failed = 0
         now = utcnow()
+        pending_removals: list[str] = []
 
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             futs = [pool.submit(_render_job, job) for job in jobs]
@@ -105,17 +122,22 @@ def main() -> None:
                         app.theme_color = resolved_theme
                     app.updated_at = now
                     if old_url and old_url != app.hero_cover_url:
-                        remove_stored_media_file(old_url)
+                        pending_removals.append(old_url)
                     domain_counts[domain] = domain_counts.get(domain, 0) + 1
                     generated += 1
                     if generated % 50 == 0 or generated == len(jobs):
                         db.commit()
+                        # Unlink superseded covers ONLY after DB commit succeeds.
+                        _flush_pending_removals(pending_removals)
                         print(f"[hero-backfill] progress {generated}/{len(jobs)} ({time.perf_counter() - t0:.1f}s)")
                 except Exception as exc:
+                    db.rollback()
+                    pending_removals.clear()
                     failed += 1
                     print(f"[hero-backfill] ERROR: {exc}")
 
         db.commit()
+        _flush_pending_removals(pending_removals)
 
     elapsed = time.perf_counter() - t0
     print(f"[hero-backfill] DONE generated={generated} failed={failed} elapsed={elapsed:.1f}s")

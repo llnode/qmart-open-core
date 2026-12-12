@@ -1,12 +1,25 @@
+/**
+ * Root Next.js App Router layout for Qmart Open Core.
+ *
+ * Sets Open Core metadata (Apache-2.0 global catalog for OpenHarmony, Eclipse Oniro,
+ * and commercial HarmonyOS official channels — zero sideloading), injects a synchronous
+ * pre-paint theme bootstrap script to avoid light/dark flash, and wraps children in
+ * Theme + I18n providers.
+ */
 import type { Metadata } from "next";
 import AppProviders from "@/components/AppProviders";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Qmart · 原生鸿蒙应用商店",
-  description: "面向 HarmonyOS NEXT（Phone / Tablet / PC 2in1）的原生应用商店、开发者发布平台与侧载分发中心",
+  title: "Qmart Open Core · OpenHarmony, Oniro & HarmonyOS Open-Source Catalog",
+  description:
+    "Qmart Open Core — Global Apache-2.0 open-source catalog for OpenHarmony, Eclipse Oniro, and HarmonyOS. Zero sideloading: routes commercial HarmonyOS users exclusively to regionally available official Huawei AppGallery / AppTest listings and delivers verified signed releases on OpenHarmony / Oniro.",
   icons: {
-    icon: "/qmart-logo.png",
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/qmart-logo.png", type: "image/png" },
+    ],
+    shortcut: "/favicon.ico",
     apple: "/qmart-logo.png",
   },
 };

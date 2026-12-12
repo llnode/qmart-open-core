@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useConsoleI18n } from "@/lib/consoleI18n";
 
 export type IconName =
@@ -33,7 +34,8 @@ export type IconName =
   | "bell"
   | "arrowLeft"
   | "download"
-  | "lock";
+  | "lock"
+  | "alert";
 
 export function AxIcon({ name, size = 16 }: { name: IconName; size?: number }) {
   const common = {
@@ -266,6 +268,14 @@ export function AxIcon({ name, size = 16 }: { name: IconName; size?: number }) {
           <line x1="12" x2="12" y1="15" y2="3" />
         </svg>
       );
+    case "alert":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" x2="12" y1="8" y2="12" />
+          <line x1="12" x2="12.01" y1="16" y2="16" />
+        </svg>
+      );
   }
 }
 
@@ -295,31 +305,71 @@ export function AxSelect({
   const { ct } = useConsoleI18n();
   const resolvedPlaceholder = placeholder ?? ct("请选择");
   const [open, setOpen] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState<number>(-1);
   const rootRef = useRef<HTMLDivElement>(null);
-  const selected = options.find((o) => o.value === value);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const selectedIndex = options.findIndex((o) => o.value === value);
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
 
   useEffect(() => {
     if (!open) return;
+    setFocusedIndex(selectedIndex >= 0 ? selectedIndex : options.length > 0 ? 0 : -1);
     const onPointer = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, selectedIndex, options.length]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled || options.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+        setFocusedIndex(selectedIndex >= 0 ? selectedIndex : 0);
+      } else {
+        setFocusedIndex((prev) => (prev + 1) % options.length);
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+        setFocusedIndex(selectedIndex >= 0 ? selectedIndex : options.length - 1);
+      } else {
+        setFocusedIndex((prev) => (prev <= 0 ? options.length - 1 : prev - 1));
+      }
+    } else if (e.key === "Home" && open) {
+      e.preventDefault();
+      setFocusedIndex(0);
+    } else if (e.key === "End" && open) {
+      e.preventDefault();
+      setFocusedIndex(options.length - 1);
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault();
+      setOpen(false);
+      triggerRef.current?.focus();
+    } else if ((e.key === "Enter" || e.key === " ") && open) {
+      e.preventDefault();
+      const target = options[focusedIndex >= 0 ? focusedIndex : selectedIndex];
+      if (target) {
+        onChange(target.value);
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    }
+  };
 
   return (
-    <div className="ax-select-wrap" ref={rootRef} style={style}>
+    <div className="ax-select-wrap" ref={rootRef} style={style} onKeyDown={handleKeyDown}>
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         className={`ax-select-trigger ${open ? "open" : ""} ${compact ? "compact" : ""}`}
+        aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
@@ -333,18 +383,21 @@ export function AxSelect({
 
       {open && (
         <div className="ax-select-menu" role="listbox">
-          {options.map((opt) => {
+          {options.map((opt, idx) => {
             const active = opt.value === value;
+            const focused = idx === focusedIndex;
             return (
               <button
                 key={opt.value}
                 type="button"
                 role="option"
                 aria-selected={active}
-                className={`ax-select-option ${active ? "active" : ""}`}
+                className={`ax-select-option ${active ? "active" : ""} ${focused ? "focused" : ""}`}
+                onMouseEnter={() => setFocusedIndex(idx)}
                 onClick={() => {
                   onChange(opt.value);
                   setOpen(false);
+                  triggerRef.current?.focus();
                 }}
               >
                 <span className="ax-select-option-copy">
@@ -450,6 +503,133 @@ export function AxFileDropzone({
       </span>
       <span className="ax-upload-pill">{selectedName ? ct("更换文件") : ct("选择文件")}</span>
     </label>
+  );
+}
+
+export function LanguageDropdown({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  fullWidth = false,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  options: ReadonlyArray<{ tag: string; name: string }>;
+  ariaLabel?: string;
+  fullWidth?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; right: number; minWidth: number }>({
+    top: 52,
+    right: 16,
+    minWidth: 196,
+  });
+
+  const current = options.find((o) => o.tag === value) || options[0];
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePos = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const vw = window.innerWidth;
+      const menuW = Math.max(196, Math.round(rect.width));
+      const right = Math.max(12, Math.round(vw - rect.right));
+      setPos({
+        top: Math.round(rect.bottom + 8),
+        right: Math.min(right, Math.max(12, vw - menuW - 12)),
+        minWidth: menuW,
+      });
+    };
+    updatePos();
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", updatePos);
+    window.addEventListener("scroll", updatePos, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", updatePos);
+      window.removeEventListener("scroll", updatePos, true);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={`icon-button lg-lang-trigger ${open ? "open" : ""}`}
+        style={fullWidth ? { width: "100%", justifyContent: "space-between", height: 36 } : { height: 32 }}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: fullWidth ? "100%" : 124 }}>
+          {current?.name || value}
+        </span>
+        <span className={`ax-select-chevron ${open ? "rotated" : ""}`} style={{ display: "inline-flex", marginLeft: 2 }}>
+          <AxIcon name="chevronDown" size={12} />
+        </span>
+      </button>
+      {open && typeof document !== "undefined" && createPortal(
+        <div
+          ref={menuRef}
+          role="listbox"
+          aria-label={ariaLabel}
+          data-lg-dropdown-portal="true"
+          className="lg-dropdown-menu lg-lang-menu"
+          style={{
+            position: "fixed",
+            top: pos.top,
+            right: pos.right,
+            minWidth: pos.minWidth,
+            maxHeight: `min(360px, calc(100vh - ${pos.top + 16}px))`,
+            overflowY: "auto",
+            zIndex: 240,
+          }}
+        >
+          {options.map((opt) => {
+            const active = opt.tag === value;
+            return (
+              <button
+                key={opt.tag}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={`lg-dropdown-item ${active ? "active" : ""}`}
+                onClick={() => {
+                  onChange(opt.tag);
+                  setOpen(false);
+                }}
+              >
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {opt.name}
+                </span>
+                {active && (
+                  <span style={{ color: "var(--lg-accent, var(--blue))", display: "inline-flex", flexShrink: 0 }}>
+                    <AxIcon name="check" size={14} />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
+    </>
   );
 }
 

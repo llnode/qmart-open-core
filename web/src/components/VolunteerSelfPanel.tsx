@@ -21,20 +21,33 @@ export default function VolunteerSelfPanel({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
-  useEffect(() => {
+  const loadProfile = async (isCancelled?: () => boolean) => {
     setLoading(true);
     setLoadFailed(false);
     setErrorText(null);
-    apiFetch<VolunteerMeData>("/api/v1/volunteers/me", {}, token)
-      .then(setProfile)
-      .catch((err) => {
-        if (err instanceof Error && err.message) {
-          setErrorText(err.message);
-        } else {
-          setLoadFailed(true);
-        }
-      })
-      .finally(() => setLoading(false));
+    try {
+      const data = await apiFetch<VolunteerMeData>("/api/v1/volunteers/me", {}, token);
+      if (isCancelled?.()) return;
+      setProfile(data);
+    } catch (err) {
+      if (isCancelled?.()) return;
+      if (err instanceof Error && err.message) {
+        setErrorText(err.message);
+      } else {
+        setLoadFailed(true);
+      }
+    } finally {
+      if (!isCancelled?.()) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    loadProfile(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const handleSelfResign = async (e: React.FormEvent) => {
@@ -73,8 +86,26 @@ export default function VolunteerSelfPanel({
     );
   }
 
-  const mem = profile?.membership;
   const displayError = errorText || (loadFailed ? ct("加载志愿者身份信息失败") : null);
+
+  // Never display an active volunteer badge or resignation form when profile failed to load.
+  if (!profile) {
+    return (
+      <div className="panel">
+        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 12, alignItems: "flex-start" }}>
+          <div className="alert alert-error" style={{ marginBottom: 0, width: "100%" }}>
+            {displayError || ct("加载志愿者身份信息失败")}
+          </div>
+          <button type="button" className="button" onClick={() => loadProfile()}>
+            <AxIcon name="refresh" size={14} />
+            {ct("重新加载")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const mem = profile.membership;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>

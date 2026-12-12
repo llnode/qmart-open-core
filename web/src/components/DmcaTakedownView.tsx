@@ -1,28 +1,28 @@
 "use client";
 
+/**
+ * Qmart Open Core — Public DMCA / EU DSA / Security Notice-and-Action Form (`/dmca`).
+ *
+ * Compliance & UX Notes:
+ * - Scoped exclusively to Qmart Open Core catalog listings under U.S. DMCA (17 U.S.C. § 512),
+ *   EU Digital Services Act (DSA), and PRC Civil Code Art. 1195.
+ * - Enforces mandatory statutory attestations (copyrighted work identification, good-faith,
+ *   accuracy under penalty of perjury, and electronic signature) for `dmca` and `trademark` notices.
+ * - Supports anonymous reference-ID ticket tracking (`GET /api/v1/takedowns/{ref}`) with masked reporter email.
+ */
+
 import React, { useState } from "react";
 import Link from "next/link";
 import StoreShell from "@/components/StoreShell";
 import { AxIcon } from "@/components/UiControls";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, TakedownPublicOut, TakedownReportType } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-
-interface TakedownPublicOut {
-  reference_id: string;
-  app_slug: string;
-  report_type: string;
-  status: string;
-  reporter_email_masked: string;
-  resolution_note?: string | null;
-  created_at: string;
-  resolved_at?: string | null;
-}
 
 export default function DmcaTakedownView() {
   const { locale, t } = useI18n();
   const isZh = locale.startsWith("zh");
 
-  const [reportType, setReportType] = useState<"dmca" | "trademark" | "malware" | "illegal" | "privacy">("dmca");
+  const [reportType, setReportType] = useState<TakedownReportType>("dmca");
   const [appSlug, setAppSlug] = useState("");
   const [reporterName, setReporterName] = useState("");
   const [reporterEmail, setReporterEmail] = useState("");
@@ -42,11 +42,37 @@ export default function DmcaTakedownView() {
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupResult, setLookupResult] = useState<TakedownPublicOut | null>(null);
 
+  const requiresLegalAttestation = reportType === "dmca" || reportType === "trademark";
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
     setErrorMsg(null);
     setSubmittedReceipt(null);
+    if (requiresLegalAttestation && !copyrightedWork.trim()) {
+      setErrorMsg(
+        isZh
+          ? "DMCA / 商标侵权通知必须填写权利作品、商标注册号或原始出处说明"
+          : "DMCA and trademark notices must identify the copyrighted work or trademark."
+      );
+      return;
+    }
+    if (requiresLegalAttestation && (!goodFaith || !accuracy)) {
+      setErrorMsg(
+        isZh
+          ? "DMCA / 商标侵权通知必须勾选善意声明与准确性声明"
+          : "DMCA and trademark notices require both the good-faith and accuracy statements."
+      );
+      return;
+    }
+    if (requiresLegalAttestation && !signature.trim()) {
+      setErrorMsg(
+        isZh
+          ? "DMCA / 商标侵权通知必须提供权利人或其授权代理人的电子签名"
+          : "DMCA and trademark notices require an electronic signature."
+      );
+      return;
+    }
+    setSubmitting(true);
     try {
       const res = await apiFetch<TakedownPublicOut>("/api/v1/takedowns", {
         method: "POST",
@@ -91,7 +117,7 @@ export default function DmcaTakedownView() {
   };
 
   return (
-    <StoreShell activeNav="privacy">
+    <StoreShell activeNav="dmca">
       <div className="privacy-page">
         <section className="panel privacy-hero">
           <div className="panel-body privacy-hero-body">
@@ -101,18 +127,18 @@ export default function DmcaTakedownView() {
                 <span>{t("backToStore")}</span>
               </Link>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <Link href="/terms" className="button" style={{ height: 30, fontSize: 12 }}>
-                  {isZh ? "Qmart 使用条款" : "Qmart Terms"}
-                </Link>
                 <Link href="/open-core/terms" className="button" style={{ height: 30, fontSize: 12 }}>
                   {isZh ? "Open Core 使用条款" : "Open Core Terms"}
+                </Link>
+                <Link href="/open-core/privacy" className="button" style={{ height: 30, fontSize: 12 }}>
+                  {isZh ? "Open Core 隐私政策" : "Open Core Privacy"}
                 </Link>
               </div>
             </div>
 
             <div className="privacy-hero-identity">
               <div className="squircle privacy-hero-logo has-img">
-                <img src="/qmart-logo.png" alt="Qmart" />
+                <img src="/qmart-logo.png" alt="Qmart Open Core" />
               </div>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div className="privacy-badge-row">
@@ -126,8 +152,8 @@ export default function DmcaTakedownView() {
                 </h1>
                 <p className="privacy-lead">
                   {isZh
-                    ? "适用于 Qmart 与 Qmart Open Core 全部目录条目。依据美国 DMCA（17 U.S.C. § 512）、欧盟《数字服务法》（DSA）及《中华人民共和国民法典》第 1195 条提供规范化侵权、恶意软件及违规内容投诉与快速下架通道。亦可直接发送书面通知至 legal@qabc.net。"
-                    : "Applies to both Qmart and Qmart Open Core catalog listings. Provides a formal Notice-and-Action mechanism under the U.S. DMCA (17 U.S.C. § 512), EU Digital Services Act (DSA), and applicable intellectual property laws. Written notices may also be sent to legal@qabc.net."}
+                    ? "适用于 Qmart Open Core 全部目录条目。依据美国 DMCA（17 U.S.C. § 512）、欧盟《数字服务法》（DSA）及《中华人民共和国民法典》第 1195 条提供规范化侵权、恶意软件及违规内容投诉与快速下架通道。亦可直接发送书面通知至 legal@qabc.net。"
+                    : "Applies to all Qmart Open Core catalog listings. Provides a formal Notice-and-Action mechanism under the U.S. DMCA (17 U.S.C. § 512), EU Digital Services Act (DSA), and applicable intellectual property laws. Written notices may also be sent to legal@qabc.net."}
                 </p>
               </div>
             </div>
@@ -227,7 +253,7 @@ export default function DmcaTakedownView() {
                     <option value="dmca">{isZh ? "DMCA / 著作权侵权" : "DMCA / Copyright Infringement"}</option>
                     <option value="trademark">{isZh ? "商标侵权 / 品牌冒充" : "Trademark / Impersonation"}</option>
                     <option value="malware">{isZh ? "恶意软件 / 安全威胁" : "Malware / Security Threat"}</option>
-                    <option value="illegal">{isZh ? "EU DSA / 违法违规内容" : "EU DSA / Illegal Content"}</option>
+                    <option value="illegal_content">{isZh ? "EU DSA / 违法违规内容" : "EU DSA / Illegal Content"}</option>
                     <option value="privacy">{isZh ? "隐私侵权 / 个人信息删除" : "Privacy Violation / Data Erasure"}</option>
                   </select>
                 </div>
@@ -235,6 +261,7 @@ export default function DmcaTakedownView() {
                   <label>{isZh ? "涉及应用 Slug（可选）" : "Target App Slug (optional)"}</label>
                   <input
                     className="input"
+                    maxLength={128}
                     value={appSlug}
                     onChange={(e) => setAppSlug(e.target.value)}
                     placeholder="e.g. qtube"
@@ -245,15 +272,15 @@ export default function DmcaTakedownView() {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
                 <div className="field" style={{ marginBottom: 0 }}>
                   <label>{isZh ? "权利人或代理人姓名 *" : "Full Legal Name *"}</label>
-                  <input className="input" required value={reporterName} onChange={(e) => setReporterName(e.target.value)} />
+                  <input className="input" required minLength={2} maxLength={120} value={reporterName} onChange={(e) => setReporterName(e.target.value)} />
                 </div>
                 <div className="field" style={{ marginBottom: 0 }}>
                   <label>{isZh ? "联系邮箱 *" : "Contact Email *"}</label>
-                  <input className="input" type="email" required value={reporterEmail} onChange={(e) => setReporterEmail(e.target.value)} />
+                  <input className="input" type="email" required minLength={5} maxLength={255} value={reporterEmail} onChange={(e) => setReporterEmail(e.target.value)} />
                 </div>
                 <div className="field" style={{ marginBottom: 0 }}>
                   <label>{isZh ? "所属公司 / 机构（可选）" : "Organization (optional)"}</label>
-                  <input className="input" value={reporterOrg} onChange={(e) => setReporterOrg(e.target.value)} />
+                  <input className="input" maxLength={160} value={reporterOrg} onChange={(e) => setReporterOrg(e.target.value)} />
                 </div>
               </div>
 
@@ -261,6 +288,7 @@ export default function DmcaTakedownView() {
                 <label>{isZh ? "涉嫌侵权或违规页面的完整 URL" : "Infringing or Reported URL(s)"}</label>
                 <input
                   className="input"
+                  maxLength={600}
                   value={infringingUrl}
                   onChange={(e) => setInfringingUrl(e.target.value)}
                   placeholder="https://mart.qabc.net/apps/..."
@@ -268,10 +296,16 @@ export default function DmcaTakedownView() {
               </div>
 
               <div className="field" style={{ marginBottom: 0 }}>
-                <label>{isZh ? "权利作品 / 商标注册号或原始出处说明（DMCA / 商标必填）" : "Identification of Copyrighted Work / Trademark"}</label>
+                <label>
+                  {isZh
+                    ? `权利作品 / 商标注册号或原始出处说明${requiresLegalAttestation ? " *" : "（可选）"}`
+                    : `Identification of Copyrighted Work / Trademark${requiresLegalAttestation ? " *" : " (optional)"}`}
+                </label>
                 <textarea
                   className="textarea"
                   rows={2}
+                  required={requiresLegalAttestation}
+                  maxLength={4000}
                   value={copyrightedWork}
                   onChange={(e) => setCopyrightedWork(e.target.value)}
                 />
@@ -284,6 +318,7 @@ export default function DmcaTakedownView() {
                   rows={4}
                   required
                   minLength={10}
+                  maxLength={6000}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
@@ -293,6 +328,7 @@ export default function DmcaTakedownView() {
                 <input
                   type="checkbox"
                   checked={goodFaith}
+                  required={requiresLegalAttestation}
                   onChange={(e) => setGoodFaith(e.target.checked)}
                   style={{ width: 16, height: 16, marginTop: 2, appearance: "auto" }}
                 />
@@ -307,6 +343,7 @@ export default function DmcaTakedownView() {
                 <input
                   type="checkbox"
                   checked={accuracy}
+                  required={requiresLegalAttestation}
                   onChange={(e) => setAccuracy(e.target.checked)}
                   style={{ width: 16, height: 16, marginTop: 2, appearance: "auto" }}
                 />
@@ -318,9 +355,15 @@ export default function DmcaTakedownView() {
               </label>
 
               <div className="field" style={{ marginBottom: 0 }}>
-                <label>{isZh ? "电子签名（请输入您的法定全名）" : "Electronic Signature (Type your full legal name)"}</label>
+                <label>
+                  {isZh
+                    ? `电子签名（请输入您的法定全名${requiresLegalAttestation ? " *" : ""}）`
+                    : `Electronic Signature (Type your full legal name${requiresLegalAttestation ? " *" : ""})`}
+                </label>
                 <input
                   className="input"
+                  maxLength={160}
+                  required={requiresLegalAttestation}
                   value={signature}
                   onChange={(e) => setSignature(e.target.value)}
                   placeholder={reporterName || (isZh ? "张三 / Jane Doe" : "Jane Doe")}

@@ -1,10 +1,21 @@
+"""SQLAlchemy ORM models for Qmart Open Core.
+
+Domain groups:
+  1. Accounts & RBAC: `User`, `VolunteerInvite`, `VolunteerMembership`, `StaffAuditLog`
+  2. Catalog & Releases: `AppListing`, `AppRelease`, `AppMedia`, `AppUpdateEvent`
+  3. Storefront & Discovery: `ExploreCard`, `ExploreAlgoCardConfig`, `StoreBanner`
+  4. Governance & Trust: `AppClaimRequest`, `AppReview`, `AppModerationEvent`, `TakedownRequest`
+  5. Privacy-First Telemetry & Notifications: `ClientInstall`, `PushSubscription`,
+     `EmailNotificationSettings`, `EmailDeliveryLog`
+"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from . import config as _config
 from .database import Base
 
 
@@ -47,12 +58,15 @@ class AppListing(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     subtitle: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    i18n_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     category: Mapped[str] = mapped_column(String(64), default="效率工具", index=True, nullable=False)
     icon_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     hero_cover_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     hero_cover_source: Mapped[str] = mapped_column(String(16), default="none", nullable=False)  # none | generated | custom
     source_type: Mapped[str] = mapped_column(String(32), default="github_release", nullable=False)  # github_release | manual_upload
     github_repo: Mapped[str | None] = mapped_column(String(255), nullable=True)  # owner/repo
+    # Immutable GitHub numeric repository ID bound on first verified OIDC claim (prevents repo-jacking).
+    github_repo_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     release_tag_prefix: Mapped[str | None] = mapped_column(String(120), nullable=True)
     include_prerelease: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     supported_devices_csv: Mapped[str] = mapped_column(String(120), default="phone,tablet,pc_2in1", nullable=False)
@@ -103,7 +117,8 @@ class AppListing(Base):
         "AppRelease",
         back_populates="app",
         cascade="all, delete-orphan",
-        order_by="desc(AppRelease.published_at), AppRelease.id.asc()",
+        # Order newest published_at first; break equal/null timestamp ties by newest row id.
+        order_by="desc(AppRelease.published_at), AppRelease.id.desc()",
     )
     media_items: Mapped[list["AppMedia"]] = relationship(
         "AppMedia",
@@ -119,16 +134,17 @@ class AppRelease(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     app_id: Mapped[int] = mapped_column(ForeignKey("app_listings.id", ondelete="CASCADE"), index=True, nullable=False)
-    github_release_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    github_release_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     tag_name: Mapped[str] = mapped_column(String(120), nullable=False)
     version_name: Mapped[str] = mapped_column(String(64), nullable=False)
     version_code: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     release_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    release_notes_i18n_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     is_prerelease: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     asset_name: Mapped[str] = mapped_column(String(255), nullable=False)
     asset_url: Mapped[str] = mapped_column(String(1000), nullable=False)
-    asset_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    asset_size: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     min_api_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     package_kind: Mapped[str] = mapped_column(String(16), default="hap", nullable=False)
@@ -174,13 +190,16 @@ class ExploreCard(Base):
     eyebrow: Mapped[str] = mapped_column(String(80), default="", nullable=False)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     subtitle: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    i18n_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     cover_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    video_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     accent_color: Mapped[str] = mapped_column(String(32), default="#0A59F7", nullable=False)
     target_devices_csv: Mapped[str] = mapped_column(String(80), default="phone,tablet,pc_2in1", nullable=False)
     app_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     action_label: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     action_target: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     story_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    i18n_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=100, index=True, nullable=False)
     history_sort_order: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
@@ -203,7 +222,7 @@ class ExploreAlgoCardConfig(Base):
 
 
 class AppClaimRequest(Base):
-    """Ownership verification & claiming workflow for crawled / curated apps."""
+    """Ownership verification & claiming workflow for community-curated apps."""
 
     __tablename__ = "app_claim_requests"
 
@@ -282,6 +301,7 @@ class StoreBanner(Base):
     eyebrow: Mapped[str] = mapped_column(String(80), default="重磅精选", nullable=False)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     subtitle: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    i18n_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     cover_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     accent_color: Mapped[str] = mapped_column(String(32), default="#0A59F7", nullable=False)
     app_id: Mapped[int | None] = mapped_column(ForeignKey("app_listings.id", ondelete="SET NULL"), nullable=True)
@@ -375,6 +395,8 @@ class ClientInstall(Base):
     last_ip: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     last_ip_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     country_code: Mapped[str] = mapped_column(String(8), default="", index=True, nullable=False)
+    # Persisted opt-out flag so late retries from a client do not re-store IP data.
+    opted_out: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     launch_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
@@ -480,10 +502,10 @@ class EmailNotificationSettings(Base):
     provider: Mapped[str] = mapped_column(String(32), default="cloudflare", nullable=False)
     cloudflare_account_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     cloudflare_api_token: Mapped[str] = mapped_column(String(512), default="", nullable=False)
-    sending_domain: Mapped[str] = mapped_column(String(255), default="mart.qabc.net", nullable=False)
-    from_email: Mapped[str] = mapped_column(String(255), default="support@mart.qabc.net", nullable=False)
-    from_name: Mapped[str] = mapped_column(String(120), default="Qmart", nullable=False)
-    reply_to_email: Mapped[str] = mapped_column(String(255), default="support@mart.qabc.net", nullable=False)
+    sending_domain: Mapped[str] = mapped_column(String(255), default=lambda: _config.CF_EMAIL_SENDING_DOMAIN, nullable=False)
+    from_email: Mapped[str] = mapped_column(String(255), default=lambda: _config.CF_EMAIL_FROM_ADDRESS, nullable=False)
+    from_name: Mapped[str] = mapped_column(String(120), default=lambda: _config.CF_EMAIL_FROM_NAME, nullable=False)
+    reply_to_email: Mapped[str] = mapped_column(String(255), default=lambda: _config.CF_EMAIL_REPLY_TO, nullable=False)
     default_locale: Mapped[str] = mapped_column(String(16), default="auto", nullable=False)
     auto_send_on_publish: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     auto_send_on_claim: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -509,3 +531,13 @@ class EmailDeliveryLog(Base):
     provider_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
+
+
+class OidcConsumedJti(Base):
+    """Persistent single-use JWT ID (jti) replay guard across multi-worker processes."""
+
+    __tablename__ = "oidc_consumed_jtis"
+
+    jti_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

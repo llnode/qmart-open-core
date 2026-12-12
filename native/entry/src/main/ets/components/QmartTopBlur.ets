@@ -1,48 +1,9 @@
 /**
  * Lightweight, zero-offscreen-FBO top status-bar gradient veil for HarmonyOS NEXT.
  *
- * Previously combined full-viewport `.linearGradientBlur(24)` on Scroll containers WITH
- * `backgroundEffect(28)` + double `BlendApplyType.OFFSCREEN` (`DST_IN` + `SRC_OVER`),
- * causing multi-pass GPU stalls on every 120Hz scroll frame.
- *
- * A single smooth multi-stop atmospheric scrim preserves soft top legibility beneath
- * floating Liquid Glass chrome with zero offscreen FBO readbacks during scroll.
+ * A single smooth multi-stop atmospheric scrim preserves top legibility beneath
+ * floating Liquid Glass chrome without offscreen FBO blur readbacks during scroll.
  */
-
-export function qmartTopContentBlur(
-  headerInset: number,
-  viewportHeight: number,
-  coverHeader: boolean = true,
-  fadeBelowHeader: number = 14
-): LinearGradientBlurOptions {
-  const height = viewportHeight > 0 ? viewportHeight : 800;
-  if (coverHeader) {
-    const plateau = Math.min(0.6, Math.max(0.01, (headerInset + Math.min(0, fadeBelowHeader) - 6) / height));
-    const end = Math.min(0.85, Math.max(plateau + 0.02, (headerInset + Math.max(8, fadeBelowHeader)) / height));
-    return {
-      direction: GradientDirection.Bottom,
-      fractionStops: [
-        [1, 0],
-        [1, plateau],
-        [0.58, (plateau + end) / 2],
-        [0, end],
-        [0, 1]
-      ]
-    };
-  }
-  const fadeEnd = Math.min(0.75, (headerInset + 14) / height);
-  return {
-    direction: GradientDirection.Bottom,
-    fractionStops: [
-      [1, 0],
-      [1, fadeEnd * 0.57],
-      [0.58, fadeEnd * 0.8],
-      [0, fadeEnd],
-      [0, 1]
-    ]
-  };
-}
-
 @Component
 export struct QmartStatusBarBlurOverlay {
   @Prop statusBarInset: number = 38;

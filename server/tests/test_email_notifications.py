@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from qmart import config
 from qmart.database import SessionLocal
 from qmart.email_templates import (
     SUPPORTED_EMAIL_LOCALES,
@@ -42,7 +43,7 @@ def test_all_24_email_templates_render_cleanly_for_standard_and_featured():
             assert "https://mart.qabc.net/apps/qflick" in rendered.html
             assert "https://mart.qabc.net/media/apps/5/hero/sample.jpg" in rendered.html
             assert "https://mart.qabc.net/media/apps/5/icon/sample.png" in rendered.html
-            assert "https://mart.qabc.net/icon.png" in rendered.html
+            assert "https://mart.qabc.net/qmart-logo.png" in rendered.html
             assert "https://mart.qabc.net/apps/qflick" in rendered.text
             assert "support@mart.qabc.net" in rendered.html
             if loc == "ar":
@@ -69,8 +70,8 @@ def test_admin_email_settings_masking_update_preview_and_publish_hook(api_client
     g1 = api_client.get("/api/v1/admin/email-settings", headers=admin_hdr)
     assert g1.status_code == 200, g1.text
     s1 = g1.json()
-    assert s1["sending_domain"] == "mart.qabc.net"
-    assert s1["from_email"] == "support@mart.qabc.net"
+    assert s1["sending_domain"] == "example.com"
+    assert s1["from_email"] == "noreply@example.com"
     assert len(s1["supported_locales"]) == 24
 
     # 2. PATCH settings with token + account ID and enable auto_send_on_publish
@@ -255,20 +256,23 @@ def test_admin_claim_approval_sends_handover_email_idempotently(api_client: Test
     assert pv_ar.status_code == 200, pv_ar.text
     assert 'dir="rtl"' in pv_ar.json()["html"]
 
-    # 3. Create an unclaimed curated app, register developer, create & verify claim, approve claim
+    # 3. Create & publish an unclaimed curated app with official AppGallery link, register developer, claim & approve
     app_res = api_client.post(
         "/api/v1/developer/apps",
         headers=admin_hdr,
         json={
-            "bundle_name": "com.example.claimhandover",
+            "bundle_name": "org.wavenote.claimhandover",
             "name": "WaveNote",
             "subtitle": "Native HarmonyOS markdown workspace",
             "description": "Fast local-first markdown notes for HarmonyOS devices.",
             "category": "效率工具",
+            "appgallery_url": "https://appgallery.huawei.com/app/detail?id=org.wavenote.claimhandover",
         },
     )
     assert app_res.status_code == 201, app_res.text
     app_id = app_res.json()["id"]
+    pub_app = api_client.post(f"/api/v1/admin/apps/{app_id}/publish", headers=admin_hdr, json={})
+    assert pub_app.status_code == 200, pub_app.text
 
     dev_token, dev_id = _register_developer(api_client, "claim_owner_en", "Morgan Lee")
     dev_hdr = {"Authorization": f"Bearer {dev_token}"}
@@ -307,7 +311,7 @@ def test_admin_claim_approval_sends_handover_email_idempotently(api_client: Test
         assert sent_calls[0]["to_email"] == "claim_owner_en@example.com"
         assert "WaveNote" in sent_calls[0]["subject"]
         assert "Ownership verified, welcome to Qmart!" in sent_calls[0]["html"]
-        assert "https://mart.qabc.net/developer" in sent_calls[0]["html"]
+        assert f"{config.PUBLIC_BASE_URL}/developer" in sent_calls[0]["html"]
 
         # Re-approving the already-approved claim should NOT send a duplicate email
         ap2 = api_client.post(
@@ -340,16 +344,20 @@ def test_admin_claim_approval_sends_handover_email_idempotently(api_client: Test
         "/api/v1/developer/apps",
         headers=admin_hdr,
         json={
-            "bundle_name": "com.example.claimdisabled",
+            "bundle_name": "org.quietpad.claimdisabled",
             "name": "QuietPad",
             "subtitle": "Offline notepad",
             "description": "Simple notepad.",
             "category": "效率工具",
+            "appgallery_url": "https://appgallery.huawei.com/app/detail?id=org.quietpad.claimdisabled",
         },
     )
     assert app_res2.status_code == 201, app_res2.text
+    app_id2 = app_res2.json()["id"]
+    pub_app2 = api_client.post(f"/api/v1/admin/apps/{app_id2}/publish", headers=admin_hdr, json={})
+    assert pub_app2.status_code == 200, pub_app2.text
     claim_res2 = api_client.post(
-        f"/api/v1/apps/{app_res2.json()['id']}/claims",
+        f"/api/v1/apps/{app_id2}/claims",
         headers=dev_hdr,
         json={"method": "manual", "proof_detail": "Proof"},
     )

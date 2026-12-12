@@ -50,7 +50,11 @@ def test_app_hero_cover_auto_generated_and_custom_upload(api_client: TestClient)
         "/api/v1/developer/apps/upload-package",
         headers=dev_hdr,
         files={"file": ("hero.hap", hap_bytes, "application/octet-stream")},
-        data={"category": "影音娱乐", "subtitle": "4K 弹幕播放器"},
+        data={
+            "category": "影音娱乐",
+            "subtitle": "4K 弹幕播放器",
+            "appgallery_url": "https://appgallery.huawei.com/app/detail?id=com.qmart.test.herocover",
+        },
     )
     assert up_resp.status_code == 201, up_resp.text
     app = up_resp.json()

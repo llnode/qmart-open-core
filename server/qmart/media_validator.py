@@ -1,9 +1,30 @@
+"""Binary header parsers and multi-device media validators (PNG, JPEG, WebP, MP4).
+
+Security invariants:
+  - PNG parsing requires both the 8-byte PNG signature AND a valid leading `IHDR` chunk
+    (`length == 13`, chunk type `b"IHDR"` at bytes 12..16).
+  - Image dimension & pixel-count caps (`MAX_IMAGE_DIMENSION = 8192`,
+    `MAX_IMAGE_PIXELS = 33_554_432`, ~33.5 MP) block decompression bombs before Pillow
+    allocates pixel buffers (`Image.MAX_IMAGE_PIXELS` is also capped accordingly).
+  - MP4 video validation rejects zero/negative-duration or missing-`mvhd` containers so
+    crafted headers cannot bypass the 90-second duration limit.
+"""
 from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
 
 from .config import MEDIA_SPEC
+
+try:
+    from PIL import Image as _PILImage
+
+    _PILImage.MAX_IMAGE_PIXELS = 33_554_432
+except ImportError:  # pragma: no cover
+    _PILImage = None
+
+MAX_IMAGE_DIMENSION = int(MEDIA_SPEC["images"].get("max_dimension", 8192))
+MAX_IMAGE_PIXELS = 33_554_432  # 33.5 MP ceiling (~134 MB uncompressed RGBA)
 
 
 class MediaValidationError(ValueError):
@@ -27,34 +48,64 @@ class VideoInfo:
     file_size: int
 
 
+def _validate_image_bounds(info: ImageInfo) -> ImageInfo:
+    """Enforce non-zero dimensions and anti-decompression-bomb pixel caps."""
+    if info.width <= 0 or info.height <= 0:
+        raise MediaValidationError("无法读取有效图片分辨率")
+    if info.width > MAX_IMAGE_DIMENSION or info.height > MAX_IMAGE_DIMENSION:
+        raise MediaValidationError(
+            f"图片单边分辨率 {info.width}x{info.height} 超过安全上限 ({MAX_IMAGE_DIMENSION}px)"
+        )
+    if info.width * info.height > MAX_IMAGE_PIXELS:
+        raise MediaValidationError(
+            f"图片总像素数 ({info.width}x{info.height}) 超过安全上限 ({MAX_IMAGE_PIXELS:,} px)"
+        )
+    return info
+
+
 def parse_image_bytes(data: bytes) -> ImageInfo:
+    """Parse PNG, WebP, or JPEG header dimensions directly from binary container bytes."""
     size = len(data)
     if size < 16:
         raise MediaValidationError("图片文件过小或已损坏")
 
-    # PNG
+    # PNG layout:
+    #   [0..8):   signature `\x89PNG\r\n\x1a\n`
+    #   [8..12):  IHDR payload length (uint32 BE, must be 13)
+    #   [12..16): chunk type `b"IHDR"`
+    #   [16..24): width (uint32 BE), height (uint32 BE)
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        ihdr_len = struct.unpack(">I", data[8:12])[0]
+        if data[12:16] != b"IHDR" or ihdr_len != 13:
+            raise MediaValidationError("无效的 PNG 文件头（缺少合法 IHDR 块）")
         width, height = struct.unpack(">II", data[16:24])
-        return ImageInfo(mime_type="image/png", width=width, height=height, file_size=size)
+        return _validate_image_bounds(ImageInfo(mime_type="image/png", width=width, height=height, file_size=size))
 
-    # WebP (RIFF....WEBP)
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+    # WebP RIFF layout:
+    #   [0..4):   `b"RIFF"`, [4..8): file size - 8, [8..12): `b"WEBP"`, [12..16): FourCC chunk
+    #   - `VP8X` (extended): 24-bit LE `(width - 1)` at [24..27), `(height - 1)` at [27..30)
+    #   - `VP8 ` (lossy):    start code `\x9d\x01\x2a` at [23..26), 14-bit LE width [26..28), height [28..30)
+    #   - `VP8L` (lossless): signature byte `0x2f` at [20], 28-bit packed uint32 LE at [21..25)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 25:
         chunk = data[12:16]
         if chunk == b"VP8X" and len(data) >= 30:
             w = 1 + int.from_bytes(data[24:27], "little")
             h = 1 + int.from_bytes(data[27:30], "little")
-            return ImageInfo(mime_type="image/webp", width=w, height=h, file_size=size)
-        if chunk == b"VP8 " and len(data) >= 30:
+            return _validate_image_bounds(ImageInfo(mime_type="image/webp", width=w, height=h, file_size=size))
+        if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
             w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
             h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
-            return ImageInfo(mime_type="image/webp", width=w, height=h, file_size=size)
-        if chunk == b"VP8L" and len(data) >= 25:
+            return _validate_image_bounds(ImageInfo(mime_type="image/webp", width=w, height=h, file_size=size))
+        if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
             bits = struct.unpack("<I", data[21:25])[0]
             w = (bits & 0x3FFF) + 1
             h = ((bits >> 14) & 0x3FFF) + 1
-            return ImageInfo(mime_type="image/webp", width=w, height=h, file_size=size)
+            return _validate_image_bounds(ImageInfo(mime_type="image/webp", width=w, height=h, file_size=size))
 
-    # JPEG
+    # JPEG layout:
+    #   Starts with SOI (`\xff\xd8`), followed by TLV segments `0xFF <marker> <len:u16 BE> <payload>`.
+    #   Start-Of-Frame (SOF) markers (`0xC0..0xCF` excluding DHT `C4`, JPG `C8`, DAC `CC`) store:
+    #   [+2]: precision (1B), [+3..+5): height (u16 BE), [+5..+7): width (u16 BE).
     if data[:2] == b"\xff\xd8":
         i = 2
         n = len(data)
@@ -71,7 +122,11 @@ def parse_image_bytes(data: bytes) -> ImageInfo:
                 break
             marker = data[i]
             i += 1
-            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+            # Stop immediately at Start-of-Scan (0xDA) or End-of-Image (0xD9) so entropy-coded
+            # scan bytes are never misinterpreted as fake SOF dimension headers.
+            if marker in (0xDA, 0xD9):
+                break
+            if marker in (0xD8, 0x01) or (0xD0 <= marker <= 0xD7):
                 continue
             if i + 2 > n:
                 break
@@ -80,10 +135,25 @@ def parse_image_bytes(data: bytes) -> ImageInfo:
                 break
             if marker in sof_markers and i + 7 <= n:
                 height, width = struct.unpack(">HH", data[i + 3 : i + 7])
-                return ImageInfo(mime_type="image/jpeg", width=width, height=height, file_size=size)
+                return _validate_image_bounds(ImageInfo(mime_type="image/jpeg", width=width, height=height, file_size=size))
             i += seg_len
 
     raise MediaValidationError("仅支持 PNG、JPEG 或 WebP 格式的有效图片")
+
+
+def validate_icon_bytes(data: bytes) -> ImageInfo:
+    """Validate an uploaded app icon against size, dimension, and pixel-bomb limits."""
+    spec = MEDIA_SPEC["icon"]
+    if len(data) > spec["max_bytes"]:
+        raise MediaValidationError(f"图标文件不能超过 {spec['max_bytes'] // (1024 * 1024)} MB")
+    info = parse_image_bytes(data)
+    min_sz = int(spec["min_size"])
+    max_sz = int(spec["max_size"])
+    if info.width < min_sz or info.height < min_sz:
+        raise MediaValidationError(f"图标分辨率 {info.width}x{info.height} 过小，最低要求 {min_sz}x{min_sz}")
+    if info.width > max_sz or info.height > max_sz:
+        raise MediaValidationError(f"图标分辨率 {info.width}x{info.height} 过大，最大允许 {max_sz}x{max_sz}")
+    return info
 
 
 def validate_image_for_device(data: bytes, device_type: str) -> ImageInfo:
@@ -94,9 +164,6 @@ def validate_image_for_device(data: bytes, device_type: str) -> ImageInfo:
         raise MediaValidationError(f"单张图片不能超过 {spec['max_bytes'] // (1024 * 1024)} MB")
 
     info = parse_image_bytes(data)
-    if info.width <= 0 or info.height <= 0:
-        raise MediaValidationError("无法读取有效图片分辨率")
-
     ratio = info.width / info.height
     dev = spec["devices"][device_type]
 
@@ -142,6 +209,11 @@ def validate_image_for_device(data: bytes, device_type: str) -> ImageInfo:
 
 
 def _iter_mp4_boxes(data: bytes, start: int, end: int):
+    """Yield `(box_type, body_start, body_end)` for ISO-BMFF (MP4) boxes in `[start, end)`.
+
+    Each box begins with `size (u32 BE) | fourcc (4B)`. `size == 1` indicates a 64-bit extended
+    size at `[pos+8..pos+16)`; `size == 0` extends to the end of the enclosing container.
+    """
     pos = start
     while pos + 8 <= end:
         size, box_type = struct.unpack(">I4s", data[pos : pos + 8])
@@ -160,6 +232,14 @@ def _iter_mp4_boxes(data: bytes, start: int, end: int):
 
 
 def parse_mp4_bytes(data: bytes) -> VideoInfo:
+    """Parse MP4 (`ftyp` + `moov`/`mvhd`/`trak`/`tkhd`) dimensions and playback duration.
+
+    ISO-BMFF box field offsets (relative to box body start):
+      - `mvhd` v0: `timescale (u32 BE)` at +12, `duration (u32 BE)` at +16
+      - `mvhd` v1: `timescale (u32 BE)` at +20, `duration (u64 BE)` at +24
+      - `tkhd` v0: 16.16 fixed-point `width, height (u32 BE, u32 BE)` at +76
+      - `tkhd` v1: 16.16 fixed-point `width, height (u32 BE, u32 BE)` at +88
+    """
     size = len(data)
     if size < 32:
         raise MediaValidationError("视频文件过小或不是有效的 MP4")
@@ -188,6 +268,8 @@ def parse_mp4_bytes(data: bytes) -> VideoInfo:
                     for t_type, t_start, t_end in _iter_mp4_boxes(data, c_start, c_end):
                         if t_type == b"tkhd" and t_end - t_start >= 84:
                             version = data[t_start]
+                            if version not in (0, 1):
+                                continue
                             offset = 76 if version == 0 else 88
                             if t_start + offset + 8 <= t_end:
                                 w_fp, h_fp = struct.unpack(">II", data[t_start + offset : t_start + offset + 8])
@@ -217,6 +299,8 @@ def validate_video_for_device(data: bytes, device_type: str) -> VideoInfo:
         raise MediaValidationError(f"视频文件不能超过 {spec['max_bytes'] // (1024 * 1024)} MB")
 
     info = parse_mp4_bytes(data)
+    if info.duration_sec <= 0:
+        raise MediaValidationError("无法解析有效视频时长（MP4 mvhd 时长必须大于 0 秒）")
     if info.duration_sec > spec["max_duration_sec"]:
         raise MediaValidationError(f"视频时长 {info.duration_sec:.1f}s 超过上限 {spec['max_duration_sec']:.0f}s")
 

@@ -1,17 +1,33 @@
 "use client";
 
+/**
+ * Qmart Open Core — Developer Self-Service Console (`/developer`).
+ *
+ * Role & Architecture:
+ * - Provides developer sign-in/registration (email/password and optional Google OAuth relay with
+ *   unmount-safe polling cleanup) and lists all applications owned or claimed by the signed-in user.
+ * - Embeds `AppListingWizard` in developer mode (`isAdmin={false}`, `isStaff={false}`) so developers
+ *   can import GitHub releases, upload HarmonyOS / OpenHarmony packages, manage 3-device media,
+ *   configure regional Huawei AppGallery / AppTest URLs, and submit for staff review.
+ */
+
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import ConsoleShell, { ConsoleAuthBar, ConsoleNavGroup } from "@/components/ConsoleShell";
 import AppListingWizard from "@/components/AppListingWizard";
 import { AxIcon } from "@/components/UiControls";
 import {
+  ApiError,
   apiFetch,
   AppDetail,
   AppSummary,
   AuthResponse,
   GoogleLoginPoll,
   GoogleLoginStart,
+  safeExternalUrl,
+  safeGetItem,
+  safeRemoveItem,
+  safeSetItem,
   UserInfo,
 } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
@@ -33,6 +49,7 @@ export default function DeveloperConsolePage() {
 
   const [googleTx, setGoogleTx] = useState<GoogleLoginStart | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const pollActiveRef = useRef(false);
 
   const [nav, setNav] = useState("overview");
   const [myApps, setMyApps] = useState<AppSummary[]>([]);
@@ -48,30 +65,74 @@ export default function DeveloperConsolePage() {
     return <span className="ax-badge"><i />{ct("草稿")}</span>;
   };
 
+  const stopGooglePolling = () => {
+    pollActiveRef.current = false;
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    setGoogleTx(null);
+  };
+
+  // Unconditional unmount cleanup so an active Google login poll never leaks after leaving the page
   useEffect(() => {
-    const saved = window.localStorage.getItem(TOKEN_KEY);
+    return () => {
+      pollActiveRef.current = false;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const syncRoleTokens = (accessToken: string, u: UserInfo) => {
+    safeSetItem(TOKEN_KEY, accessToken);
+    if (u.role === "admin" || u.role === "volunteer") {
+      safeSetItem(ADMIN_TOKEN_KEY, accessToken);
+    } else {
+      // Prevent stale staff tokens on a shared browser from persisting when a non-staff developer signs in
+      safeRemoveItem(ADMIN_TOKEN_KEY);
+    }
+  };
+
+  useEffect(() => {
+    const saved = safeGetItem(TOKEN_KEY);
     if (!saved) return;
+    let active = true;
     setToken(saved);
     apiFetch<UserInfo>("/api/v1/auth/me", {}, saved)
       .then((u) => {
+        if (!active) return;
         setUser(u);
-        if (u.role === "admin") {
-          window.localStorage.setItem(ADMIN_TOKEN_KEY, saved);
-        }
+        syncRoleTokens(saved, u);
       })
       .catch(() => {
-        window.localStorage.removeItem(TOKEN_KEY);
+        if (!active) return;
+        safeRemoveItem(TOKEN_KEY);
+        safeRemoveItem(ADMIN_TOKEN_KEY);
         setToken(null);
       });
     return () => {
-      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+      active = false;
     };
   }, []);
 
   const loadMyApps = async (tk = token) => {
     if (!tk) return;
-    const list = await apiFetch<AppSummary[]>("/api/v1/developer/apps", {}, tk);
-    setMyApps(list);
+    try {
+      const list = await apiFetch<AppSummary[]>("/api/v1/developer/apps", {}, tk);
+      setMyApps(list);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        safeRemoveItem(TOKEN_KEY);
+        safeRemoveItem(ADMIN_TOKEN_KEY);
+        setToken(null);
+        setUser(null);
+        setMsg({ type: "error", text: err.message || ct("登录会话已失效，请重新登录。") });
+        return;
+      }
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载我的应用列表失败") });
+    }
   };
 
   useEffect(() => {
@@ -79,44 +140,48 @@ export default function DeveloperConsolePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, user]);
 
-  const stopGooglePolling = () => {
-    if (pollTimerRef.current) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    setGoogleTx(null);
-  };
-
   const handleStartGoogleLogin = async () => {
     setMsg(null);
     setBusy(true);
     stopGooglePolling();
     try {
       const started = await apiFetch<GoogleLoginStart>("/api/v1/auth/google/start", { method: "POST" });
-      setGoogleTx(started);
-      window.open(started.authorization_url, "_blank", "noopener,noreferrer");
+      const authUrl = safeExternalUrl(started.authorization_url);
+      if (!authUrl) throw new Error(ct("无效的 Google 授权链接"));
+      setGoogleTx({ ...started, authorization_url: authUrl });
+      window.open(authUrl, "_blank", "noopener,noreferrer");
 
-      pollTimerRef.current = window.setInterval(async () => {
+      pollActiveRef.current = true;
+      const pollOnce = async () => {
+        if (!pollActiveRef.current) return;
+        const expiresAtMs = started.expires_at < 1e12 ? started.expires_at * 1000 : started.expires_at;
+        if (started.expires_at > 0 && Date.now() >= expiresAtMs) {
+          stopGooglePolling();
+          setMsg({ type: "error", text: ct("Google 登录已失效") });
+          return;
+        }
         try {
           const res = await apiFetch<GoogleLoginPoll>("/api/v1/auth/google/poll", {
             method: "POST",
             body: JSON.stringify({ transaction_id: started.transaction_id }),
           });
+          if (!pollActiveRef.current) return;
           if (res.status === "complete" && res.access_token && res.user) {
             stopGooglePolling();
-            window.localStorage.setItem(TOKEN_KEY, res.access_token);
-            if (res.user.role === "admin") {
-              window.localStorage.setItem(ADMIN_TOKEN_KEY, res.access_token);
-            }
+            syncRoleTokens(res.access_token, res.user);
             setToken(res.access_token);
             setUser(res.user);
             setMsg({ type: "success", text: ct("Google 登录成功，欢迎 {name}！", { name: res.user.display_name }) });
+            return;
           }
+          pollTimerRef.current = window.setTimeout(pollOnce, 3200);
         } catch (err) {
+          if (!pollActiveRef.current) return;
           stopGooglePolling();
           setMsg({ type: "error", text: err instanceof Error ? err.message : ct("Google 登录已失效") });
         }
-      }, 3200);
+      };
+      pollTimerRef.current = window.setTimeout(pollOnce, 3200);
     } catch (err) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("发起 Google 登录失败") });
     } finally {
@@ -145,10 +210,7 @@ export default function DeveloperConsolePage() {
               method: "POST",
               body: JSON.stringify({ email_or_username: email, password }),
             });
-      window.localStorage.setItem(TOKEN_KEY, res.access_token);
-      if (res.user.role === "admin") {
-        window.localStorage.setItem(ADMIN_TOKEN_KEY, res.access_token);
-      }
+      syncRoleTokens(res.access_token, res.user);
       setToken(res.access_token);
       setUser(res.user);
     } catch (err) {
@@ -160,7 +222,8 @@ export default function DeveloperConsolePage() {
 
   const handleLogout = () => {
     stopGooglePolling();
-    window.localStorage.removeItem(TOKEN_KEY);
+    safeRemoveItem(TOKEN_KEY);
+    safeRemoveItem(ADMIN_TOKEN_KEY);
     setToken(null);
     setUser(null);
     setActiveApp(null);
@@ -168,9 +231,17 @@ export default function DeveloperConsolePage() {
 
   const openEditor = async (id: number) => {
     if (!token) return;
-    const detail = await apiFetch<AppDetail>(`/api/v1/developer/apps/${id}`, {}, token);
-    setActiveApp(detail);
-    setNav("wizard");
+    setMsg(null);
+    setBusy(true);
+    try {
+      const detail = await apiFetch<AppDetail>(`/api/v1/developer/apps/${id}`, {}, token);
+      setActiveApp(detail);
+      setNav("wizard");
+    } catch (err) {
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载应用详情失败") });
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (!token || !user) {

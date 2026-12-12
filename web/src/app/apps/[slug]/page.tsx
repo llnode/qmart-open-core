@@ -1,23 +1,50 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+/**
+ * Qmart Open Core — Application Detail Page (`/apps/[slug]`).
+ *
+ * Open Core Compliance & Architecture:
+ * - Commercial HarmonyOS channel (`os_family=harmonyos`, default): displays regionally
+ *   matched official Huawei AppGallery / Huawei AppTest CTAs as primary actions and never
+ *   calls `POST /api/v1/apps/{slug}/download` or exposes unsigned binary URLs. Version
+ *   history rows link strictly to public GitHub Release tag pages.
+ * - OpenHarmony / Eclipse Oniro channel (`os_family=openharmony`): reloads detail with
+ *   `os_family=openharmony` and allows downloading ONLY verified natively signed releases
+ *   (`release.is_signed === true`).
+ * - Crowdsourced release freshness probe checks `latest_release_tag`, `latest_release_version`,
+ *   `latest_version`, and `releases` so Open Core detail pages with stripped unsigned binaries
+ *   never spam `POST /update-hint`.
+ * - Provides an explicit opt-in "Watch Updates / 关注更新" toggle wired to `POST /api/v1/push/watch`
+ *   instead of scanning locally installed packages.
+ */
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import {
   apiFetch,
   AppDetail,
   AppRelatedData,
+  AppReleaseItem,
   AppsHomeData,
   DeviceType,
   formatBytes,
   mediaUrl,
+  safeGitHubRepoUrl,
+  safeOfficialStoreUrl,
 } from "@/lib/api";
+import {
+  isAppWatchedLocally,
+  toggleAppUpdateWatch,
+  WATCHLIST_CHANGED_EVENT,
+} from "@/lib/webpush";
 import { AxIcon, formatMinApi } from "@/components/UiControls";
 import StoreShell from "@/components/StoreShell";
 import AppClaimPanel from "@/components/AppClaimPanel";
 import AppReviewsPanel from "@/components/AppReviewsPanel";
 import PagedAppShelf from "@/components/PagedAppShelf";
 import { useI18n } from "@/lib/i18n";
+
+type OsChannel = "harmonyos" | "openharmony";
 
 const MAX_DESC_CHARS = 1800;
 
@@ -70,8 +97,12 @@ function safeHex6(color?: string | null, fallback = "#0A59F7"): string {
 }
 
 async function probeGitHubLatestTagFromBrowser(githubRepo: string): Promise<string> {
-  const clean = (githubRepo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "");
-  if (!clean || !clean.includes("/")) return "";
+  const clean = (githubRepo || "")
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(clean) || clean.includes("..")) return "";
   try {
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => ctrl.abort(), 5000);
@@ -99,14 +130,23 @@ function formatDateTime(iso?: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export default function AppDetailPage() {
+function parseOsChannel(raw?: string | null): OsChannel {
+  const norm = (raw || "").trim().toLowerCase();
+  return norm === "openharmony" || norm === "oniro" ? "openharmony" : "harmonyos";
+}
+
+function AppDetailInner() {
   const params = useParams<{ slug: string }>();
+  const searchParams = useSearchParams();
   const slug = params?.slug || "";
-  const { t, tCategory } = useI18n();
+  const urlOsFamily = searchParams.get("os_family");
+  const { locale, t, tCategory } = useI18n();
+  const isZh = locale.startsWith("zh");
 
   const [app, setApp] = useState<AppDetail | null>(null);
   const [related, setRelated] = useState<AppRelatedData | null>(null);
   const [categories, setCategories] = useState<AppsHomeData["categories"]>([]);
+  const [osChannel, setOsChannel] = useState<OsChannel>(() => parseOsChannel(urlOsFamily));
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [deviceTab, setDeviceTab] = useState<DeviceType>("phone");
@@ -114,22 +154,56 @@ export default function AppDetailPage() {
   const [swipeDragX, setSwipeDragX] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
   const swipeStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  const claimScrollTimerRef = useRef<number | null>(null);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const [claimOpen, setClaimOpen] = useState(false);
   const [showAllReleases, setShowAllReleases] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [watching, setWatching] = useState(false);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [downloadingSigned, setDownloadingSigned] = useState(false);
 
-  const loadDetail = async () => {
+  useEffect(() => {
+    setOsChannel(parseOsChannel(urlOsFamily));
+  }, [urlOsFamily]);
+
+  const handleSelectOsChannel = useCallback(
+    (next: OsChannel) => {
+      if (next === osChannel) return;
+      setOsChannel(next);
+      setUpdateMsg(null);
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        if (next === "openharmony") {
+          url.searchParams.set("os_family", "openharmony");
+        } else {
+          url.searchParams.delete("os_family");
+        }
+        window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+      }
+    },
+    [osChannel]
+  );
+
+  const loadDetail = useCallback(async (targetChannel: OsChannel = osChannel) => {
     if (!slug) return;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setErrorText(null);
+    const detailParams = new URLSearchParams();
+    if (targetChannel === "openharmony") detailParams.set("os_family", "openharmony");
+    detailParams.set("lang", locale);
+    const detailQs = `?${detailParams.toString()}`;
     try {
       const [detail, relRes, homeRes] = await Promise.all([
-        apiFetch<AppDetail>(`/api/v1/apps/${encodeURIComponent(slug)}`),
-        apiFetch<AppRelatedData>(`/api/v1/apps/${encodeURIComponent(slug)}/related`).catch(() => null),
-        apiFetch<AppsHomeData>("/api/v1/store/apps-home?device=all").catch(() => null),
+        apiFetch<AppDetail>(`/api/v1/apps/${encodeURIComponent(slug)}${detailQs}`, { signal: controller.signal }),
+        apiFetch<AppRelatedData>(`/api/v1/apps/${encodeURIComponent(slug)}/related${detailQs}`, { signal: controller.signal }).catch(() => null),
+        apiFetch<AppsHomeData>(`/api/v1/store/apps-home?device=all&lang=${encodeURIComponent(locale)}`, { signal: controller.signal }).catch(() => null),
       ]);
+      if (controller.signal.aborted) return;
       setApp(detail);
       setRelated(relRes);
       if (homeRes) setCategories(homeRes.categories);
@@ -139,16 +213,42 @@ export default function AppDetailPage() {
         ) || "phone";
       setDeviceTab(preferred);
     } catch (err) {
+      if (controller.signal.aborted) return;
+      setApp(null);
+      setRelated(null);
       setErrorText(err instanceof Error ? err.message : "未找到该应用");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  };
+  }, [slug, osChannel, locale]);
 
   useEffect(() => {
-    loadDetail();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    loadDetail(osChannel);
+    return () => {
+      loadAbortRef.current?.abort();
+    };
+  }, [loadDetail, osChannel]);
+
+  useEffect(() => {
+    const syncWatchState = () => setWatching(isAppWatchedLocally(slug));
+    syncWatchState();
+    window.addEventListener(WATCHLIST_CHANGED_EVENT, syncWatchState);
+    window.addEventListener("storage", syncWatchState);
+    return () => {
+      window.removeEventListener(WATCHLIST_CHANGED_EVENT, syncWatchState);
+      window.removeEventListener("storage", syncWatchState);
+    };
   }, [slug]);
+
+  useEffect(() => {
+    return () => {
+      if (claimScrollTimerRef.current !== null) {
+        window.clearTimeout(claimScrollTimerRef.current);
+      }
+    };
+  }, []);
 
   const currentShots = useMemo(() => (app ? app.screenshots[deviceTab] || [] : []), [app, deviceTab]);
   const currentVideos = useMemo(
@@ -157,7 +257,7 @@ export default function AppDetailPage() {
   );
 
   useEffect(() => {
-    if (lightboxIndex === null) return;
+    if (lightboxIndex === null || currentShots.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setLightboxIndex(null);
       if (e.key === "ArrowRight") {
@@ -176,97 +276,284 @@ export default function AppDetailPage() {
     [app?.description]
   );
 
-  const handleDownloadLatest = async () => {
-    if (!app) return;
-    setDownloading(true);
-    setErrorText(null);
-    try {
-      const release = await apiFetch<{ asset_url: string }>(
-        `/api/v1/apps/${encodeURIComponent(app.slug)}/download`,
-        { method: "POST" }
-      );
-      window.open(release.asset_url, "_blank", "noopener,noreferrer");
-      const refreshed = await apiFetch<AppDetail>(`/api/v1/apps/${encodeURIComponent(app.slug)}`);
-      setApp(refreshed);
-    } catch (err) {
-      setErrorText(err instanceof Error ? err.message : "获取下载链接失败");
-    } finally {
-      setDownloading(false);
-    }
-  };
-
   const openClaimWorkflow = () => {
     setClaimOpen(true);
-    setTimeout(() => {
+    if (claimScrollTimerRef.current !== null) {
+      window.clearTimeout(claimScrollTimerRef.current);
+    }
+    claimScrollTimerRef.current = window.setTimeout(() => {
       document.getElementById("claim-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      claimScrollTimerRef.current = null;
     }, 60);
   };
 
+  const signedReleases = useMemo(
+    () => (app ? app.releases.filter((r) => Boolean(r.is_signed)) : []),
+    [app]
+  );
+  const latestSignedRelease = signedReleases[0] || null;
   const latestRelease = app?.releases[0] || null;
   const latestSha = app?.releases.find((r) => r.sha256)?.sha256 || null;
   const visibleReleases = app ? (showAllReleases ? app.releases : app.releases.slice(0, 5)) : [];
-  const heroCoverUrl = app?.hero_cover_url || app?.featured_cover_url || null;
+  const heroCoverUrl = mediaUrl(app?.hero_cover_url || app?.featured_cover_url || null);
   const hasFeaturedHero = Boolean(heroCoverUrl);
   const heroTint = safeHex6(app?.theme_color, "#0A59F7");
+  const safeAppGalleryUrl = safeOfficialStoreUrl(app?.appgallery_url, "appgallery");
+  const safeAppTestUrl = safeOfficialStoreUrl(app?.apptest_url, "apptest");
+  const safeRepoUrl = safeGitHubRepoUrl(app?.github_repo);
+  const safeReadmeUrl = safeGitHubRepoUrl(app?.github_repo, "readme");
+  const safeIconUrl = mediaUrl(app?.icon_url);
+  const displayLatestVersion =
+    latestRelease?.version_name ||
+    app?.latest_release_version ||
+    app?.latest_version ||
+    (app?.latest_release_tag ? app.latest_release_tag.replace(/^[vV]/, "") : "");
+  const officialChannelsLabel =
+    osChannel === "openharmony" && latestSignedRelease
+      ? isZh
+        ? "OpenHarmony / Oniro 原生签名包"
+        : "OpenHarmony / Oniro Signed Build"
+      : safeAppGalleryUrl && safeAppTestUrl
+        ? "AppGallery · AppTest"
+        : safeAppGalleryUrl
+          ? "Huawei AppGallery"
+          : safeAppTestUrl
+            ? "Huawei AppTest"
+            : safeRepoUrl
+              ? isZh
+                ? "GitHub 开源项目"
+                : "GitHub Open Source"
+              : "-";
+
+  const hasKnownReleaseTag = (target: AppDetail, observedTag: string): boolean => {
+    const clean = observedTag.trim().toLowerCase();
+    const cleanNoV = clean.replace(/^v/, "");
+    if (!clean) return false;
+    for (const r of target.releases) {
+      const tTag = (r.tag_name || "").trim().toLowerCase();
+      const tVer = (r.version_name || "").trim().toLowerCase();
+      if (tTag === clean || tTag.replace(/^v/, "") === cleanNoV || tVer === cleanNoV) {
+        return true;
+      }
+    }
+    const candidates = [
+      target.latest_release_tag,
+      target.latest_release_version,
+      target.latest_version,
+    ];
+    for (const raw of candidates) {
+      const norm = (raw || "").trim().toLowerCase();
+      if (!norm) continue;
+      if (norm === clean || norm.replace(/^v/, "") === cleanNoV) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const handleToggleWatch = async () => {
+    if (!app || watchBusy) return;
+    const nextAction = watching ? "unwatch" : "watch";
+    setWatchBusy(true);
+    setUpdateMsg(null);
+    try {
+      const status = await toggleAppUpdateWatch(
+        app.slug,
+        nextAction,
+        displayLatestVersion || "",
+        latestRelease?.version_code || 0,
+        osChannel
+      );
+      setWatching(nextAction === "watch");
+      if (nextAction === "unwatch") {
+        setUpdateMsg(
+          isZh ? "已取消关注此应用的更新提醒" : "Stopped watching updates for this app"
+        );
+      } else if (status.channel !== "webpush" && status.channel !== "meow") {
+        setUpdateMsg(
+          isZh
+            ? "已加入更新关注列表，但尚未绑定推送通道：请点击顶部「更新推送」绑定 WebPush 或 MeoW 以接收新版本提醒"
+            : "Added to your watchlist, but no push channel is bound yet — open Push Settings in the top bar to link WebPush or MeoW for release notifications."
+        );
+      } else if (!status.enabled) {
+        setUpdateMsg(
+          isZh
+            ? "已加入更新关注列表（当前推送通道已暂停，可在顶部「更新推送」中恢复接收）"
+            : "Added to your watchlist (push alerts are currently paused — resume in Push Settings)."
+        );
+      } else {
+        const channelLabel = status.channel === "meow" ? "MeoW" : "WebPush";
+        setUpdateMsg(
+          isZh
+            ? `已关注此应用的版本更新提醒（将通过 ${channelLabel} 推送新版本）`
+            : `Watching release updates via ${channelLabel}.`
+        );
+      }
+    } catch (err) {
+      setUpdateMsg(err instanceof Error ? err.message : isZh ? "更新关注状态失败" : "Failed to update watch state");
+    } finally {
+      setWatchBusy(false);
+    }
+  };
+
+  const handleDownloadOpenHarmonySigned = async (rel?: AppReleaseItem) => {
+    if (!app || osChannel !== "openharmony" || downloadingSigned) return;
+    if (rel && !rel.is_signed) return;
+    setDownloadingSigned(true);
+    setUpdateMsg(null);
+    // Pre-open blank tab synchronously inside the click gesture so Safari/iOS does not block
+    // the download after awaiting the server POST; sever `opener` immediately for safety.
+    let popup: Window | null = null;
+    try {
+      popup = window.open("", "_blank");
+      if (popup) popup.opener = null;
+    } catch {
+      popup = null;
+    }
+    const closePopup = () => {
+      try {
+        if (popup && !popup.closed) popup.close();
+      } catch {
+        // ignore close errors
+      }
+    };
+    try {
+      const chosen = await apiFetch<AppReleaseItem>(
+        `/api/v1/apps/${encodeURIComponent(app.slug)}/download?os_family=openharmony`,
+        { method: "POST" }
+      );
+      if (!chosen.is_signed) {
+        closePopup();
+        setUpdateMsg(isZh ? "仅允许下载已验证原生签名的 OpenHarmony / Oniro 软件包。" : "Only verified signed OpenHarmony / Oniro builds may be downloaded.");
+        return;
+      }
+      const targetUrl = mediaUrl(rel?.is_signed ? rel.asset_url : chosen.asset_url);
+      if (!targetUrl) {
+        closePopup();
+        setUpdateMsg(isZh ? "未找到有效的签名包下载地址。" : "No valid signed package URL found.");
+        return;
+      }
+      if (popup && !popup.closed) {
+        popup.location.replace(targetUrl);
+      } else {
+        window.location.assign(targetUrl);
+      }
+    } catch (err) {
+      closePopup();
+      setUpdateMsg(err instanceof Error ? err.message : isZh ? "获取原生签名包失败" : "Signed package download failed");
+    } finally {
+      setDownloadingSigned(false);
+    }
+  };
 
   const handleCheckUpdateNow = async () => {
     if (!app || checkingUpdate) return;
     setCheckingUpdate(true);
     setUpdateMsg(null);
+    const osQs = osChannel === "openharmony" ? "?os_family=openharmony" : "";
+    const osAmp = osChannel === "openharmony" ? "&os_family=openharmony" : "";
+    type UpdateCheckResult = {
+      checked?: boolean;
+      updated: boolean;
+      reason?: string;
+      latest_version: string;
+      notified_count?: number;
+      app: AppDetail;
+    };
+    const COOLDOWN_REASONS = new Set([
+      "recently_checked",
+      "hint_recently_checked",
+      "hint_rate_limited",
+    ]);
+    const isCooldownOrUnchecked = (r: UpdateCheckResult) =>
+      r.checked === false || Boolean(r.reason && COOLDOWN_REASONS.has(r.reason));
+    const formatCooldownNotice = (r: UpdateCheckResult) => {
+      if (r.reason && COOLDOWN_REASONS.has(r.reason)) {
+        return isZh
+          ? "检查过于频繁，冷却中，请稍后再试"
+          : "Update check is in cooldown (rate-limited). Please try again shortly.";
+      }
+      return isZh
+        ? "暂时无法完成上游版本检查，请稍后再试"
+        : "Unable to complete upstream update check right now. Please try again later.";
+    };
     try {
-      const knownTags = new Set(app.releases.map((r) => (r.tag_name || "").trim()).filter(Boolean));
       const canBrowserProbe = Boolean(app.github_repo && !app.include_prerelease && !app.release_tag_prefix);
 
       if (canBrowserProbe && app.github_repo) {
         const observedTag = await probeGitHubLatestTagFromBrowser(app.github_repo);
         if (observedTag) {
-          if (knownTags.has(observedTag)) {
-            const curVer = latestRelease?.version_name || observedTag.replace(/^[vV]/, "");
-            setUpdateMsg(`已是最新版本 (v${curVer})`);
+          if (hasKnownReleaseTag(app, observedTag)) {
+            const curVer = displayLatestVersion || observedTag.replace(/^[vV]/, "");
+            setUpdateMsg(isZh ? `已是最新版本 (v${curVer})` : `Up to date (v${curVer})`);
             return;
           }
-          // Novel tag detected from visitor's browser IP -> report hint for authoritative server verify & MeoW/WebPush broadcast!
-          const hintRes = await apiFetch<{
-            updated: boolean;
-            latest_version: string;
-            notified_count?: number;
-            app: AppDetail;
-          }>(`/api/v1/apps/${encodeURIComponent(app.slug)}/update-hint`, {
-            method: "POST",
-            body: JSON.stringify({ observed_tag: observedTag, source: "web_detail" }),
-          });
-          setApp(hintRes.app);
-          setUpdateMsg(
-            hintRes.updated
-              ? `检测到新版本 v${hintRes.latest_version}，已同步并通知订阅用户！`
-              : `已是最新版本${hintRes.latest_version ? ` (v${hintRes.latest_version})` : ""}`
+          const hintRes = await apiFetch<UpdateCheckResult>(
+            `/api/v1/apps/${encodeURIComponent(app.slug)}/update-hint${osQs}`,
+            {
+              method: "POST",
+              body: JSON.stringify({ observed_tag: observedTag, source: "web_detail" }),
+            }
           );
+          setApp(hintRes.app);
+          if (hintRes.updated) {
+            setUpdateMsg(
+              isZh
+                ? `检测到上游新版本 v${hintRes.latest_version}，已刷新目录信息`
+                : `Upstream version v${hintRes.latest_version} synced`
+            );
+          } else if (isCooldownOrUnchecked(hintRes)) {
+            setUpdateMsg(formatCooldownNotice(hintRes));
+          } else {
+            setUpdateMsg(
+              isZh
+                ? `已是最新版本${hintRes.latest_version ? ` (v${hintRes.latest_version})` : ""}`
+                : `Up to date${hintRes.latest_version ? ` (v${hintRes.latest_version})` : ""}`
+            );
+          }
           return;
         }
       }
 
-      // Fallback when browser cannot reach GitHub API directly or repo uses prerelease/prefix rules
-      const res = await apiFetch<{ updated: boolean; latest_version: string; app: AppDetail }>(
-        `/api/v1/apps/${encodeURIComponent(app.slug)}/check-update?force=true`,
+      const res = await apiFetch<UpdateCheckResult>(
+        `/api/v1/apps/${encodeURIComponent(app.slug)}/check-update?force=true${osAmp}`,
         { method: "POST" }
       );
       setApp(res.app);
-      setUpdateMsg(
-        res.updated
-          ? `检测到新版本 v${res.latest_version}，已同步至最新版本列表！`
-          : `已是最新版本${res.latest_version ? ` (v${res.latest_version})` : ""}`
-      );
+      if (res.updated) {
+        setUpdateMsg(
+          isZh
+            ? `检测到上游新版本 v${res.latest_version}，已刷新目录信息`
+            : `Upstream version v${res.latest_version} synced`
+        );
+      } else if (isCooldownOrUnchecked(res)) {
+        setUpdateMsg(formatCooldownNotice(res));
+      } else {
+        setUpdateMsg(
+          isZh
+            ? `已是最新版本${res.latest_version ? ` (v${res.latest_version})` : ""}`
+            : `Up to date${res.latest_version ? ` (v${res.latest_version})` : ""}`
+        );
+      }
     } catch (err) {
-      setUpdateMsg(err instanceof Error ? err.message : "检查更新失败");
+      setUpdateMsg(err instanceof Error ? err.message : isZh ? "检查更新失败" : "Update check failed");
     } finally {
       setCheckingUpdate(false);
     }
   };
 
-  // Passive crowdsourced browser probe when opening a GitHub-backed app detail page (5-min session throttle)
+  // Passive crowdsourced browser probe only when catalog tracks releases/version (5-min session throttle)
   useEffect(() => {
     if (!app || !app.github_repo || app.include_prerelease || app.release_tag_prefix) return;
-    const throttleKey = `qmart_hint_probe_${app.slug}`;
+    if (
+      app.releases.length === 0 &&
+      !app.latest_release_tag &&
+      !app.latest_release_version &&
+      !app.latest_version
+    ) {
+      return;
+    }
+    const throttleKey = `qmart_oc_hint_probe_${app.slug}`;
     try {
       const prev = Number(window.sessionStorage.getItem(throttleKey) || "0");
       if (Date.now() - prev < 5 * 60 * 1000) return;
@@ -275,12 +562,12 @@ export default function AppDetailPage() {
       // ignore storage errors
     }
     let active = true;
-    const knownTags = new Set(app.releases.map((r) => (r.tag_name || "").trim()).filter(Boolean));
+    const osQs = osChannel === "openharmony" ? "?os_family=openharmony" : "";
     probeGitHubLatestTagFromBrowser(app.github_repo).then(async (observedTag) => {
-      if (!active || !observedTag || knownTags.has(observedTag)) return;
+      if (!active || !observedTag || hasKnownReleaseTag(app, observedTag)) return;
       try {
         const hintRes = await apiFetch<{ updated: boolean; latest_version: string; app: AppDetail }>(
-          `/api/v1/apps/${encodeURIComponent(app.slug)}/update-hint`,
+          `/api/v1/apps/${encodeURIComponent(app.slug)}/update-hint${osQs}`,
           {
             method: "POST",
             body: JSON.stringify({ observed_tag: observedTag, source: "web_passive" }),
@@ -288,7 +575,11 @@ export default function AppDetailPage() {
         );
         if (active && hintRes.updated) {
           setApp(hintRes.app);
-          setUpdateMsg(`检测到新版本 v${hintRes.latest_version}，已同步并通知订阅用户！`);
+          setUpdateMsg(
+            isZh
+              ? `检测到上游新版本 v${hintRes.latest_version}，已刷新目录信息`
+              : `Upstream version v${hintRes.latest_version} synced`
+          );
         }
       } catch {
         // silent passive probe
@@ -298,16 +589,68 @@ export default function AppDetailPage() {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [app?.id]);
+  }, [app?.id, osChannel]);
+
+  const renderOsChannelToggle = (onDarkHero = false) => (
+    <div
+      className="segmented"
+      role="group"
+      aria-label={isZh ? "目标系统渠道" : "Target OS Channel"}
+      style={
+        onDarkHero
+          ? {
+              background: "rgba(10, 15, 28, 0.42)",
+              borderColor: "rgba(255, 255, 255, 0.24)",
+              backdropFilter: "blur(12px)",
+            }
+          : undefined
+      }
+    >
+      <button
+        type="button"
+        className={osChannel === "harmonyos" ? "active" : ""}
+        style={
+          onDarkHero && osChannel !== "harmonyos"
+            ? { color: "rgba(255,255,255,0.82)" }
+            : undefined
+        }
+        onClick={() => handleSelectOsChannel("harmonyos")}
+      >
+        {isZh ? "HarmonyOS 官方渠道" : "HarmonyOS Official"}
+      </button>
+      <button
+        type="button"
+        className={osChannel === "openharmony" ? "active" : ""}
+        style={
+          onDarkHero && osChannel !== "openharmony"
+            ? { color: "rgba(255,255,255,0.82)" }
+            : undefined
+        }
+        onClick={() => handleSelectOsChannel("openharmony")}
+      >
+        OpenHarmony / Oniro
+      </button>
+    </div>
+  );
 
   return (
     <StoreShell activeNav="detail" categories={categories}>
       {(loading || !app) && (
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            marginBottom: 12,
+          }}
+        >
           <Link href="/" className="icon-button">
             <AxIcon name="arrowLeft" size={14} />
             {t("backToStore")}
           </Link>
+          {renderOsChannelToggle(false)}
         </div>
       )}
 
@@ -316,16 +659,46 @@ export default function AppDetailPage() {
       {loading ? (
         <div className="panel">
           <div className="panel-body" style={{ textAlign: "center", padding: 64, color: "var(--muted)" }}>
-            正在加载应用详情...
+            {isZh ? "正在加载应用详情..." : "Loading application details..."}
           </div>
         </div>
       ) : !app ? (
         <div className="panel">
-          <div className="panel-body" style={{ textAlign: "center", padding: 64, color: "var(--muted)" }}>
-            <p style={{ marginBottom: 16 }}>未找到该应用或应用尚未上架。</p>
-            <Link href="/" className="button button-primary">
-              {t("backToStore")}
-            </Link>
+          <div
+            className="panel-body"
+            style={{
+              textAlign: "center",
+              padding: "48px 24px",
+              color: "var(--muted)",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 14,
+            }}
+          >
+            <p style={{ margin: 0 }}>
+              {osChannel === "harmonyos"
+                ? isZh
+                  ? "未在当前区域的 HarmonyOS 官方渠道目录找到该应用。若该应用仅提供 OpenHarmony / Oniro 原生签名包，可切换到下方 OpenHarmony / Oniro 渠道查看。"
+                  : "This app is not listed in your region's HarmonyOS Official catalog. If it is an OpenHarmony / Oniro-only release, switch channels below."
+                : isZh
+                  ? "未找到该应用或应用尚未上架。"
+                  : "Application not found or not yet published."}
+            </p>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", justifyContent: "center" }}>
+              {osChannel === "harmonyos" && (
+                <button
+                  type="button"
+                  className="button button-primary"
+                  onClick={() => handleSelectOsChannel("openharmony")}
+                >
+                  {isZh ? "切换到 OpenHarmony / Oniro 渠道重试" : "Switch to OpenHarmony / Oniro"}
+                </button>
+              )}
+              <Link href="/" className={osChannel === "harmonyos" ? "button" : "button button-primary"}>
+                {t("backToStore")}
+              </Link>
+            </div>
           </div>
         </div>
       ) : (
@@ -343,7 +716,7 @@ export default function AppDetailPage() {
           >
             {hasFeaturedHero && heroCoverUrl && (
               <>
-                <img src={mediaUrl(heroCoverUrl)} alt="" className="detail-featured-bg" />
+                <img src={heroCoverUrl} alt="" className="detail-featured-bg" />
                 <div
                   className="detail-featured-mask"
                   style={{
@@ -354,24 +727,29 @@ export default function AppDetailPage() {
             )}
             <div className="panel-body detail-featured-body" style={{ color: hasFeaturedHero ? "#ffffff" : undefined }}>
               {/* Top navigation row inside the unified Hero container */}
-              <div className="detail-hero-topbar">
-                <Link href="/" className={hasFeaturedHero ? "hero-glass-pill" : "icon-button"}>
-                  <AxIcon name="arrowLeft" size={14} />
-                  <span>{t("backToStore")}</span>
-                </Link>
-                <Link
-                  href={`/categories/${encodeURIComponent(app.category)}`}
-                  className={hasFeaturedHero ? "hero-glass-pill" : "icon-button"}
-                >
-                  <span>{tCategory(app.category)}</span>
-                </Link>
+              <div className="detail-hero-topbar" style={{ justifyContent: "space-between" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <Link href="/" className={hasFeaturedHero ? "hero-glass-pill" : "icon-button"}>
+                    <AxIcon name="arrowLeft" size={14} />
+                    <span>{t("backToStore")}</span>
+                  </Link>
+                  <Link
+                    href={`/categories/${encodeURIComponent(app.category)}`}
+                    className={hasFeaturedHero ? "hero-glass-pill" : "icon-button"}
+                  >
+                    <span>{tCategory(app.category)}</span>
+                  </Link>
+                </div>
+
+                {/* Explicit OS Channel Selector: Commercial HarmonyOS (AppGallery/AppTest only) vs OpenHarmony/Oniro (signed releases only) */}
+                {renderOsChannelToggle(hasFeaturedHero)}
               </div>
 
               {/* Bottom-anchored App Identity + Action Column matching native Qmart Detail Hero */}
               <div className="detail-hero-main">
                 <div className="detail-hero-identity">
                   <div
-                    className={`squircle detail-hero-icon ${app.icon_url ? "has-img" : ""}`}
+                    className={`squircle detail-hero-icon ${safeIconUrl ? "has-img" : ""}`}
                     style={
                       hasFeaturedHero
                         ? {
@@ -380,8 +758,8 @@ export default function AppDetailPage() {
                         : undefined
                     }
                   >
-                    {app.icon_url ? (
-                      <img src={mediaUrl(app.icon_url)} alt={app.name} />
+                    {safeIconUrl ? (
+                      <img src={safeIconUrl} alt={app.name} />
                     ) : (
                       app.name.slice(0, 1).toUpperCase()
                     )}
@@ -397,13 +775,13 @@ export default function AppDetailPage() {
                       >
                         {app.name}
                       </h1>
-                      {/* Directly to the LEFT of 「已认证」: AppGallery icon + 已上架 / AppTest icon + AppTest */}
-                      {app.appgallery_url && (
+                      {/* Official regional Huawei AppGallery / AppTest badges */}
+                      {safeAppGalleryUrl && (
                         <a
-                          href={app.appgallery_url}
+                          href={safeAppGalleryUrl}
                           target="_blank"
-                          rel="noreferrer"
-                          title="在华为应用市场 AppGallery 查看"
+                          rel="noopener noreferrer"
+                          title={isZh ? "在华为应用市场 AppGallery 查看" : "View on Huawei AppGallery"}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
@@ -420,15 +798,15 @@ export default function AppDetailPage() {
                           }}
                         >
                           <img src="/icons/appgallery.png" alt="AppGallery" width={15} height={15} style={{ borderRadius: 3.5, display: "block" }} />
-                          已上架
+                          {isZh ? "已上架" : "AppGallery"}
                         </a>
                       )}
-                      {app.apptest_url && (
+                      {safeAppTestUrl && (
                         <a
-                          href={app.apptest_url}
+                          href={safeAppTestUrl}
                           target="_blank"
-                          rel="noreferrer"
-                          title="在华为 AppTest 参与邀测"
+                          rel="noopener noreferrer"
+                          title={isZh ? "在华为 AppTest 参与邀测" : "Join Huawei AppTest Beta"}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
@@ -484,11 +862,11 @@ export default function AppDetailPage() {
                       <span>
                         {app.download_count} {t("downloads")}
                       </span>
-                      {app.github_repo && (
+                      {safeRepoUrl && (
                         <a
-                          href={`https://github.com/${app.github_repo}`}
+                          href={safeRepoUrl}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           style={{ color: hasFeaturedHero ? "#ffffff" : "var(--blue)", display: "inline-flex", alignItems: "center", gap: 4, textDecoration: hasFeaturedHero ? "underline" : undefined }}
                         >
                           <AxIcon name="github" size={13} />
@@ -499,71 +877,176 @@ export default function AppDetailPage() {
                   </div>
                 </div>
 
-                {/* Right Action Column: Get Package + AppGallery/AppTest companion icon button on right */}
+                {/* Right Action Column: Official AppGallery / AppTest CTAs (HarmonyOS) or Verified Signed Releases (OpenHarmony/Oniro) */}
                 <div className="detail-hero-actions">
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    {latestRelease && (
-                      <button
-                        type="button"
-                        className={`button button-primary ${hasFeaturedHero ? "detail-hero-cta-primary" : ""}`}
-                        style={{ flex: 1, height: 42, padding: "0 18px", borderRadius: 11 }}
-                        disabled={downloading}
-                        onClick={handleDownloadLatest}
-                      >
-                        {downloading ? "准备下载..." : `${t("getPackage")} · v${latestRelease.version_name}`}
-                      </button>
-                    )}
-                    {app.appgallery_url && (
-                      <a
-                        href={app.appgallery_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        title="前往华为应用市场 AppGallery 下载"
-                        className="button"
-                        style={{
-                          width: 42,
-                          height: 42,
-                          padding: 0,
-                          borderRadius: 11,
-                          justifyContent: "center",
-                          flexShrink: 0,
-                          background: hasFeaturedHero ? "rgba(255,255,255,0.2)" : "var(--surface)",
-                          borderColor: hasFeaturedHero ? "rgba(255,255,255,0.36)" : "var(--border-strong)",
-                          backdropFilter: hasFeaturedHero ? "blur(10px)" : undefined,
-                        }}
-                      >
-                        <img src="/icons/appgallery.png" alt="AppGallery" width={22} height={22} style={{ borderRadius: 5, display: "block" }} />
-                      </a>
-                    )}
-                    {app.apptest_url && (
-                      <a
-                        href={app.apptest_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        title="前往华为 AppTest 参与邀测下载"
-                        className="button"
-                        style={{
-                          width: 42,
-                          height: 42,
-                          padding: 0,
-                          borderRadius: 11,
-                          justifyContent: "center",
-                          flexShrink: 0,
-                          background: hasFeaturedHero ? "rgba(255,255,255,0.2)" : "var(--surface)",
-                          borderColor: hasFeaturedHero ? "rgba(255,255,255,0.36)" : "var(--border-strong)",
-                          backdropFilter: hasFeaturedHero ? "blur(10px)" : undefined,
-                        }}
-                      >
-                        <img src="/icons/apptest.png" alt="AppTest" width={22} height={22} style={{ borderRadius: 5, display: "block" }} />
-                      </a>
-                    )}
-                  </div>
+                  {osChannel === "openharmony" && latestSignedRelease && (
+                    <button
+                      type="button"
+                      className={`button button-primary ${hasFeaturedHero ? "detail-hero-cta-primary" : ""}`}
+                      style={{ width: "100%", height: 42, padding: "0 18px", borderRadius: 11, justifyContent: "center" }}
+                      disabled={downloadingSigned}
+                      onClick={() => handleDownloadOpenHarmonySigned(latestSignedRelease)}
+                    >
+                      <AxIcon name="download" size={16} />
+                      <span>
+                        {downloadingSigned
+                          ? isZh
+                            ? "正在获取签名包..."
+                            : "Preparing signed build..."
+                          : isZh
+                            ? `下载 OpenHarmony 签名包 (v${latestSignedRelease.version_name})`
+                            : `Download Signed Build (v${latestSignedRelease.version_name})`}
+                      </span>
+                    </button>
+                  )}
+
+                  {safeAppGalleryUrl && (
+                    <a
+                      href={safeAppGalleryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={
+                        osChannel === "harmonyos" || !latestSignedRelease
+                          ? `button button-primary ${hasFeaturedHero ? "detail-hero-cta-primary" : ""}`
+                          : "button"
+                      }
+                      style={
+                        osChannel === "harmonyos" || !latestSignedRelease
+                          ? { width: "100%", height: 42, padding: "0 18px", borderRadius: 11, justifyContent: "center" }
+                          : {
+                              width: "100%",
+                              height: 36,
+                              borderRadius: 11,
+                              justifyContent: "center",
+                              background: hasFeaturedHero ? "rgba(255,255,255,0.18)" : undefined,
+                              color: hasFeaturedHero ? "#ffffff" : undefined,
+                              borderColor: hasFeaturedHero ? "rgba(255,255,255,0.34)" : undefined,
+                              backdropFilter: hasFeaturedHero ? "blur(10px)" : undefined,
+                            }
+                      }
+                    >
+                      <img src="/icons/appgallery.png" alt="AppGallery" width={18} height={18} style={{ borderRadius: 4, display: "block" }} />
+                      <span>{isZh ? "前往华为 AppGallery 获取" : "Get on Huawei AppGallery"}</span>
+                    </a>
+                  )}
+
+                  {safeAppTestUrl && (
+                    <a
+                      href={safeAppTestUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={
+                        !safeAppGalleryUrl && !(osChannel === "openharmony" && latestSignedRelease)
+                          ? `button button-primary ${hasFeaturedHero ? "detail-hero-cta-primary" : ""}`
+                          : "button"
+                      }
+                      style={
+                        !safeAppGalleryUrl && !(osChannel === "openharmony" && latestSignedRelease)
+                          ? { width: "100%", height: 42, padding: "0 18px", borderRadius: 11, justifyContent: "center" }
+                          : {
+                              width: "100%",
+                              height: 36,
+                              borderRadius: 11,
+                              justifyContent: "center",
+                              background: hasFeaturedHero ? "rgba(255,255,255,0.18)" : undefined,
+                              color: hasFeaturedHero ? "#ffffff" : undefined,
+                              borderColor: hasFeaturedHero ? "rgba(255,255,255,0.34)" : undefined,
+                              backdropFilter: hasFeaturedHero ? "blur(10px)" : undefined,
+                            }
+                      }
+                    >
+                      <img src="/icons/apptest.png" alt="AppTest" width={18} height={18} style={{ borderRadius: 4, display: "block" }} />
+                      <span>{isZh ? "前往华为 AppTest 参与邀测" : "Join Huawei AppTest"}</span>
+                    </a>
+                  )}
+
+                  {safeRepoUrl && (
+                    <a
+                      href={`${safeRepoUrl}/releases`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={
+                        !safeAppGalleryUrl && !safeAppTestUrl && !(osChannel === "openharmony" && latestSignedRelease)
+                          ? `button button-primary ${hasFeaturedHero ? "detail-hero-cta-primary" : ""}`
+                          : "button"
+                      }
+                      style={
+                        !safeAppGalleryUrl && !safeAppTestUrl && !(osChannel === "openharmony" && latestSignedRelease)
+                          ? { width: "100%", height: 42, padding: "0 18px", borderRadius: 11, justifyContent: "center" }
+                          : {
+                              width: "100%",
+                              height: 35,
+                              borderRadius: 11,
+                              justifyContent: "center",
+                              background: hasFeaturedHero ? "rgba(255,255,255,0.16)" : undefined,
+                              color: hasFeaturedHero ? "#ffffff" : undefined,
+                              borderColor: hasFeaturedHero ? "rgba(255,255,255,0.32)" : undefined,
+                              backdropFilter: hasFeaturedHero ? "blur(10px)" : undefined,
+                            }
+                      }
+                    >
+                      <AxIcon name="github" size={14} />
+                      <span>{isZh ? "查看 GitHub 源码与发布" : "View GitHub Releases"}</span>
+                    </a>
+                  )}
+
+                  {/* Explicit Opt-In Update Watch (POST /api/v1/push/watch — replaces local package scanning) */}
+                  <button
+                    type="button"
+                    className="button"
+                    style={{
+                      width: "100%",
+                      height: 35,
+                      borderRadius: 11,
+                      justifyContent: "center",
+                      background: watching
+                        ? hasFeaturedHero
+                          ? "rgba(76, 219, 145, 0.24)"
+                          : "color-mix(in srgb, var(--success) 12%, var(--surface))"
+                        : hasFeaturedHero
+                          ? "rgba(255,255,255,0.16)"
+                          : undefined,
+                      color: watching
+                        ? hasFeaturedHero
+                          ? "#ffffff"
+                          : "var(--success)"
+                        : hasFeaturedHero
+                          ? "#ffffff"
+                          : undefined,
+                      borderColor: watching
+                        ? hasFeaturedHero
+                          ? "rgba(76, 219, 145, 0.55)"
+                          : "color-mix(in srgb, var(--success) 40%, var(--border))"
+                        : hasFeaturedHero
+                          ? "rgba(255,255,255,0.32)"
+                          : undefined,
+                      backdropFilter: hasFeaturedHero ? "blur(10px)" : undefined,
+                    }}
+                    disabled={watchBusy}
+                    onClick={handleToggleWatch}
+                  >
+                    <AxIcon name={watching ? "check" : "bell"} size={14} />
+                    <span>
+                      {watchBusy
+                        ? isZh
+                          ? "更新中..."
+                          : "Saving..."
+                        : watching
+                          ? isZh
+                            ? "已关注更新（点击取消）"
+                            : "Watching Updates"
+                          : isZh
+                            ? "关注版本更新"
+                            : "Watch Updates"}
+                    </span>
+                  </button>
 
                   {app.github_repo && (
                     <button
                       type="button"
                       className="button"
                       style={{
+                        width: "100%",
                         height: 35,
                         borderRadius: 11,
                         background: hasFeaturedHero ? "rgba(255,255,255,0.16)" : undefined,
@@ -574,7 +1057,7 @@ export default function AppDetailPage() {
                       disabled={checkingUpdate}
                       onClick={handleCheckUpdateNow}
                     >
-                      {checkingUpdate ? "正在检查更新..." : "检查上游新版本"}
+                      {checkingUpdate ? (isZh ? "正在检查更新..." : "Checking...") : isZh ? "检查上游新版本" : "Check Upstream"}
                     </button>
                   )}
 
@@ -583,6 +1066,7 @@ export default function AppDetailPage() {
                       type="button"
                       className="button"
                       style={{
+                        width: "100%",
                         height: 36,
                         borderRadius: 11,
                         borderColor: hasFeaturedHero ? "rgba(255,255,255,0.42)" : "var(--blue)",
@@ -603,12 +1087,23 @@ export default function AppDetailPage() {
                     </span>
                   )}
 
-                  {latestRelease && (
-                    <span style={{ fontSize: 11, color: hasFeaturedHero ? "rgba(255,255,255,0.82)" : "var(--faint)", textAlign: "center" }}>
-                      {formatBytes(latestRelease.asset_size)} ·{" "}
-                      {latestRelease.is_signed ? "已签名" : "未签名（支持端侧签装）"}
-                    </span>
-                  )}
+                  <span style={{ fontSize: 11, color: hasFeaturedHero ? "rgba(255,255,255,0.82)" : "var(--faint)", textAlign: "center" }}>
+                    {osChannel === "openharmony"
+                      ? latestSignedRelease
+                        ? isZh
+                          ? "OpenHarmony / Oniro · 仅提供已验证原生签名包"
+                          : "OpenHarmony / Oniro · Verified signed builds only"
+                        : isZh
+                          ? "该应用暂无原生签名 OpenHarmony 包，可查看源码自行构建"
+                          : "No signed OpenHarmony build yet; see GitHub source"
+                      : safeAppGalleryUrl || safeAppTestUrl
+                        ? isZh
+                          ? `官方渠道直达 · ${officialChannelsLabel}`
+                          : `Official channel · ${officialChannelsLabel}`
+                        : isZh
+                          ? "开源项目目录 · 查看 GitHub 源码仓库"
+                          : "Open-source catalog · View GitHub repository"}
+                  </span>
                 </div>
               </div>
             </div>
@@ -687,11 +1182,11 @@ export default function AppDetailPage() {
               <div>
                 <h2>{t("introduction")}</h2>
               </div>
-              {descResult.truncated && app.github_repo && (
+              {descResult.truncated && safeReadmeUrl && (
                 <a
-                  href={`https://github.com/${app.github_repo}#readme`}
+                  href={safeReadmeUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="button"
                   style={{ height: 32, fontSize: 12 }}
                 >
@@ -717,7 +1212,7 @@ export default function AppDetailPage() {
               {app.permissions.length > 0 && (
                 <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
                   <div style={{ fontSize: 12, fontWeight: 600, color: "var(--muted)", marginBottom: 10 }}>
-                    {t("permissions")}（自动解析自安装包）
+                    {t("permissions")}（{isZh ? "来自应用元数据" : "Declared in app metadata"}）
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     {app.permissions.map((perm) => (
@@ -734,7 +1229,8 @@ export default function AppDetailPage() {
           {/* 4. Ratings & Reviews (directly below Permissions) */}
           <AppReviewsPanel
             appSlug={app.slug}
-            latestVersion={latestRelease?.version_name}
+            latestVersion={displayLatestVersion || undefined}
+            osFamily={osChannel}
             onReviewed={loadDetail}
           />
 
@@ -756,16 +1252,16 @@ export default function AppDetailPage() {
                 }}
               >
                 <div className="detail-meta-box">
-                  <span>当前版本</span>
-                  <strong>{latestRelease ? `v${latestRelease.version_name}` : "-"}</strong>
+                  <span>{isZh ? "官方分发渠道" : "Distribution Channel"}</span>
+                  <strong>{officialChannelsLabel}</strong>
+                </div>
+                <div className="detail-meta-box">
+                  <span>{isZh ? "当前记录版本" : "Catalog Version"}</span>
+                  <strong>{displayLatestVersion ? `v${displayLatestVersion}` : "-"}</strong>
                 </div>
                 <div className="detail-meta-box">
                   <span>应用包名 (bundleName)</span>
                   <strong style={{ fontFamily: "monospace", fontSize: 12 }}>{app.bundle_name}</strong>
-                </div>
-                <div className="detail-meta-box">
-                  <span>安装包体积</span>
-                  <strong>{latestRelease ? formatBytes(latestRelease.asset_size) : "-"}</strong>
                 </div>
                 <div className="detail-meta-box">
                   <span>最低系统兼容</span>
@@ -775,54 +1271,108 @@ export default function AppDetailPage() {
                   <span>支持设备形态</span>
                   <strong>{app.supported_devices.map((d) => DEVICE_LABELS[d as DeviceType] || d).join(" / ")}</strong>
                 </div>
-                <div className="detail-meta-box">
-                  <span>最新包 SHA-256</span>
-                  <strong style={{ fontFamily: "monospace", fontSize: 12 }} title={latestSha || ""}>
-                    {latestSha ? `${latestSha.slice(0, 16)}…` : "-"}
-                  </strong>
-                </div>
+                {latestSha && (
+                  <div className="detail-meta-box">
+                    <span>最新签名校验 SHA-256</span>
+                    <strong style={{ fontFamily: "monospace", fontSize: 12 }} title={latestSha}>
+                      {latestSha.slice(0, 16)}…
+                    </strong>
+                  </div>
+                )}
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {visibleReleases.map((rel, idx) => (
+                {visibleReleases.length === 0 ? (
                   <div
-                    key={rel.id}
                     style={{
-                      padding: "13px 15px",
+                      padding: "16px 18px",
                       borderRadius: 8,
-                      background: idx === 0 ? "var(--surface-2)" : "var(--surface)",
-                      border: idx === 0 ? "1px solid var(--border-strong)" : "1px solid var(--border)",
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border)",
+                      fontSize: 13,
+                      color: "var(--muted)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      flexWrap: "wrap",
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <strong style={{ fontSize: 13.5 }}>{rel.tag_name}</strong>
-                        {idx === 0 && <span className="ax-badge ax-badge-success"><i />最新</span>}
-                        {rel.is_prerelease && <span className="ax-badge ax-badge-warning">Pre-release</span>}
-                        <span style={{ fontSize: 12, color: "var(--muted)" }}>{rel.asset_name}</span>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                        <span style={{ fontSize: 12, color: "var(--faint)" }}>
-                          {formatBytes(rel.asset_size)} · 发布于 {formatDateTime(rel.published_at || rel.created_at)}
-                        </span>
-                        <a
-                          href={mediaUrl(rel.asset_url)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="button"
-                          style={{ height: 28, padding: "0 11px", fontSize: 12 }}
-                        >
-                          下载
-                        </a>
-                      </div>
-                    </div>
-                    {rel.release_notes && (
-                      <p style={{ margin: "8px 0 0", fontSize: 12.5, color: "var(--muted)", whiteSpace: "pre-wrap", lineHeight: 1.6 }}>
-                        {rel.release_notes}
-                      </p>
+                    <span>
+                      {isZh
+                        ? "Qmart Open Core 商用鸿蒙目录仅提供华为官方 AppGallery / AppTest 渠道跳转，可前往 GitHub 查看开源源码与发布记录。"
+                        : "Qmart Open Core routes commercial HarmonyOS users to official Huawei AppGallery / AppTest listings; view source releases on GitHub."}
+                    </span>
+                    {safeRepoUrl && (
+                      <a
+                        href={`${safeRepoUrl}/releases`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="button"
+                        style={{ height: 30, fontSize: 12 }}
+                      >
+                        <AxIcon name="github" size={13} />
+                        {isZh ? "GitHub Releases" : "GitHub Releases"}
+                      </a>
                     )}
                   </div>
-                ))}
+                ) : (
+                  visibleReleases.map((rel, idx) => (
+                    <div
+                      key={rel.id}
+                      style={{
+                        padding: "13px 15px",
+                        borderRadius: 8,
+                        background: idx === 0 ? "var(--surface-2)" : "var(--surface)",
+                        border: idx === 0 ? "1px solid var(--border-strong)" : "1px solid var(--border)",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <strong style={{ fontSize: 13.5 }}>{rel.tag_name}</strong>
+                          {idx === 0 && <span className="ax-badge ax-badge-success"><i />最新</span>}
+                          {rel.is_prerelease && <span className="ax-badge ax-badge-warning">Pre-release</span>}
+                          {rel.asset_size > 0 && (
+                            <span style={{ fontSize: 12, color: "var(--muted)" }}>{formatBytes(rel.asset_size)}</span>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                          <span style={{ fontSize: 12, color: "var(--faint)" }}>
+                            {isZh ? "发布于 " : "Released "}
+                            {formatDateTime(rel.published_at || rel.created_at)}
+                          </span>
+                          {osChannel === "openharmony" && rel.is_signed && mediaUrl(rel.asset_url) && (
+                            <button
+                              type="button"
+                              className="button button-primary"
+                              style={{ height: 28, padding: "0 11px", fontSize: 12 }}
+                              disabled={downloadingSigned}
+                              onClick={() => handleDownloadOpenHarmonySigned(rel)}
+                            >
+                              {isZh ? "下载原生签名包" : "Download Signed"}
+                            </button>
+                          )}
+                          {safeRepoUrl && rel.tag_name && (
+                            <a
+                              href={`${safeRepoUrl}/releases/tag/${encodeURIComponent(rel.tag_name)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="button"
+                              style={{ height: 28, padding: "0 11px", fontSize: 12 }}
+                            >
+                              {isZh ? "查看 Release" : "View Release"}
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      {rel.release_notes && (
+                        <p style={{ margin: "8px 0 0", fontSize: 12.5, color: "var(--muted)", whiteSpace: "pre-wrap", lineHeight: 1.6 }}>
+                          {rel.release_notes}
+                        </p>
+                      )}
+                    </div>
+                  ))
+                )}
                 {app.releases.length > 5 && (
                   <button
                     type="button"
@@ -841,6 +1391,7 @@ export default function AppDetailPage() {
           <AppClaimPanel
             appId={app.id}
             appSlug={app.slug}
+            osFamily={osChannel}
             externalOpen={claimOpen}
             onOpenChange={setClaimOpen}
             onClaimed={loadDetail}
@@ -895,6 +1446,7 @@ export default function AppDetailPage() {
             <PagedAppShelf
               title={`${t("moreByDeveloper")} (${app.developer_name})`}
               apps={related.more_by_developer}
+              osFamily={osChannel}
             />
           )}
 
@@ -905,6 +1457,7 @@ export default function AppDetailPage() {
               apps={related.similar_apps}
               moreHref={`/categories/${encodeURIComponent(app.category)}`}
               moreLabel={`${tCategory(app.category)}`}
+              osFamily={osChannel}
             />
           )}
         </div>
@@ -1065,5 +1618,13 @@ export default function AppDetailPage() {
         </div>
       )}
     </StoreShell>
+  );
+}
+
+export default function AppDetailPage() {
+  return (
+    <Suspense fallback={<div style={{ padding: 64, textAlign: "center", color: "var(--muted)" }}>Loading...</div>}>
+      <AppDetailInner />
+    </Suspense>
   );
 }

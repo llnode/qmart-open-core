@@ -17,11 +17,7 @@ SUPPORTED_LOCALES: tuple[str, ...] = (
     "vi-VN", "th-TH", "ms-MY", "fil-PH", "sw", "ru-RU", "pl-PL", "tr-TR",
 )
 
-# Concise Simplified -> Traditional Chinese character map for editorial copy & titles
-_S2T_SRC = (
-    "应用软件网网络络连连接接端机备设备体体验验选精选荐推荐览浏览载下载装安装更更新新发发布布开开发发者社区户用户评评论论分评分热热门门榜榜单单专专题题故故事事图图片片视视频频说说明明介介绍绍简简介介详详情情权权限限隐隐私私安安全全账账号号登登录录注注册册退退出出设设置置语语言言显显示示主主题题颜颜色色图图标标高高度度透透明明玻玻璃璃效效果果搜搜索索筛筛选选类分类别统系统增增强强效效率率工工具具影影音音娱娱乐乐社社交交通通讯讯阅阅读读资资讯讯调调试试生生活活服服务务游游戏戏原原生生鸿鸿蒙蒙手手机机平平板板电电脑脑同同步步支支持持兼兼容容版版本本历历史史记记录录证证书书签签名名无无线线连连结结授授权权认认证证认认领领审审核核上上架架下下架架编编辑辑查查看看全全部部更更多多收收起起关关闭闭取取消消确确认认重重试试刷刷新新复复制制成成功功失失败败请请稍稍候候当当前前最最新新实实时时动动态态优优化化修修复复问问题题独独立立开开源源免免费费高高分分口口碑碑宝宝藏藏焕焕新新活活跃跃迭迭代代智智慧慧日日常常实实用用双双星星领领衔衔观观影影密密码码保保险险箱箱零零知知识识空空间间液液态态抢抢先先看看工工作作双双绝绝装装机机一一键键自自动动解解析析包包名名截截图图追追更更推推送送通通知知角角标标离离线线本本地地云云端端备备份份私私钥钥删删除除释释放放名名额额满满上上限限过过期期覆覆盖盖重重装装拉拉起起欢欢迎迎回回归归"
-)
-# Build exact pair map cleanly from a dictionary so every mapping is 1-to-1 verified
+# Build exact Simplified -> Traditional Chinese character map so every mapping is 1-to-1 verified
 _S2T_MAP: dict[str, str] = {
     "应": "應", "用": "用", "软": "軟", "网": "網", "络": "絡", "连": "連", "设": "設", "备": "備",
     "体": "體", "验": "驗", "选": "選", "荐": "薦", "览": "覽", "载": "載", "装": "裝", "发": "發",
@@ -737,6 +733,33 @@ _CURATED_CARDS_KO: dict[int, tuple[str, str, str]] = {
 }
 
 
+# Expected slugs for legacy curated cards 1..9 so freshly deployed self-hosted instances
+# that create unrelated apps under auto-increment IDs 1..9 never get overwritten with
+# unrelated flagship titles/subtitles.
+_CURATED_CARD_EXPECTED_SLUGS: dict[int, set[str]] = {
+    1: {"qodex", "codex"},
+    2: {"qly"},
+    3: {"qilo"},
+    4: {"qflick"},
+    5: {"qwitter"},
+    6: {"safehouse"},
+    7: {"qly", "qilo", "qflick", "qwitter", "safehouse"},
+    8: {"safehouse"},
+    9: {"qly", "qflick"},
+}
+
+
+def _curated_card_matches_slugs(card_id: int, app_slugs: list[str] | None) -> bool:
+    """Verify curated ID override only fires when app_slugs is absent or matches expected slugs."""
+    if not app_slugs:
+        return True
+    expected = _CURATED_CARD_EXPECTED_SLUGS.get(card_id)
+    if expected is None:
+        return True
+    slug_set = {s.strip().lower() for s in app_slugs if s and s.strip()}
+    return bool(slug_set & expected)
+
+
 def localize_eyebrow(
     eyebrow: str | None,
     lang: str,
@@ -745,14 +768,14 @@ def localize_eyebrow(
     app_slugs: list[str] | None = None,
 ) -> str:
     tag = normalize_lang(lang)
+    raw = (eyebrow or "").strip()
+    if tag == "zh-Hans":
+        return raw
     flagship_meta = get_flagship_card_meta(card_id, tag, app_slugs=app_slugs)
     if flagship_meta and flagship_meta.eyebrow:
         return flagship_meta.eyebrow
-    raw = (eyebrow or "").strip()
     if not raw:
         return ""
-    if tag == "zh-Hans":
-        return raw
     if tag == "zh-Hant":
         return to_zh_hant(raw)
     if re.search(r"[\u4e00-\u9fff]", raw):
@@ -783,15 +806,16 @@ def localize_curated_card_fields(
     if tag == "zh-Hant":
         return to_zh_hant(title), to_zh_hant(subtitle), loc_action, None
 
-    if tag == "ja-JP" and card_id in _CURATED_CARDS_JA:
-        t, s, lead = _CURATED_CARDS_JA[card_id]
-        return t, s, loc_action, lead
-    if tag == "ko-KR" and card_id in _CURATED_CARDS_KO:
-        t, s, lead = _CURATED_CARDS_KO[card_id]
-        return t, s, loc_action, lead
-    if card_id in _CURATED_CARDS_EN:
-        t, s, lead = _CURATED_CARDS_EN[card_id]
-        return t, s, loc_action, lead
+    if _curated_card_matches_slugs(card_id, app_slugs):
+        if tag == "ja-JP" and card_id in _CURATED_CARDS_JA:
+            t, s, lead = _CURATED_CARDS_JA[card_id]
+            return t, s, loc_action, lead
+        if tag == "ko-KR" and card_id in _CURATED_CARDS_KO:
+            t, s, lead = _CURATED_CARDS_KO[card_id]
+            return t, s, loc_action, lead
+        if card_id in _CURATED_CARDS_EN:
+            t, s, lead = _CURATED_CARDS_EN[card_id]
+            return t, s, loc_action, lead
     return title, subtitle, loc_action, None
 
 

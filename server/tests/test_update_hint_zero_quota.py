@@ -29,6 +29,7 @@ def _seed_github_app(client: TestClient, bundle: str = "com.crowd.hintapp", slug
         category="效率工具",
         github_repo="llnode/hint-app",
         supported_devices=["phone", "tablet"],
+        appgallery_url=f"https://appgallery.huawei.com/app/detail?id={bundle}",
         releases=[
             {
                 "tag_name": "v1.0.0",
@@ -109,6 +110,7 @@ def test_crowdsourced_update_hint_verifies_authoritatively_and_broadcasts_meow(a
         return True, ""
 
     with (
+        patch("qmart.update_checker._verify_github_tag_exists_zero_quota", return_value=True),
         patch("qmart.update_checker._fetch_github_releases_conditional", return_value=(403, None, None)),
         patch("qmart.update_checker._fetch_github_release_via_web_fallback", return_value=web_payload) as mock_web,
         patch("qmart.push_service.send_meow_payload", side_effect=fake_meow),
@@ -129,22 +131,25 @@ def test_crowdsourced_update_hint_verifies_authoritatively_and_broadcasts_meow(a
         assert meow_dispatched[0][0] == "other_user_meow"
         assert "1.1.0" in meow_dispatched[0][1]
 
-    # 4. Spoofed nonexistent tag is verified once, then deduplicated for 60s
+    # 4. Spoofed nonexistent tag is rejected at zero-quota HEAD pre-check (0 REST calls), then deduplicated
     with (
+        patch("qmart.update_checker._verify_github_tag_exists_zero_quota", return_value=False) as mock_head,
         patch("qmart.update_checker._fetch_github_releases_conditional", return_value=(403, None, None)) as mock_api,
         patch("qmart.update_checker._fetch_github_release_via_web_fallback", return_value=None) as mock_web,
     ):
         first = api_client.post(f"/api/v1/apps/{slug}/update-hint", json={"observed_tag": "v9.9.9"})
         assert first.status_code == 200
         assert first.json()["updated"] is False
-        assert mock_api.call_count == 1
-        assert mock_web.call_count == 1
+        assert mock_head.call_count == 1
+        assert mock_api.call_count == 0
+        assert mock_web.call_count == 0
 
         second = api_client.post(f"/api/v1/apps/{slug}/update-hint", json={"observed_tag": "v9.9.9"})
         assert second.status_code == 200
         assert second.json()["reason"] == "hint_recently_checked"
-        assert mock_api.call_count == 1
-        assert mock_web.call_count == 1
+        assert mock_head.call_count == 1
+        assert mock_api.call_count == 0
+        assert mock_web.call_count == 0
 
 
 def test_zero_quota_precheck_avoids_github_rest_api_when_unchanged(api_client: TestClient):

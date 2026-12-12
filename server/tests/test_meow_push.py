@@ -100,14 +100,14 @@ def test_meow_nickname_validation_and_challenge_confirm_lifecycle(api_client: Te
     assert got.json()["channel"] == "meow"
     assert got.json()["meow_nickname"] == "steve_meow"
 
-    # 8. Test push dispatches via MeoW with qmart:// deep link
+    # 8. Test push dispatches via MeoW with qmart-opencore:// deep link
     with patch("qmart.routers.push.send_meow_payload", side_effect=fake_send):
         tst = api_client.post("/api/v1/push/test", json={"client_id": cid})
         assert tst.status_code == 200, tst.text
         assert tst.json()["ok"] is True
         assert tst.json()["channel"] == "meow"
         assert sent_messages[-1]["nickname"] == "steve_meow"
-        assert str(sent_messages[-1]["url"]).startswith("qmart://")
+        assert str(sent_messages[-1]["url"]).startswith("qmart-opencore://")
 
     # 9. Pause & resume verified MeoW via /subscribe without re-verification
     paused = api_client.post(
@@ -162,6 +162,7 @@ def test_meow_update_dispatch_dedup_and_invalid_nickname_autopause(api_client: T
         category="效率工具",
         github_repo="llnode/meowapp",
         supported_devices=["phone", "tablet"],
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=com.qmart.meowtest",
         releases=[
             {
                 "tag_name": "v2.0.0",
@@ -278,7 +279,7 @@ def test_meow_update_dispatch_dedup_and_invalid_nickname_autopause(api_client: T
 
         assert sent == 1
         assert called_nicks == ["shared_nick", "gone_nick"]
-        assert all(u == f"qmart://app/{app_obj.slug}" for u in called_urls)
+        assert all(u == f"qmart-opencore://app/{app_obj.slug}" for u in called_urls)
         gone_sub = db.query(PushSubscription).filter_by(client_id="dev-gone-4").one()
         assert gone_sub.enabled is False
 

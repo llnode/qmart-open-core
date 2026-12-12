@@ -1,10 +1,20 @@
+/**
+ * Qmart Open Core — Developer / Staff App Media Manager.
+ *
+ * Allows authenticated developers (for their own apps) and staff reviewers to upload
+ * or replace the app icon, hero cover, and per-form-factor screenshots (up to 10 each,
+ * aligned with the backend `MAX_SCREENSHOTS_PER_DEVICE = 10` limit).
+ */
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { MediaPickerHelper, PickedBinaryFile } from '../data/MediaPickerHelper';
 import { QmartApi, QmartAppDetail, QmartMediaItem } from '../data/QmartApi';
 import { I18n } from '../data/I18n';
+import { errorText } from '../jobs/ErrorText';
 import { QmartAppIcon } from './ExploreComponents';
 import { QmartGlassButton } from './QmartGlassButton';
+
+const MAX_SCREENSHOTS_PER_DEVICE = 10;
 
 @Component
 export struct AppMediaManagerPanel {
@@ -12,7 +22,8 @@ export struct AppMediaManagerPanel {
   @Prop asStaff: boolean = false;
   @Prop allowIconAndHero: boolean = true;
   @StorageProp('darkMode') darkMode: boolean = false;
-  @StorageProp('accentColor') accentColor: string = '#0A59F7';
+  @StorageProp('qmartAccent') accentColor: string = '#0A59F7';
+  @StorageProp('appLanguage') appLanguage: string = 'zh';
 
   onAppUpdated: (updated: QmartAppDetail) => void = () => {};
 
@@ -20,6 +31,11 @@ export struct AppMediaManagerPanel {
   @State busyAction: string = '';
   @State statusMessage: string = '';
   @State isError: boolean = false;
+  private disposed: boolean = false;
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+  }
 
   private abilityContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -33,14 +49,19 @@ export struct AppMediaManagerPanel {
     return items ? items : [];
   }
 
-  private async reloadAppDetail(): Promise<void> {
+  private async reloadAppDetail(appId: number = this.app.id): Promise<void> {
     const fresh = this.asStaff
-      ? await QmartApi.getAdminAppDetail(this.app.id)
-      : await QmartApi.getDeveloperApp(this.app.id);
-    this.onAppUpdated(fresh);
+      ? await QmartApi.getAdminAppDetail(appId)
+      : await QmartApi.getDeveloperApp(appId);
+    if (!this.disposed) {
+      this.onAppUpdated(fresh);
+    }
   }
 
   private setFeedback(msg: string, isErr: boolean): void {
+    if (this.disposed) {
+      return;
+    }
     this.statusMessage = msg;
     this.isError = isErr;
     if (!isErr && msg.length > 0) {
@@ -63,26 +84,32 @@ export struct AppMediaManagerPanel {
     if (this.busyAction.length > 0) {
       return;
     }
+    const targetAppId = this.app.id;
+    this.busyAction = 'icon';
     this.statusMessage = '';
     try {
       const file = await this.pickSingleImage(fromGallery);
-      if (!file) {
+      if (this.disposed || !file) {
         return;
       }
-      this.busyAction = 'icon';
       const updated = await QmartApi.uploadAppIcon(
-        this.app.id,
+        targetAppId,
         file.filename,
         file.mimeType,
         file.bytes,
         this.asStaff
       );
+      if (this.disposed) {
+        return;
+      }
       this.onAppUpdated(updated);
       this.setFeedback(I18n.t('应用图标已更新'), false);
     } catch (err) {
-      this.setFeedback(String(err), true);
+      this.setFeedback(errorText(err), true);
     } finally {
-      this.busyAction = '';
+      if (!this.disposed) {
+        this.busyAction = '';
+      }
     }
   }
 
@@ -90,26 +117,32 @@ export struct AppMediaManagerPanel {
     if (this.busyAction.length > 0) {
       return;
     }
+    const targetAppId = this.app.id;
+    this.busyAction = 'hero';
     this.statusMessage = '';
     try {
       const file = await this.pickSingleImage(fromGallery);
-      if (!file) {
+      if (this.disposed || !file) {
         return;
       }
-      this.busyAction = 'hero';
       const updated = await QmartApi.uploadAppHeroCover(
-        this.app.id,
+        targetAppId,
         file.filename,
         file.mimeType,
         file.bytes,
         this.asStaff
       );
+      if (this.disposed) {
+        return;
+      }
       this.onAppUpdated(updated);
       this.setFeedback(I18n.t('顶部背景图已更新'), false);
     } catch (err) {
-      this.setFeedback(String(err), true);
+      this.setFeedback(errorText(err), true);
     } finally {
-      this.busyAction = '';
+      if (!this.disposed) {
+        this.busyAction = '';
+      }
     }
   }
 
@@ -117,16 +150,22 @@ export struct AppMediaManagerPanel {
     if (this.busyAction.length > 0) {
       return;
     }
+    const targetAppId = this.app.id;
     this.statusMessage = '';
     this.busyAction = 'hero_regen';
     try {
-      const updated = await QmartApi.regenerateAppHeroCover(this.app.id, this.asStaff);
+      const updated = await QmartApi.regenerateAppHeroCover(targetAppId, this.asStaff);
+      if (this.disposed) {
+        return;
+      }
       this.onAppUpdated(updated);
       this.setFeedback(I18n.t('已重新生成顶部背景图'), false);
     } catch (err) {
-      this.setFeedback(String(err), true);
+      this.setFeedback(errorText(err), true);
     } finally {
-      this.busyAction = '';
+      if (!this.disposed) {
+        this.busyAction = '';
+      }
     }
   }
 
@@ -134,36 +173,51 @@ export struct AppMediaManagerPanel {
     if (this.busyAction.length > 0) {
       return;
     }
+    const targetDevice = this.selectedDevice;
+    const targetAppId = this.app.id;
     this.statusMessage = '';
+    const existingCount = this.screenshotsForDevice(targetDevice).length;
+    const remain = MAX_SCREENSHOTS_PER_DEVICE - existingCount;
+    if (remain <= 0) {
+      this.setFeedback(I18n.t('当前设备形态已达 10 张截图上限，请先删除旧截图再上传'), true);
+      return;
+    }
+    this.busyAction = 'screenshot';
     try {
-      const existingCount = this.screenshotsForDevice(this.selectedDevice).length;
-      const remain = Math.max(1, 8 - existingCount);
       const files = fromGallery
         ? await MediaPickerHelper.pickImagesFromGallery(Math.min(5, remain))
         : await MediaPickerHelper.pickImagesFromFiles(this.abilityContext(), Math.min(5, remain));
-      if (files.length === 0) {
+      if (this.disposed || files.length === 0) {
         return;
       }
-      this.busyAction = 'screenshot';
       let okCount = 0;
       const errors: string[] = [];
       for (let i = 0; i < files.length; i++) {
+        if (this.disposed) {
+          return;
+        }
         this.statusMessage = `${I18n.t('正在上传截图')} (${i + 1}/${files.length})…`;
         this.isError = false;
         try {
           await QmartApi.uploadAppScreenshot(
-            this.app.id,
-            this.selectedDevice,
+            targetAppId,
+            targetDevice,
             files[i].filename,
             files[i].mimeType,
             files[i].bytes
           );
           okCount += 1;
         } catch (err) {
-          errors.push(String(err));
+          errors.push(errorText(err));
         }
       }
-      await this.reloadAppDetail();
+      if (this.disposed) {
+        return;
+      }
+      await this.reloadAppDetail(targetAppId);
+      if (this.disposed) {
+        return;
+      }
       if (errors.length > 0 && okCount === 0) {
         this.setFeedback(errors[0], true);
       } else if (errors.length > 0) {
@@ -172,9 +226,11 @@ export struct AppMediaManagerPanel {
         this.setFeedback(`${I18n.t('已成功上传')} ${okCount} ${I18n.t('张介绍截图')}`, false);
       }
     } catch (err) {
-      this.setFeedback(String(err), true);
+      this.setFeedback(errorText(err), true);
     } finally {
-      this.busyAction = '';
+      if (!this.disposed) {
+        this.busyAction = '';
+      }
     }
   }
 
@@ -182,16 +238,22 @@ export struct AppMediaManagerPanel {
     if (this.busyAction.length > 0) {
       return;
     }
+    const targetAppId = this.app.id;
     this.busyAction = `del_${mediaId}`;
     this.statusMessage = '';
     try {
-      await QmartApi.deleteAppMedia(this.app.id, mediaId);
-      await this.reloadAppDetail();
+      await QmartApi.deleteAppMedia(targetAppId, mediaId);
+      if (this.disposed) {
+        return;
+      }
+      await this.reloadAppDetail(targetAppId);
       this.setFeedback(I18n.t('已删除截图'), false);
     } catch (err) {
-      this.setFeedback(String(err), true);
+      this.setFeedback(errorText(err), true);
     } finally {
-      this.busyAction = '';
+      if (!this.disposed) {
+        this.busyAction = '';
+      }
     }
   }
 
@@ -202,7 +264,7 @@ export struct AppMediaManagerPanel {
         .fontSize(12.5)
         .fontWeight(this.selectedDevice === code ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.selectedDevice === code ? Color.White : (this.darkMode ? '#D1D5DB' : '#334155'))
-      Text(`${this.screenshotsForDevice(code).length}/8`)
+      Text(`${this.screenshotsForDevice(code).length}/${MAX_SCREENSHOTS_PER_DEVICE}`)
         .fontSize(11)
         .fontColor(this.selectedDevice === code ? '#E0ECFF' : (this.darkMode ? '#8E8E93' : '#64748B'))
     }

@@ -1,25 +1,27 @@
 import { common, bundleManager } from '@kit.AbilityKit';
-import { router, promptAction } from '@kit.ArkUI';
+import { promptAction } from '@kit.ArkUI';
+import { util } from '@kit.ArkTS';
 import { AppBackground, AppBackgroundPreferences } from '../data/AppBackgroundPreferences';
-import { HomeNavigationPreferences } from '../data/HomeNavigationPreferences';
-import { AppLanguage, AppLanguagePreferences } from '../data/AppLanguagePreferences';
 import { MaterialMode, MaterialPreferences } from '../data/MaterialPreferences';
+import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
 import { SettingsCache } from '../data/SettingsCache';
 import { errorText } from '../jobs/ErrorText';
 import { ForegroundIdle } from '../jobs/ForegroundIdle';
 import { Palette } from '../theme/Palette';
 import { StoreLayout } from '../theme/StoreDesign';
 import { StorePageMotion } from '../theme/StorePageMotion';
-import { UpdatePushDialog } from '../components/UpdatePushDialog';
 import { AppBackgroundDialog } from '../components/AppBackgroundDialog';
 import { AppThemeBackground } from '../components/AppThemeBackground';
 import { QmartIconPicker, findQmartIconById } from '../components/QmartIconPicker';
 import { QmartGlassButton } from '../components/QmartGlassButton';
+import { isQmartPc2in1Device, QMART_PC_DECOR_RIGHT_INSET, QmartPcShell, safeQmartBack } from '../components/QmartPcSidebar';
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
+import { UpdatePushDialog } from '../components/UpdatePushDialog';
 import { I18n } from '../data/I18n';
 import {
   QMART_ACCENT_PRESETS,
   QMART_DEFAULT_ACCENT,
+  QMART_DEFAULT_FULL_HD_IMAGES,
   QMART_DEFAULT_MATERIAL_INDEX,
   QMART_DEFAULT_TAB_HEIGHT,
   QMART_TAB_HEIGHTS,
@@ -27,28 +29,47 @@ import {
   QmartAppearance
 } from '../data/QmartAppearance';
 import { QMART_LANGUAGES, QmartI18n, QmartLanguageOption } from '../data/QmartI18n';
-import { QmartApi, QmartLatestSelfRelease } from '../data/QmartApi';
+import { QMART_DEFAULT_BASE_URL, QmartApi, QmartLatestSelfRelease } from '../data/QmartApi';
 import { QmartUpdateService } from '../data/QmartUpdateService';
 import { WindowDisplayAdapter } from '../jobs/WindowDisplayAdapter';
 
-@Entry
+interface SettingsPageHooks {
+  show?: () => void;
+  hide?: () => void;
+  back?: () => boolean;
+}
+
+const settingsPageHooks: SettingsPageHooks = {};
+
+/**
+ * Qmart Open Core — Native Settings Content (reusable standalone & embedded PC/2in1 pane).
+ *
+ * Groups appearance, 24-language localization, opt-in update push configuration,
+ * cache management, anonymous telemetry opt-out, dynamic legal links (derived from
+ * the active catalog server URL), open-source license attributions (read from
+ * `rawfile/licenses/`), and configurable self-hosted catalog server URL.
+ */
 @Component
-struct Settings {
+export struct QmartSettingsContent {
+  @Prop embedded: boolean = false;
   @StorageProp('darkMode') private darkMode: boolean = false;
   @StorageProp('appBackground') private themeState: AppBackground = new AppBackground();
-  @StorageProp('homeNavigationAutoHide') private homeNavigationAutoHide: boolean = true;
   @StorageProp('materialMode') private materialMode: string = 'adaptive';
   @StorageProp('statusBarInset') private statusInset: number = 38;
   @StorageProp('windowWidth') private windowWidth: number = 412;
   @StorageProp('windowHeight') private windowHeight: number = 820;
   @StorageProp('navigationBottomInset') private navigationBottomInset: number = 20;
 
-  // Qmart v0.2.0 Appearance & i18n storage bindings
+  // Qmart Open Core Appearance, Server & i18n storage bindings
   @StorageProp('qmartLocale') private locale: string = 'zh-Hans';
+  @StorageProp('qmartLocaleChoice') private localeChoice: string = 'system';
+  @StorageProp('appLanguage') private appLanguage: string = 'zh';
   @StorageProp('qmartRtl') private isRtl: boolean = false;
+  @StorageProp('qmartBaseUrl') private configuredBaseUrl: string = QMART_DEFAULT_BASE_URL;
   @StorageProp('qmartTabHeight') private tabHeight: number = QMART_DEFAULT_TAB_HEIGHT;
   @StorageProp('qmartTabMaterial') private tabMaterialIndex: number = QMART_DEFAULT_MATERIAL_INDEX;
   @StorageProp('qmartAccent') private accentColor: string = QMART_DEFAULT_ACCENT;
+  @StorageProp('qmartFullHdImages') private fullHdImages: boolean = QMART_DEFAULT_FULL_HD_IMAGES;
   @StorageProp('qmartSelectedIconId') private selectedIconId: string = '';
   @StorageProp('qmartSelfUpdateAvailable') private selfUpdateAvailable: boolean = false;
   @StorageProp('qmartSelfUpdateVersion') private selfUpdateVersion: string = '';
@@ -57,19 +78,27 @@ struct Settings {
 
   private backgroundDialog?: CustomDialogController;
   @State private viewportHeight: number = 820;
-  @State private navigationBusy: boolean = false;
   @State private materialMenuOpen: boolean = false;
   @State private languagePickerOpen: boolean = false;
+  @State private updatePushOpen: boolean = false;
+  @State private licensesDialogOpen: boolean = false;
+  @State private licensesLoading: boolean = false;
+  @State private octiconsLicenseText: string = '';
+  @State private meshLicenseText: string = '';
+  @State private serverUrlDialogOpen: boolean = false;
+  @State private serverUrlDraft: string = '';
+  @State private serverUrlError: string = '';
+  @State private serverUrlBusy: boolean = false;
   @State private languageBusy: boolean = false;
   @State private materialBusy: boolean = false;
   @State private visible: boolean = true;
   @State private cacheBusy: boolean = false;
   @State private cacheReading: boolean = true;
   @State private cacheSize: number = 0;
-  @State private version: string = '0.2.0';
-  @State private versionCode: string = '100002';
+  @State private version: string = '1.0.22';
+  @State private versionCode: string = '1002200';
 
-  // GitHub release check state (opens GitHub Releases in browser only; zero sideloading)
+  // GitHub release check state (opens GitHub Releases in browser only)
   @State private checkingSelfUpdate: boolean = false;
   @State private selfUpdateDialogOpen: boolean = false;
   @State private selfHasUpdate: boolean = false;
@@ -77,7 +106,6 @@ struct Settings {
 
   @State private telemetryEnabled: boolean = true;
   @State private telemetryBusy: boolean = false;
-  @State private pushDialogOpen: boolean = false;
   private disposed: boolean = false;
   private returning: boolean = false;
   private languageChanged: boolean = false;
@@ -92,11 +120,16 @@ struct Settings {
   }
 
   private ctx(): common.UIAbilityContext {
-    return getContext(this) as common.UIAbilityContext;
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
   aboutToAppear(): void {
     this.disposed = false;
+    if (!this.embedded) {
+      settingsPageHooks.show = () => this.handlePageShow();
+      settingsPageHooks.hide = () => this.handlePageHide();
+      settingsPageHooks.back = () => this.handleBackPress();
+    }
     this.readCache();
     QmartApi.isTelemetryEnabled(this.ctx())
       .then((enabled: boolean) => {
@@ -110,6 +143,13 @@ struct Settings {
         if (!this.disposed) {
           this.version = info.versionName;
           this.versionCode = String(info.versionCode);
+          if (AppStorage.get<boolean>('qmartSelfUpdateAvailable') === true) {
+            const selfVer = AppStorage.get<string>('qmartSelfUpdateVersion') ?? '';
+            if (!QmartUpdateService.isNewerVersion(selfVer, 0, info.versionName, info.versionCode)) {
+              AppStorage.setOrCreate<boolean>('qmartSelfUpdateAvailable', false);
+              AppStorage.setOrCreate<string>('qmartSelfUpdateVersion', '');
+            }
+          }
         }
       })
       .catch(() => {});
@@ -117,39 +157,54 @@ struct Settings {
 
   aboutToDisappear(): void {
     this.backgroundDialog?.close();
-    this.pushDialogOpen = false;
     this.languagePickerOpen = false;
+    this.updatePushOpen = false;
+    this.licensesDialogOpen = false;
+    this.serverUrlDialogOpen = false;
     this.selfUpdateDialogOpen = false;
     this.materialMenuOpen = false;
     this.disposed = true;
     this.visible = false;
+    if (!this.embedded) {
+      settingsPageHooks.show = undefined;
+      settingsPageHooks.hide = undefined;
+      settingsPageHooks.back = undefined;
+    }
     if (this.backTimer !== -1) {
       clearTimeout(this.backTimer);
     }
   }
 
-  onPageShow(): void {
+  private handlePageShow(): void {
     if (!this.disposed && !this.returning) {
       this.visible = true;
     }
   }
 
-  onPageHide(): void {
+  private handlePageHide(): void {
     this.visible = false;
     this.materialMenuOpen = false;
   }
 
-  onBackPress(): boolean {
+  private handleBackPress(): boolean {
+    if (this.licensesDialogOpen) {
+      this.licensesDialogOpen = false;
+      return true;
+    }
+    if (this.serverUrlDialogOpen) {
+      this.serverUrlDialogOpen = false;
+      return true;
+    }
+    if (this.updatePushOpen) {
+      this.updatePushOpen = false;
+      return true;
+    }
     if (this.selfUpdateDialogOpen) {
       this.selfUpdateDialogOpen = false;
       return true;
     }
     if (this.languagePickerOpen) {
       this.languagePickerOpen = false;
-      return true;
-    }
-    if (this.pushDialogOpen) {
-      this.pushDialogOpen = false;
       return true;
     }
     if (StorePageMotion.dismissDevicePanel?.()) {
@@ -171,13 +226,14 @@ struct Settings {
     this.visible = false;
     StorePageMotion.prepare();
     if (this.languageChanged) {
-      router.clear();
-      router.replaceUrl({ url: 'pages/QmartHome' });
+      const uiRouter = this.getUIContext().getRouter();
+      uiRouter.clear();
+      uiRouter.replaceUrl({ url: 'pages/QmartHome' }).catch(() => {});
       return;
     }
     this.backTimer = setTimeout(() => {
       if (!this.disposed) {
-        router.back({ url: 'pages/QmartHome' });
+        safeQmartBack(this.getUIContext());
       }
     }, 32);
   }
@@ -198,20 +254,106 @@ struct Settings {
     this.backgroundDialog.open();
   }
 
-  private async changeNavigationAutoHide(enabled: boolean): Promise<void> {
-    if (this.navigationBusy || enabled === this.homeNavigationAutoHide) {
+  private async readRawLicense(path: string): Promise<string> {
+    try {
+      const bytes = await this.ctx().resourceManager.getRawFileContent(path);
+      const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+      return decoder.decodeToString(bytes).trim();
+    } catch (err) {
+      return errorText(err);
+    }
+  }
+
+  private async openLicensesModal(): Promise<void> {
+    this.licensesDialogOpen = true;
+    if (this.octiconsLicenseText.length > 0 && this.meshLicenseText.length > 0) {
       return;
     }
-    this.navigationBusy = true;
+    this.licensesLoading = true;
     try {
-      await HomeNavigationPreferences.save(this.ctx(), enabled);
-    } catch (error) {
+      const results = await Promise.all([
+        this.readRawLicense('licenses/octicons.txt'),
+        this.readRawLicense('licenses/mesh-gradient-generator.txt')
+      ]);
       if (!this.disposed) {
-        promptAction.showToast({ message: errorText(error) });
+        this.octiconsLicenseText = results[0];
+        this.meshLicenseText = results[1];
       }
     } finally {
       if (!this.disposed) {
-        this.navigationBusy = false;
+        this.licensesLoading = false;
+      }
+    }
+  }
+
+  private openServerUrlModal(): void {
+    this.serverUrlDraft = QmartApi.getBaseUrl();
+    this.serverUrlError = '';
+    this.serverUrlDialogOpen = true;
+  }
+
+  private async handleSaveServerUrl(): Promise<void> {
+    if (this.serverUrlBusy) {
+      return;
+    }
+    this.serverUrlBusy = true;
+    this.serverUrlError = '';
+    const isZh = this.locale.startsWith('zh');
+    try {
+      const ok = await QmartApi.saveBaseUrl(this.ctx(), this.serverUrlDraft);
+      if (this.disposed) {
+        return;
+      }
+      if (!ok) {
+        this.serverUrlError = isZh
+          ? '请输入有效的 HTTPS 目录服务器地址（例如 https://mart.qabc.net）'
+          : 'Enter a valid HTTPS catalog server URL (e.g. https://mart.qabc.net)';
+        return;
+      }
+      this.serverUrlDialogOpen = false;
+      this.languageChanged = true; // Reload home cleanly against the newly configured catalog server
+      promptAction.showToast({
+        message: isZh
+          ? `已切换目录服务器：${QmartApi.getBaseHost()}`
+          : `Catalog server updated: ${QmartApi.getBaseHost()}`
+      });
+    } catch (err) {
+      if (!this.disposed) {
+        this.serverUrlError = errorText(err);
+      }
+    } finally {
+      if (!this.disposed) {
+        this.serverUrlBusy = false;
+      }
+    }
+  }
+
+  private async handleResetServerUrl(): Promise<void> {
+    if (this.serverUrlBusy) {
+      return;
+    }
+    this.serverUrlBusy = true;
+    this.serverUrlError = '';
+    try {
+      await QmartApi.resetBaseUrl(this.ctx());
+      if (this.disposed) {
+        return;
+      }
+      this.serverUrlDraft = QmartApi.getBaseUrl();
+      this.serverUrlDialogOpen = false;
+      this.languageChanged = true;
+      promptAction.showToast({
+        message: this.locale.startsWith('zh')
+          ? `已恢复默认服务器：${QmartApi.getBaseHost()}`
+          : `Restored default server: ${QmartApi.getBaseHost()}`
+      });
+    } catch (err) {
+      if (!this.disposed) {
+        this.serverUrlError = errorText(err);
+      }
+    } finally {
+      if (!this.disposed) {
+        this.serverUrlBusy = false;
       }
     }
   }
@@ -242,16 +384,16 @@ struct Settings {
     this.languageBusy = true;
     try {
       await QmartI18n.save(this.ctx(), code);
-      const legacyLang: AppLanguage = (code === 'zh-Hans' || code === 'zh-Hant' || code === 'system') ? 'zh' : 'en';
-      await AppLanguagePreferences.save(this.ctx(), legacyLang);
       this.languageChanged = true;
       this.languagePickerOpen = false;
       if (!this.disposed) {
-        promptAction.showToast({ message: `${QmartI18n.t('language', this.locale)}: ${QmartI18n.languageName()}` });
+        promptAction.showToast({
+          message: `${QmartI18n.t('language', QmartI18n.currentLocale())}: ${QmartI18n.languageName(QmartI18n.currentChoice())}`
+        });
       }
     } catch (err) {
       if (!this.disposed) {
-        promptAction.showToast({ message: String(err) });
+        promptAction.showToast({ message: errorText(err) });
       }
     } finally {
       if (!this.disposed) {
@@ -279,7 +421,7 @@ struct Settings {
       this.selfUpdateDialogOpen = true;
     } catch (err) {
       if (!this.disposed) {
-        promptAction.showToast({ message: QmartI18n.tf('self_update_check_failed', { 'err': String(err) }, this.locale) });
+        promptAction.showToast({ message: QmartI18n.tf('self_update_check_failed', { 'err': errorText(err) }, this.locale) });
       }
     } finally {
       if (!this.disposed) {
@@ -334,20 +476,53 @@ struct Settings {
     if (this.telemetryBusy || enabled === this.telemetryEnabled) {
       return;
     }
+    const prev = this.telemetryEnabled;
     this.telemetryBusy = true;
     this.telemetryEnabled = enabled;
     try {
-      await QmartApi.setTelemetryEnabled(this.ctx(), enabled);
-      if (!this.disposed) {
-        const isZh = this.locale.startsWith('zh');
+      const res = await QmartApi.setTelemetryEnabled(this.ctx(), enabled);
+      if (this.disposed) {
+        return;
+      }
+      const isZh = this.locale.startsWith('zh');
+      if (!res.ok || !res.saved) {
+        this.telemetryEnabled = prev;
         promptAction.showToast({
-          message: enabled
-            ? (isZh ? '已开启匿名统计（IP 满 7 天自动清理）' : 'Anonymous telemetry enabled (IP auto-purged after 7 days)')
-            : (isZh ? '已关闭匿名统计并清除终端 IP 记录' : 'Anonymous telemetry disabled and stored IP scrubbed')
+          message: isZh ? '保存匿名统计设置失败，请重试' : 'Failed to save telemetry setting. Please try again.'
+        });
+        return;
+      }
+      if (enabled) {
+        if (!res.pendingRetry) {
+          promptAction.showToast({
+            message: isZh
+              ? '已开启匿名统计（IP 满 7 天自动清理）'
+              : 'Anonymous telemetry enabled (IP auto-purged after 7 days)'
+          });
+        } else {
+          promptAction.showToast({
+            message: isZh
+              ? '已开启本地匿名统计；当前离线，联网后将自动同步设置'
+              : 'Anonymous telemetry enabled locally; will sync automatically when online'
+          });
+        }
+      } else if (!res.pendingRetry) {
+        promptAction.showToast({
+          message: isZh
+            ? '已关闭匿名统计并清除终端 IP 记录'
+            : 'Anonymous telemetry disabled and stored IP scrubbed'
+        });
+      } else {
+        promptAction.showToast({
+          message: isZh
+            ? '已关闭本地匿名统计；当前离线，联网后将自动重试清除服务端 IP 记录'
+            : 'Telemetry disabled locally; offline right now, server IP scrub will retry automatically when online'
         });
       }
     } catch (_) {
-      // non-fatal
+      if (!this.disposed) {
+        this.telemetryEnabled = prev;
+      }
     } finally {
       if (!this.disposed) {
         this.telemetryBusy = false;
@@ -356,8 +531,18 @@ struct Settings {
   }
 
   private async openExternalLegalUrl(url: string): Promise<void> {
+    if (!OpenCoreStoreActions.isAllowedExternalUrl(url)) {
+      promptAction.showToast({
+        message: this.locale.startsWith('zh') ? '仅支持打开安全的 HTTPS 链接' : 'Only secure HTTPS links are allowed'
+      });
+      return;
+    }
     try {
-      await this.ctx().startAbility({ action: 'ohos.want.action.viewData', uri: url });
+      await this.ctx().startAbility({
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: url
+      });
     } catch (error) {
       if (!this.disposed) {
         promptAction.showToast({ message: errorText(error) });
@@ -608,10 +793,11 @@ struct Settings {
           ForEach(QMART_ACCENT_PRESETS, (preset: QmartAccentPreset) => {
             Column({ space: 4 }) {
               Stack({ alignContent: Alignment.Center }) {
-                Circle()
+                Row()
                   .width(34)
                   .height(34)
-                  .fill(preset.color)
+                  .borderRadius(17)
+                  .backgroundColor(preset.color)
                 if (this.accentColor.toLowerCase() === preset.color.toLowerCase()) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
                     .fontSize(15)
@@ -639,7 +825,7 @@ struct Settings {
 
       Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
 
-      // 6. Theme Background & Auto-Hide Bottom Bar
+      // 6. Theme Background
       Row({ space: 12 }) {
         this.RowIconBadge($r('sys.symbol.paintpalette'), '#059669')
         Text(QmartI18n.t('settings_theme_bg', this.locale))
@@ -659,17 +845,31 @@ struct Settings {
 
       Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
 
+      // 7. Full HD Images (Hero, Banners, Explore, Screenshots)
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.arrow_down'), '#64748B')
-        Text(QmartI18n.t('settings_auto_hide_bar', this.locale))
-          .fontSize(15.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors().text)
-          .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.homeNavigationAutoHide })
+        this.RowIconBadge($r('sys.symbol.display'), '#2563EB')
+        Column({ space: 2 }) {
+          Text(this.locale.startsWith('zh') ? '全高清图片' : 'Full HD Images')
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors().text)
+          Text(this.locale.startsWith('zh')
+            ? '探索卡片、推荐横幅、详情头图与截图按原始分辨率加载（略增内存占用）'
+            : 'Render Explore, banners, Hero covers, and screenshots at full original resolution (uses slightly more memory)')
+            .fontSize(12)
+            .fontColor(this.colors().textSecondary)
+            .maxLines(2)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.fullHdImages })
           .selectedColor(this.accentColor)
-          .enabled(!this.navigationBusy)
-          .onChange((enabled: boolean) => this.changeNavigationAutoHide(enabled))
+          .onChange((enabled: boolean) => {
+            if (enabled === this.fullHdImages) {
+              return;
+            }
+            QmartAppearance.saveFullHdImages(this.ctx(), enabled);
+          })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
@@ -693,7 +893,7 @@ struct Settings {
           .layoutWeight(1)
 
         QmartGlassButton({
-          label: QmartI18n.languageName(),
+          label: QmartI18n.languageName(this.localeChoice),
           buttonHeight: 34,
           fontSize: 12.5,
           onTap: () => {
@@ -706,21 +906,30 @@ struct Settings {
 
       Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
 
-      // WebPush Settings
+      // Opt-In Update Push Notifications (MeoW / WebPush for explicitly watched apps)
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.bell_fill'), '#EA580C')
-        Text(QmartI18n.t('updates_push', this.locale))
-          .fontSize(15.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors().text)
-          .layoutWeight(1)
+        this.RowIconBadge($r('sys.symbol.bell_fill'), '#7C3AED')
+        Column({ space: 2 }) {
+          Text(QmartI18n.t('updates_push', this.locale))
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors().text)
+          Text(this.locale.startsWith('zh')
+            ? '仅推送主动关注应用的版本更新（不扫描本机已装应用）'
+            : 'Release alerts only for explicitly watched apps (no local bundle scanning)')
+            .fontSize(11.5)
+            .fontColor(this.colors().textSecondary)
+            .maxLines(2)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
 
         QmartGlassButton({
           label: QmartI18n.t('settings_configure', this.locale),
           buttonHeight: 34,
-          fontSize: 13,
+          fontSize: 12.5,
           onTap: () => {
-            this.pushDialogOpen = true;
+            this.updatePushOpen = true;
           }
         })
       }
@@ -824,7 +1033,7 @@ struct Settings {
           label: QmartI18n.t('view', this.locale),
           buttonHeight: 34,
           fontSize: 13,
-          onTap: () => this.openExternalLegalUrl('https://mart.qabc.net/open-core/terms')
+          onTap: () => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/open-core/terms`)
         })
       }
       .width('100%')
@@ -843,7 +1052,7 @@ struct Settings {
           label: QmartI18n.t('view', this.locale),
           buttonHeight: 34,
           fontSize: 13,
-          onTap: () => this.openExternalLegalUrl('https://mart.qabc.net/open-core/privacy')
+          onTap: () => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/open-core/privacy`)
         })
       }
       .width('100%')
@@ -862,7 +1071,34 @@ struct Settings {
           label: QmartI18n.t('view', this.locale),
           buttonHeight: 34,
           fontSize: 13,
-          onTap: () => this.openExternalLegalUrl('https://mart.qabc.net/dmca')
+          onTap: () => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/dmca`)
+        })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+
+      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+
+      // 5. Open Source Licenses (reads rawfile/licenses/octicons.txt & mesh-gradient-generator.txt)
+      Row({ space: 12 }) {
+        Column({ space: 2 }) {
+          Text(this.locale.startsWith('zh') ? '开源许可声明' : 'Open Source Licenses')
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors().text)
+          Text('Apache-2.0 · Primer Octicons (MIT) · mesh-gradient-generator (MIT)')
+            .fontSize(11.5)
+            .fontColor(this.colors().textSecondary)
+            .maxLines(2)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        QmartGlassButton({
+          label: QmartI18n.t('view', this.locale),
+          buttonHeight: 34,
+          fontSize: 13,
+          onTap: () => this.openLicensesModal()
         })
       }
       .width('100%')
@@ -913,11 +1149,24 @@ struct Settings {
 
       Divider().strokeWidth(0.5).color(this.colors().border)
 
-      Row() {
-        Text(QmartI18n.t('settings_service_domain', this.locale)).fontSize(13).fontColor(this.colors().textSecondary)
+      // Configurable Catalog Server URL (supports self-hosted Open Core deployments)
+      Row({ space: 8 }) {
+        Text(QmartI18n.t('settings_service_domain', this.locale))
+          .fontSize(13)
+          .fontColor(this.colors().textSecondary)
         Blank()
-        Text(QmartApi.getBaseUrl()).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.colors().text)
-      }.width('100%')
+        Text(this.configuredBaseUrl || QmartApi.getBaseUrl())
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.accentColor)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(13)
+          .fontColor([this.colors().textSecondary])
+      }
+      .width('100%')
+      .onClick(() => this.openServerUrlModal())
 
       Row() {
         Text(QmartI18n.t('settings_release_repo', this.locale)).fontSize(13).fontColor(this.colors().textSecondary)
@@ -927,10 +1176,7 @@ struct Settings {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.accentColor)
           .onClick(() => {
-            this.ctx().startAbility({
-              action: 'ohos.want.action.viewData',
-              uri: 'https://github.com/llnode/qmart-open-core/releases'
-            }).catch(() => {});
+            this.openExternalLegalUrl('https://github.com/llnode/qmart-open-core/releases');
           })
       }.width('100%')
     }
@@ -938,6 +1184,214 @@ struct Settings {
     .padding(16)
     .backgroundColor(this.cardSurface())
     .borderRadius(22)
+  }
+
+  @Builder
+  private ServerUrlModal() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.colors().scrim)
+        .onClick(() => {
+          this.serverUrlDialogOpen = false;
+        })
+
+      Column({ space: 14 }) {
+        Row({ space: 10 }) {
+          Text(this.locale.startsWith('zh') ? '目录服务器地址' : 'Catalog Server URL')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.colors().text)
+            .layoutWeight(1)
+          QmartGlassButton({
+            symbol: $r('sys.symbol.xmark'),
+            fixedWidth: 32,
+            buttonHeight: 32,
+            iconSize: 15,
+            onTap: () => {
+              this.serverUrlDialogOpen = false;
+            }
+          })
+        }
+        .width('100%')
+
+        Text(this.locale.startsWith('zh')
+          ? '自部署 Qmart Open Core 后端时，可填写自己的 HTTPS 服务器地址。切换服务器将自动清除原服务器的开发者登录态。'
+          : 'Point Qmart Open Core to a self-hosted HTTPS catalog backend. Switching servers signs out any existing developer session.')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(this.colors().textSecondary)
+          .width('100%')
+
+        TextInput({
+          text: this.serverUrlDraft,
+          placeholder: QMART_DEFAULT_BASE_URL
+        })
+          .width('100%')
+          .height(44)
+          .fontSize(13.5)
+          .fontColor(this.colors().text)
+          .backgroundColor(this.colors().fill)
+          .borderRadius(12)
+          .padding({ left: 12, right: 12 })
+          .onChange((val: string) => {
+            this.serverUrlDraft = val;
+            this.serverUrlError = '';
+          })
+
+        if (this.serverUrlError.length > 0) {
+          Text(this.serverUrlError)
+            .fontSize(12)
+            .fontColor('#D93025')
+            .width('100%')
+        }
+
+        Row({ space: 10 }) {
+          Row() {
+            QmartGlassButton({
+              label: this.locale.startsWith('zh') ? '恢复默认' : 'Reset Default',
+              filled: false,
+              fillWidth: true,
+              buttonHeight: 40,
+              fontSize: 13,
+              enabledState: !this.serverUrlBusy,
+              onTap: () => this.handleResetServerUrl()
+            })
+          }.layoutWeight(1)
+
+          Row() {
+            QmartGlassButton({
+              label: QmartI18n.t('confirm', this.locale),
+              filled: true,
+              fillWidth: true,
+              buttonHeight: 40,
+              fontSize: 13,
+              busy: this.serverUrlBusy,
+              enabledState: !this.serverUrlBusy,
+              onTap: () => this.handleSaveServerUrl()
+            })
+          }.layoutWeight(1)
+        }
+        .width('100%')
+      }
+      .width('calc(100% - 36vp)')
+      .constraintSize({ maxWidth: StoreLayout.sheetWidth })
+      .padding(20)
+      .backgroundColor(this.colors().surface)
+      .borderRadius(StoreLayout.dialogRadius)
+    }
+    .width('100%')
+    .height('100%')
+    .position({ x: 0, y: 0 })
+  }
+
+  @Builder
+  private OpenSourceLicensesModal() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.colors().scrim)
+        .onClick(() => {
+          this.licensesDialogOpen = false;
+        })
+
+      Column({ space: 0 }) {
+        Row({ space: 10 }) {
+          Text(this.locale.startsWith('zh') ? '开源许可声明' : 'Open Source Licenses')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.colors().text)
+            .layoutWeight(1)
+          QmartGlassButton({
+            symbol: $r('sys.symbol.xmark'),
+            fixedWidth: 34,
+            buttonHeight: 34,
+            iconSize: 16,
+            onTap: () => {
+              this.licensesDialogOpen = false;
+            }
+          })
+        }
+        .width('100%')
+        .padding({ left: 20, right: 16, top: 16, bottom: 10 })
+
+        Scroll() {
+          Column({ space: 14 }) {
+            if (this.licensesLoading) {
+              Row() {
+                LoadingProgress().width(28).height(28).color(this.accentColor)
+              }
+              .width('100%')
+              .padding({ top: 24, bottom: 24 })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              Column({ space: 6 }) {
+                Text('Qmart Open Core')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.colors().text)
+                Text('Licensed under the Apache License, Version 2.0 (Apache-2.0).\nhttps://github.com/llnode/qmart-open-core')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(this.colors().textSecondary)
+              }
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.colors().fill)
+              .borderRadius(14)
+              .alignItems(HorizontalAlign.Start)
+
+              Column({ space: 6 }) {
+                Text('Primer Octicons (MIT License)')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.colors().text)
+                Text(this.octiconsLicenseText || 'MIT License')
+                  .fontSize(11.5)
+                  .lineHeight(17)
+                  .fontColor(this.colors().textSecondary)
+              }
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.colors().fill)
+              .borderRadius(14)
+              .alignItems(HorizontalAlign.Start)
+
+              Column({ space: 6 }) {
+                Text('mesh-gradient-generator (MIT License)')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.colors().text)
+                Text(this.meshLicenseText || 'MIT License')
+                  .fontSize(11.5)
+                  .lineHeight(17)
+                  .fontColor(this.colors().textSecondary)
+              }
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.colors().fill)
+              .borderRadius(14)
+              .alignItems(HorizontalAlign.Start)
+            }
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 20 })
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: Math.min(540, StoreLayout.sheetMaxHeight(this.windowHeight)) })
+        .scrollBar(BarState.Auto)
+      }
+      .width('calc(100% - 36vp)')
+      .constraintSize({ maxWidth: StoreLayout.sheetWidth })
+      .backgroundColor(this.colors().surface)
+      .borderRadius(StoreLayout.dialogRadius)
+      .clip(true)
+    }
+    .width('100%')
+    .height('100%')
+    .position({ x: 0, y: 0 })
   }
 
   @Builder
@@ -977,11 +1431,11 @@ struct Settings {
               Row({ space: 10 }) {
                 Text(lang.name)
                   .fontSize(15)
-                  .fontWeight(QmartI18n.currentChoice() === lang.tag ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(QmartI18n.currentChoice() === lang.tag ? this.accentColor : this.colors().text)
+                  .fontWeight(this.localeChoice === lang.tag ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.localeChoice === lang.tag ? this.accentColor : this.colors().text)
                   .layoutWeight(1)
 
-                if (QmartI18n.currentChoice() === lang.tag) {
+                if (this.localeChoice === lang.tag) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
                     .fontSize(16)
                     .fontColor([this.accentColor])
@@ -990,13 +1444,13 @@ struct Settings {
               .width('100%')
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               .backgroundColor(
-                QmartI18n.currentChoice() === lang.tag
+                this.localeChoice === lang.tag
                   ? (this.darkMode ? '#16233E' : '#EEF4FF')
                   : Color.Transparent
               )
               .borderRadius(12)
               .onClick(() => this.selectQmartLanguage(lang.tag))
-            }, (lang: QmartLanguageOption) => `lang-${lang.tag}`)
+            }, (lang: QmartLanguageOption) => `lang-${lang.tag}-${this.localeChoice === lang.tag ? 1 : 0}`)
           }
           .width('100%')
           .padding({ left: 12, right: 12, bottom: 16 })
@@ -1059,8 +1513,8 @@ struct Settings {
           Text(
             this.selfHasUpdate
               ? (this.locale.startsWith('zh')
-                ? '检测到 GitHub 已发布新版本，点击下方前往 GitHub Releases 页面查看（本版本不包含侧载安装器）。'
-                : 'A newer version is available on GitHub Releases.')
+                ? '检测到 Qmart Open Core 在 GitHub 发布了新版本，点击下方前往 GitHub Releases 页面查看。'
+                : 'A newer Qmart Open Core release is available on GitHub Releases.')
               : (this.locale.startsWith('zh')
                 ? '当前安装的 Qmart Open Core 已是最新版本。'
                 : 'Your Qmart Open Core build is up to date.')
@@ -1078,10 +1532,9 @@ struct Settings {
             fontSize: 14,
             customTint: this.accentColor,
             onTap: () => {
-              this.ctx().startAbility({
-                action: 'ohos.want.action.viewData',
-                uri: this.latestSelfInfo?.html_url || 'https://github.com/llnode/qmart-open-core/releases'
-              }).catch(() => {});
+              this.openExternalLegalUrl(
+                this.latestSelfInfo?.html_url || 'https://github.com/llnode/qmart-open-core/releases'
+              );
             }
           })
         }
@@ -1097,110 +1550,228 @@ struct Settings {
     .position({ x: 0, y: 0 })
   }
 
+  @Builder
+  private SettingsSectionsColumn() {
+    Column({ space: 20 }) {
+      // Section 1: 外观与交互 (Appearance — App Icon, Tab Height, Liquid Glass, Light Effect, Accent, Background)
+      Column({ space: 8 }) {
+        this.SectionLabel(QmartI18n.t('appearance', this.locale))
+        this.AppearanceGroup()
+      }.width('100%')
+
+      // Section 2: 语言与更新推送 (24 Languages + Explicit Opt-In Update Push)
+      Column({ space: 8 }) {
+        this.SectionLabel(QmartI18n.t('settings_section_lang_push', this.locale))
+        this.LanguageAndUpdatesGroup()
+      }.width('100%')
+
+      // Section 3: 存储空间 (Cache Management)
+      Column({ space: 8 }) {
+        this.SectionLabel(QmartI18n.t('settings_section_storage', this.locale))
+        this.StorageGroup()
+      }.width('100%')
+
+      // Section 4: 隐私、匿名统计与法律条款 (Always visible!)
+      Column({ space: 8 }) {
+        this.SectionLabel(QmartI18n.t('settings_section_privacy', this.locale))
+        this.PrivacyGroup()
+      }.width('100%')
+
+      // Section 5: 关于 Qmart Open Core & Self-Update Check
+      Column({ space: 8 }) {
+        this.SectionLabel(QmartI18n.t('about_qmart', this.locale))
+        this.AboutQmartGroup()
+      }.width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private EmbeddedLanguageCover() {
+    this.LanguagePickerModal()
+  }
+
+  @Builder
+  private EmbeddedPushCover() {
+    UpdatePushDialog({
+      onClose: () => {
+        this.updatePushOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  private EmbeddedServerUrlCover() {
+    this.ServerUrlModal()
+  }
+
+  @Builder
+  private EmbeddedLicensesCover() {
+    this.OpenSourceLicensesModal()
+  }
+
+  @Builder
+  private EmbeddedSelfUpdateCover() {
+    this.SelfUpdateModal()
+  }
+
   build() {
-    Stack({ alignContent: Alignment.Top }) {
-      AppThemeBackground()
+    if (this.embedded) {
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
+          this.SettingsSectionsColumn()
+        }
+        .width('100%')
 
-      Scroll() {
-        Column({ space: 20 }) {
-          // Section 1: 外观与交互 (Appearance — App Icon, Tab Height, Liquid Glass, Light Effect, Accent, Background)
-          Column({ space: 8 }) {
-            this.SectionLabel(QmartI18n.t('appearance', this.locale))
-            this.AppearanceGroup()
-          }.width('100%')
+        // Each bindContentCover MUST be attached to its own host node; chaining multiple
+        // bindContentCover calls on the same node overwrites all earlier covers in ArkUI.
+        Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+          .bindContentCover($$this.languagePickerOpen, this.EmbeddedLanguageCover(), {
+            modalTransition: ModalTransition.NONE,
+            backgroundColor: Color.Transparent
+          })
+        Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+          .bindContentCover($$this.updatePushOpen, this.EmbeddedPushCover(), {
+            modalTransition: ModalTransition.NONE,
+            backgroundColor: Color.Transparent
+          })
+        Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+          .bindContentCover($$this.serverUrlDialogOpen, this.EmbeddedServerUrlCover(), {
+            modalTransition: ModalTransition.NONE,
+            backgroundColor: Color.Transparent
+          })
+        Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+          .bindContentCover($$this.licensesDialogOpen, this.EmbeddedLicensesCover(), {
+            modalTransition: ModalTransition.NONE,
+            backgroundColor: Color.Transparent
+          })
+        Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+          .bindContentCover($$this.selfUpdateDialogOpen, this.EmbeddedSelfUpdateCover(), {
+            modalTransition: ModalTransition.NONE,
+            backgroundColor: Color.Transparent
+          })
+      }
+      .width('100%')
+    } else {
+      Stack({ alignContent: Alignment.Top }) {
+        AppThemeBackground()
 
-          // Section 2: 语言与推送更新 (24 Languages, WebPush, Installed App Update Check)
-          Column({ space: 8 }) {
-            this.SectionLabel(QmartI18n.t('settings_section_lang_push', this.locale))
-            this.LanguageAndUpdatesGroup()
-          }.width('100%')
+        Scroll() {
+          Column() {
+            this.SettingsSectionsColumn()
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: StoreLayout.frameMaxWidth(this.windowWidth) })
+          .padding({
+            left: StoreLayout.inset(this.windowWidth),
+            right: StoreLayout.inset(this.windowWidth),
+            top: this.statusInset + 70,
+            bottom: Math.max(32, this.navigationBottomInset + 20)
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Auto)
+        .edgeEffect(EdgeEffect.Spring)
+        .onDidScroll(() => ForegroundIdle.interaction())
 
-          // Section 3: 存储空间 (Cache Management)
-          Column({ space: 8 }) {
-            this.SectionLabel(QmartI18n.t('settings_section_storage', this.locale))
-            this.StorageGroup()
-          }.width('100%')
+        // Soft feathered status-bar gradient blur (NO opaque header bar!)
+        QmartStatusBarBlurOverlay({
+          statusBarInset: this.statusInset,
+          extraHeight: 48
+        })
 
-          // Section 4: 隐私、匿名统计与法律条款 (Always visible!)
-          Column({ space: 8 }) {
-            this.SectionLabel(QmartI18n.t('settings_section_privacy', this.locale))
-            this.PrivacyGroup()
-          }.width('100%')
-
-          // Section 5: 关于 Qmart & Self-Update Check
-          Column({ space: 8 }) {
-            this.SectionLabel(QmartI18n.t('about_qmart', this.locale))
-            this.AboutQmartGroup()
-          }.width('100%')
+        // Completely transparent Top Header with Liquid Glass back button
+        Row({ space: 12 }) {
+          QmartGlassButton({
+            symbol: $r('sys.symbol.chevron_left'),
+            liquidGlass: true,
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 20,
+            onTap: () => this.handleBackPress()
+          })
+          Text(QmartI18n.t('settings', this.locale))
+            .fontSize(22)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.colors().text)
+            .layoutWeight(1)
         }
         .width('100%')
         .constraintSize({ maxWidth: StoreLayout.frameMaxWidth(this.windowWidth) })
         .padding({
           left: StoreLayout.inset(this.windowWidth),
-          right: StoreLayout.inset(this.windowWidth),
-          top: this.statusInset + 70,
-          bottom: Math.max(32, this.navigationBottomInset + 20)
+          right: isQmartPc2in1Device() ? QMART_PC_DECOR_RIGHT_INSET : StoreLayout.inset(this.windowWidth),
+          top: this.statusInset + 8,
+          bottom: 8
         })
+        .backgroundColor(Color.Transparent)
+
+        if (this.languagePickerOpen) {
+          this.LanguagePickerModal()
+        }
+        if (this.updatePushOpen) {
+          UpdatePushDialog({
+            onClose: () => {
+              this.updatePushOpen = false;
+            }
+          })
+        }
+        if (this.serverUrlDialogOpen) {
+          this.ServerUrlModal()
+        }
+        if (this.licensesDialogOpen) {
+          this.OpenSourceLicensesModal()
+        }
+        if (this.selfUpdateDialogOpen) {
+          this.SelfUpdateModal()
+        }
       }
       .width('100%')
       .height('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .onDidScroll(() => ForegroundIdle.interaction())
-
-      // Soft feathered status-bar gradient blur (NO opaque header bar!)
-      QmartStatusBarBlurOverlay({
-        statusBarInset: this.statusInset,
-        extraHeight: 48
+      .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
+      .backgroundColor(this.colors().bg)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+        const h = Number(size.height);
+        if (h > 200 && Math.abs(h - this.viewportHeight) > 2) {
+          this.viewportHeight = h;
+        }
       })
+    }
+  }
+}
 
-      // Completely transparent Top Header with Liquid Glass back button
-      Row({ space: 12 }) {
-        QmartGlassButton({
-          symbol: $r('sys.symbol.chevron_left'),
-          fixedWidth: 40,
-          buttonHeight: 40,
-          iconSize: 20,
-          onTap: () => this.onBackPress()
-        })
-        Text(QmartI18n.t('settings', this.locale))
-          .fontSize(22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.colors().text)
-          .layoutWeight(1)
-      }
-      .width('100%')
-      .constraintSize({ maxWidth: StoreLayout.frameMaxWidth(this.windowWidth) })
-      .padding({
-        left: StoreLayout.inset(this.windowWidth),
-        right: StoreLayout.inset(this.windowWidth),
-        top: this.statusInset + 8,
-        bottom: 8
-      })
-      .backgroundColor(Color.Transparent)
-
-      if (this.pushDialogOpen) {
-        UpdatePushDialog({ onClose: () => { this.pushDialogOpen = false; } })
-      }
-      if (this.languagePickerOpen) {
-        this.LanguagePickerModal()
-      }
-      if (this.selfUpdateDialogOpen) {
-        this.SelfUpdateModal()
+@Entry
+@Component
+struct Settings {
+  build() {
+    Column() {
+      QmartPcShell({ activePage: 'settings' }) {
+        Column() {
+          QmartSettingsContent({ embedded: false })
+        }
+        .width('100%')
+        .height('100%')
       }
     }
     .width('100%')
     .height('100%')
-    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
-    .backgroundColor(this.colors().bg)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
-      const h = Number(size.height);
-      if (h > 200 && Math.abs(h - this.viewportHeight) > 2) {
-        this.viewportHeight = h;
-      }
-    })
+  }
+
+  onPageShow(): void {
+    settingsPageHooks.show?.();
+  }
+
+  onPageHide(): void {
+    settingsPageHooks.hide?.();
+  }
+
+  onBackPress(): boolean {
+    const handler = settingsPageHooks.back;
+    return handler ? handler() : false;
   }
 
   pageTransition() {

@@ -8,8 +8,198 @@ import { VerifiedShieldIcon } from './StoreShelves';
 const COVER_DECODE_WIDTH = 760;
 const COVER_DECODE_HEIGHT = 440;
 const EXPLORE_CARD_RADIUS = 22;
-const EXPLORE_CARD_BASE_BG = '#0A1224';
-const EXPLORE_DOCK_BG = '#F00A1224';
+
+export function safeAccentHex(raw?: string, fallback: string = '#172C53'): string {
+  const c = (raw ?? '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(c) && c.toLowerCase() !== '#ffffff') {
+    return c;
+  }
+  return fallback;
+}
+
+/**
+ * Computes a contrast-safe brand tonal hex from `accent_color` so white editorial
+ * headlines stay legible while preserving each card's brand hue (steel blue, velvet
+ * burgundy, emerald, ocean blue) instead of crushing covers into pitch-black #0A1224.
+ */
+export function resolveCardTonalHex(raw: string | undefined, darkMode: boolean, fallback: string = '#1E3A5F'): string {
+  const clean = safeAccentHex(raw, fallback).replace('#', '');
+  const r = parseInt(clean.substring(0, 2), 16);
+  const g = parseInt(clean.substring(2, 4), 16);
+  const b = parseInt(clean.substring(4, 6), 16);
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  const maxLuma = darkMode ? 52 : 76;
+  const minLuma = darkMode ? 24 : 38;
+  let nr = r;
+  let ng = g;
+  let nb = b;
+  if (luma > maxLuma && luma > 0) {
+    const scale = maxLuma / luma;
+    nr = Math.round(r * scale);
+    ng = Math.round(g * scale);
+    nb = Math.round(b * scale);
+  } else if (luma < minLuma) {
+    const lift = minLuma - luma;
+    nr = Math.round(r + lift * 0.72);
+    ng = Math.round(g + lift * 0.88);
+    nb = Math.round(b + lift * 1.15);
+  }
+  const toHex = (v: number): string => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0');
+  return `#${toHex(nr)}${toHex(ng)}${toHex(nb)}`;
+}
+
+export function withCardAlpha(hex6: string, alphaHex: string): string {
+  const clean = hex6.replace('#', '');
+  if (clean.length === 6) {
+    return `#${alphaHex}${clean}`;
+  }
+  return `#${alphaHex}1E3A5F`;
+}
+
+export function exploreDockBg(accent: string | undefined, darkMode: boolean, fallback: string = '#1E3A5F'): string {
+  return darkMode ? resolveCardTonalHex(accent, true, fallback) : '#FFFFFFFF';
+}
+
+export function exploreDockPrimaryInk(darkMode: boolean): ResourceColor {
+  return darkMode ? Color.White : '#18181B';
+}
+
+export function exploreDockSecondaryInk(darkMode: boolean): string {
+  return darkMode ? '#CCFFFFFF' : '#64748B';
+}
+
+export function exploreDockDividerColor(darkMode: boolean): string {
+  return darkMode ? '#24FFFFFF' : '#ECEEF2';
+}
+
+export function exploreCardRimColor(darkMode: boolean): string {
+  return darkMode ? '#1CFFFFFF' : '#18000000';
+}
+
+export function exploreStageBgStops(
+  accent: string | undefined,
+  darkMode: boolean,
+  fallback: string = '#1E3A5F'
+): Array<[ResourceColor, number]> {
+  const topHex = safeAccentHex(accent, fallback);
+  const tonalHex = resolveCardTonalHex(accent, darkMode, fallback);
+  return [[topHex, 0.0], [tonalHex, 1.0]];
+}
+
+export function exploreStageScrimStops(
+  accent: string | undefined,
+  darkMode: boolean,
+  fallback: string = '#1E3A5F'
+): Array<[ResourceColor, number]> {
+  const tonalHex = resolveCardTonalHex(accent, darkMode, fallback);
+  if (darkMode) {
+    return [
+      ['#00000000', 0.0],
+      [withCardAlpha(tonalHex, '12'), 0.36],
+      [withCardAlpha(tonalHex, '99'), 0.72],
+      [withCardAlpha(tonalHex, 'FF'), 1.0]
+    ];
+  }
+  return [
+    ['#00000000', 0.0],
+    [withCardAlpha(tonalHex, '0D'), 0.42],
+    [withCardAlpha(tonalHex, '85'), 0.76],
+    [withCardAlpha(tonalHex, 'CC'), 1.0]
+  ];
+}
+
+export function fullBleedExploreTonalHex(raw: string | undefined, darkMode: boolean, fallback: string = '#1E3A5F'): string {
+  const clean = safeAccentHex(raw, fallback).replace('#', '');
+  const r = parseInt(clean.substring(0, 2), 16);
+  const g = parseInt(clean.substring(2, 4), 16);
+  const b = parseInt(clean.substring(4, 6), 16);
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  const maxLuma = darkMode ? 44 : 60;
+  const minLuma = darkMode ? 20 : 34;
+  let nr = r;
+  let ng = g;
+  let nb = b;
+  if (luma > maxLuma && luma > 0) {
+    const scale = maxLuma / luma;
+    nr = Math.round(r * scale);
+    ng = Math.round(g * scale);
+    nb = Math.round(b * scale);
+  } else if (luma < minLuma) {
+    const lift = minLuma - luma;
+    nr = Math.round(r + lift * 0.72);
+    ng = Math.round(g + lift * 0.88);
+    nb = Math.round(b + lift * 1.15);
+  }
+  const toHex = (v: number): string => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0');
+  return `#${toHex(nr)}${toHex(ng)}${toHex(nb)}`;
+}
+
+export function fullBleedTitleScrimStops(
+  accent: string | undefined,
+  darkMode: boolean,
+  fallback: string = '#1E3A5F'
+): Array<[ResourceColor, number]> {
+  const tonalHex = fullBleedExploreTonalHex(accent, darkMode, fallback);
+  return darkMode
+    ? [
+        ['#00000000', 0.0],
+        [withCardAlpha(tonalHex, '78'), 0.48],
+        [withCardAlpha(tonalHex, 'CC'), 1.0]
+      ]
+    : [
+        ['#00000000', 0.0],
+        [withCardAlpha(tonalHex, '68'), 0.48],
+        [withCardAlpha(tonalHex, 'BF'), 1.0]
+      ];
+}
+
+export function fullBleedDockScrimStops(
+  accent: string | undefined,
+  darkMode: boolean,
+  fallback: string = '#1E3A5F'
+): Array<[ResourceColor, number]> {
+  const tonalHex = fullBleedExploreTonalHex(accent, darkMode, fallback);
+  return darkMode
+    ? [
+        [withCardAlpha(tonalHex, 'CC'), 0.0],
+        [withCardAlpha(tonalHex, 'E0'), 1.0]
+      ]
+    : [
+        [withCardAlpha(tonalHex, 'BF'), 0.0],
+        [withCardAlpha(tonalHex, 'D1'), 1.0]
+      ];
+}
+
+/**
+ * Single continuous gradient applied once to the outer bottom overlay container
+ * wrapping both title and app list — eliminates any horizontal join seam or divider.
+ */
+export function fullBleedUnifiedOverlayStops(
+  accent: string | undefined,
+  darkMode: boolean,
+  fallback: string = '#1E3A5F',
+  tallDock: boolean = false
+): Array<[ResourceColor, number]> {
+  const tonalHex = fullBleedExploreTonalHex(accent, darkMode, fallback);
+  const mid1 = tallDock ? 0.14 : 0.22;
+  const mid2 = tallDock ? 0.28 : 0.42;
+  const solid = tallDock ? 0.42 : 0.62;
+  return darkMode
+    ? [
+        ['#00000000', 0.0],
+        [withCardAlpha(tonalHex, '3B'), mid1],
+        [withCardAlpha(tonalHex, 'A8'), mid2],
+        [withCardAlpha(tonalHex, 'D1'), solid],
+        [withCardAlpha(tonalHex, 'E3'), 1.0]
+      ]
+    : [
+        ['#00000000', 0.0],
+        [withCardAlpha(tonalHex, '2E'), mid1],
+        [withCardAlpha(tonalHex, '94'), mid2],
+        [withCardAlpha(tonalHex, 'C2'), solid],
+        [withCardAlpha(tonalHex, 'D4'), 1.0]
+      ];
+}
 
 /**
  * Clean edge-to-edge rounded HarmonyOS app icon (NO square background box!).
@@ -63,7 +253,7 @@ export struct QmartAppIcon {
 }
 
 /**
- * Lightweight native HarmonyOS capsule CTA button ("安装" / "打开" / "更新") for scrolling lists & cards.
+ * Lightweight native HarmonyOS capsule CTA button ("AppGallery" / "AppTest" / "View") for scrolling lists & cards.
  * Intentionally avoids `Tabs` + `uiMaterial.ImmersiveMaterial` + live `backgroundBlurStyle` + `onAreaChange`
  * so 120Hz scrolling across dozens of rows incurs zero offscreen FBO blur passes or layout feedback loops.
  */
@@ -74,33 +264,38 @@ export struct AppGalleryPillButton {
   @Prop darkMode: boolean = false;
   @Prop filled: boolean = false;
   @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @StorageProp('qmartAccent') accentColor: string = '#0A59F7';
   onTap: () => void = () => {};
+
+  private safeAccent(): string {
+    return safeAccentHex(this.accentColor, '#0A59F7');
+  }
 
   private bgColor(): ResourceColor {
     if (this.filled) {
-      return '#0A59F7';
+      return this.safeAccent();
     }
     if (this.darkSurface) {
-      return '#660D1528';
+      return '#36FFFFFF';
     }
-    return this.darkMode ? '#272B36' : '#EBF2FF';
+    return this.darkMode ? '#272B36' : withCardAlpha(this.safeAccent(), '1A');
   }
 
   private fgColor(): ResourceColor {
     if (this.filled || this.darkSurface) {
       return Color.White;
     }
-    return this.darkMode ? '#60A5FA' : '#0A59F7';
+    return this.darkMode ? '#60A5FA' : this.safeAccent();
   }
 
   private rimColor(): ResourceColor {
     if (this.filled) {
-      return '#26FFFFFF';
+      return '#40FFFFFF';
     }
     if (this.darkSurface) {
-      return '#52FFFFFF';
+      return '#5CFFFFFF';
     }
-    return this.darkMode ? '#26FFFFFF' : '#240A59F7';
+    return this.darkMode ? '#26FFFFFF' : withCardAlpha(this.safeAccent(), '2B');
   }
 
   build() {
@@ -121,12 +316,19 @@ export struct AppGalleryPillButton {
   }
 }
 
-function safeAccentHex(raw?: string, fallback: string = '#172C53'): string {
-  const c = (raw ?? '').trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(c) && c.toLowerCase() !== '#ffffff') {
-    return c;
+function safeOpenCoreActionLabel(raw: string, locale: string): string {
+  const clean = (raw || '').trim();
+  const low = clean.toLowerCase();
+  if (
+    clean.length === 0 ||
+    clean === '安装' ||
+    clean === '安裝' ||
+    low === 'install' ||
+    low === 'get'
+  ) {
+    return QmartI18n.t('view', locale);
   }
-  return fallback;
+  return clean;
 }
 
 function isRealWideCover(url?: string): boolean {
@@ -165,6 +367,7 @@ function resolveCardCoverUrl(card: QmartExploreCard): string {
  */
 @Component
 export struct HeroStoryCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('windowWidth') windowWidth: number = 412;
@@ -191,24 +394,34 @@ export struct HeroStoryCard {
   }
 
   build() {
-    // Full-bleed continuous artwork extending 100% edge-to-edge behind the bottom app dock
+    // Full-bleed continuous studio artwork spanning 100% of card behind title + translucent brand-tinted app dock
     Stack({ alignContent: Alignment.BottomStart }) {
       Column()
         .width('100%')
         .height('100%')
         .linearGradient({
           angle: 145,
-          colors: [[safeAccentHex(this.card.accent_color, '#1E3A8A'), 0.0], [EXPLORE_CARD_BASE_BG, 0.74], [EXPLORE_CARD_BASE_BG, 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1E3A8A')
         })
 
       if (this.resolveCoverUrl().length > 0 && isRealWideCover(this.resolveCoverUrl())) {
-        Image(this.resolveCoverUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.resolveCoverUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.resolveCoverUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       } else if (this.card.apps.length > 0 && this.card.apps[0].icon_url) {
         Column() {
           QmartAppIcon({
@@ -226,16 +439,6 @@ export struct HeroStoryCard {
         .padding({ top: 52 })
       }
 
-      // Smooth seamless vertical atmospheric scrim melting to solid dock base at bottom corners
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#00000000', 0.0], ['#14000000', 0.36], ['#8A0A1224', 0.66], ['#FF0A1224', 0.84], ['#FF0A1224', 1.0]]
-        })
-
-      // Bottom-anchored title + flush bottom app dock sharing exact outer corner radius
       Column({ space: 0 }) {
         Column({ space: 4 }) {
           Text(this.card.title)
@@ -245,14 +448,11 @@ export struct HeroStoryCard {
             .lineHeight(28)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
         }
         .width('100%')
-        .padding({ left: 18, right: 18, bottom: 12 })
+        .padding({ left: 18, right: 18, top: 48, bottom: 10 })
         .alignItems(HorizontalAlign.Start)
-
-        Divider()
-          .strokeWidth(0.5)
-          .color('#26FFFFFF')
 
         if (this.card.apps.length >= 2) {
           Row({ space: 10 }) {
@@ -267,15 +467,12 @@ export struct HeroStoryCard {
                 })
               }
               .onClick(() => this.onOpenApp(app.slug))
-            }, (app: QmartAppSummary) => `hero-tray-${this.card.id}-${app.id}`)
+            }, (app: QmartAppSummary) => `hero-tray-${this.card.id}-${app.id}-${app.latest_version ?? ''}`)
           }
           .width('100%')
           .height(74)
           .justifyContent(FlexAlign.SpaceEvenly)
           .padding({ left: 14, right: 14 })
-          .backgroundColor(EXPLORE_DOCK_BG)
-          .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-          .clip(true)
         } else if (this.card.apps.length === 1) {
           Row({ space: 12 }) {
             QmartAppIcon({
@@ -294,7 +491,7 @@ export struct HeroStoryCard {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(this.card.apps[0].subtitle || this.card.apps[0].category)
                 .fontSize(12)
-                .fontColor('#CCFFFFFF')
+                .fontColor('#EBFFFFFF')
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
@@ -319,19 +516,16 @@ export struct HeroStoryCard {
           .width('100%')
           .height(74)
           .padding({ left: 16, right: 16 })
-          .backgroundColor(EXPLORE_DOCK_BG)
-          .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-          .clip(true)
         } else {
           Row() {
             Text(this.card.subtitle || QmartI18n.t('view_story', this.locale))
               .fontSize(13)
-              .fontColor('#D4E0F5')
+              .fontColor('#EBFFFFFF')
               .layoutWeight(1)
               .maxLines(1)
             if (this.card.action_label.length > 0) {
               AppGalleryPillButton({
-                label: this.card.action_label,
+                label: safeOpenCoreActionLabel(this.card.action_label, this.locale),
                 darkSurface: true,
                 darkMode: this.darkMode,
                 onTap: () => this.onAction(this.card.action_target)
@@ -341,26 +535,27 @@ export struct HeroStoryCard {
           .width('100%')
           .height(70)
           .padding({ left: 16, right: 16 })
-          .backgroundColor(EXPLORE_DOCK_BG)
-          .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-          .clip(true)
         }
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#1E3A8A', false)
+      })
 
       // Non-insetting crisp hairline rim overlay matching outer card corner radius
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.stageHeight() + 76)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E3A8A'))
     .onClick(() => {
       this.onOpenStory(this.card);
     })
@@ -373,6 +568,7 @@ export struct HeroStoryCard {
  */
 @Component
 export struct SpotlightAppCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('windowWidth') windowWidth: number = 412;
@@ -403,24 +599,34 @@ export struct SpotlightAppCard {
   }
 
   build() {
-    // Full-bleed continuous artwork extending 100% behind the translucent bottom app bar!
+    // Full-bleed continuous studio artwork behind headline + translucent brand-tinted app dock
     Stack({ alignContent: Alignment.BottomStart }) {
       Column()
         .width('100%')
         .height('100%')
         .linearGradient({
           angle: 140,
-          colors: [[safeAccentHex(this.card.accent_color, '#2B3266'), 0.0], [EXPLORE_CARD_BASE_BG, 0.74], [EXPLORE_CARD_BASE_BG, 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#2B3266')
         })
 
       if (this.backdropUrl().length > 0 && isRealWideCover(this.backdropUrl())) {
-        Image(this.backdropUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.backdropUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.backdropUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       } else if (this.primaryApp()) {
         Column() {
           QmartAppIcon({
@@ -438,28 +644,20 @@ export struct SpotlightAppCard {
         .padding({ top: 52 })
       }
 
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#00000000', 0.0], ['#14000000', 0.36], ['#8A0A1224', 0.66], ['#FF0A1224', 0.84], ['#FF0A1224', 1.0]]
-        })
-
       Column({ space: 0 }) {
-        Text(this.card.title || (this.primaryApp()?.name ?? QmartI18n.t('edit_pick', this.locale)))
-          .fontSize(this.isWide() ? 22 : 20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color.White)
-          .lineHeight(28)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: 18, right: 18, bottom: 12 })
-          .width('100%')
-
-        Divider()
-          .strokeWidth(0.5)
-          .color('#26FFFFFF')
+        Column() {
+          Text(this.card.title || (this.primaryApp()?.name ?? QmartI18n.t('edit_pick', this.locale)))
+            .fontSize(this.isWide() ? 22 : 20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .lineHeight(28)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
+            .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 48, bottom: 10 })
 
         Row({ space: 12 }) {
           if (this.primaryApp()) {
@@ -480,7 +678,7 @@ export struct SpotlightAppCard {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.primaryApp()?.subtitle || this.card.subtitle || this.primaryApp()?.category || '')
               .fontSize(12)
-              .fontColor('#CCFFFFFF')
+              .fontColor('#EBFFFFFF')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
@@ -511,24 +709,25 @@ export struct SpotlightAppCard {
         .width('100%')
         .height(74)
         .padding({ left: 16, right: 16 })
-        .backgroundColor(EXPLORE_DOCK_BG)
-        .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-        .clip(true)
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#2B3266', false)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.stageHeight() + 76)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#2B3266'))
     .onClick(() => {
       this.onOpenStory(this.card);
     })
@@ -540,6 +739,7 @@ export struct SpotlightAppCard {
  */
 @Component
 export struct AppListShelfCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @Prop fixedHeight: number = 0;
   @StorageProp('darkMode') darkMode: boolean = false;
@@ -558,26 +758,28 @@ export struct AppListShelfCard {
         .height('100%')
         .linearGradient({
           angle: 145,
-          colors: [[safeAccentHex(this.card.accent_color, '#1E293B'), 0.0], ['#0B1120', 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1E293B')
         })
 
       if (this.coverUrl().length > 0) {
-        Image(this.coverUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       }
-
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#08000000', 0.0], ['#24081020', 0.30], ['#A60A1224', 0.58], ['#FF0A1224', 0.80], ['#FF0A1224', 1.0]]
-        })
 
       Column({ space: 0 }) {
         Row({ space: 8 }) {
@@ -588,102 +790,91 @@ export struct AppListShelfCard {
             .lineHeight(27)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
             .layoutWeight(1)
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(17)
-            .fontColor(['#CCFFFFFF'])
+            .fontColor(['#E6FFFFFF'])
         }
         .width('100%')
-        .padding({ left: 18, right: 18, bottom: 12 })
+        .padding({ left: 18, right: 18, top: 48, bottom: 8 })
 
         if (this.card.apps.length > 0) {
-          Divider()
-            .strokeWidth(0.5)
-            .color('#26FFFFFF')
-
           Column({ space: 0 }) {
-            ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary, idx: number) => {
-              Column() {
-                Row({ space: 12 }) {
-                  QmartAppIcon({
-                    iconUrl: app.icon_url ?? '',
-                    fallbackText: app.name,
-                    iconSize: 46,
-                    iconRadius: 12
-                  })
-                  Column({ space: 2 }) {
-                    Row({ space: 0 }) {
-                      Text(app.name)
-                        .fontSize(15)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Color.White)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ maxWidth: '84%' })
-                      if (app.is_claimed) {
-                        VerifiedShieldIcon({ iconSize: 13 })
-                      }
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-                    Text(app.subtitle || `${app.category}${app.latest_version ? ' · v' + app.latest_version : ''}`)
-                      .fontSize(12)
-                      .fontColor('#CCFFFFFF')
+            ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary) => {
+              Row({ space: 12 }) {
+                QmartAppIcon({
+                  iconUrl: app.icon_url ?? '',
+                  fallbackText: app.name,
+                  iconSize: 46,
+                  iconRadius: 12,
+                  showContour: false
+                })
+                Column({ space: 2 }) {
+                  Row({ space: 0 }) {
+                    Text(app.name)
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Color.White)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-
-                  AppGalleryPillButton({
-                    label: OpenCoreStoreActions.pillLabel(app, this.locale),
-                    darkSurface: true,
-                    darkMode: this.darkMode,
-                    onTap: () => {
-                      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                      if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
-                        OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
-                      } else {
-                        this.onOpenApp(app.slug);
-                      }
+                      .constraintSize({ maxWidth: '84%' })
+                    if (app.is_claimed) {
+                      VerifiedShieldIcon({ iconSize: 13, onDarkSurface: true })
                     }
-                  })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                  Text(app.subtitle || `${app.category}${app.latest_version ? ' · v' + app.latest_version : ''}`)
+                    .fontSize(12)
+                    .fontColor('#EBFFFFFF')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
-                .width('100%')
-                .padding({ top: 9, bottom: 9 })
-                .onClick(() => this.onOpenApp(app.slug))
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
 
-                if (idx < Math.min(this.card.apps.length, 3) - 1) {
-                  Divider()
-                    .strokeWidth(0.5)
-                    .color('#22FFFFFF')
-                    .margin({ left: 58 })
-                }
+                AppGalleryPillButton({
+                  label: OpenCoreStoreActions.pillLabel(app, this.locale),
+                  darkSurface: true,
+                  darkMode: this.darkMode,
+                  onTap: () => {
+                    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+                    if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+                      OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
+                    } else {
+                      this.onOpenApp(app.slug);
+                    }
+                  }
+                })
               }
               .width('100%')
-            }, (app: QmartAppSummary) => `shelf-${this.card.id}-${app.id}`)
+              .padding({ top: 9, bottom: 9 })
+              .onClick(() => this.onOpenApp(app.slug))
+            }, (app: QmartAppSummary) => `shelf-${this.card.id}-${app.id}-${app.latest_version ?? ''}-${app.appgallery_url ?? ''}-${app.apptest_url ?? ''}`)
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 6, bottom: 8 })
-          .backgroundColor(EXPLORE_DOCK_BG)
-          .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-          .clip(true)
+          .padding({ left: 16, right: 16, top: 4, bottom: 10 })
         }
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#1E293B', this.card.apps.length >= 2)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.fixedHeight > 0 ? this.fixedHeight : 410)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E293B'))
     .onClick(() => this.onOpenStory(this.card))
   }
 }
@@ -693,6 +884,7 @@ export struct AppListShelfCard {
  */
 @Component
 export struct CollectionGridCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @Prop fixedHeight: number = 0;
   @StorageProp('darkMode') darkMode: boolean = false;
@@ -705,124 +897,118 @@ export struct CollectionGridCard {
   }
 
   build() {
-    // Full-bleed continuous artwork extending behind BOTH the title and the bottom app list!
     Stack({ alignContent: Alignment.BottomStart }) {
       Column()
         .width('100%')
         .height('100%')
         .linearGradient({
           angle: 145,
-          colors: [[safeAccentHex(this.card.accent_color, '#1E293B'), 0.0], ['#0B1120', 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1E293B')
         })
 
       if (this.coverUrl().length > 0) {
-        Image(this.coverUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       }
 
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#08000000', 0.0], ['#24081020', 0.34], ['#990A1224', 0.60], ['#FF0A1224', 0.80], ['#FF0A1224', 1.0]]
-        })
-
       Column({ space: 0 }) {
-        Text(this.card.title)
-          .fontSize(21)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color.White)
-          .lineHeight(27)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: 18, right: 18, bottom: 12 })
-          .width('100%')
+        Column() {
+          Text(this.card.title)
+            .fontSize(21)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .lineHeight(27)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
+            .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 48, bottom: 8 })
 
         if (this.card.apps.length > 0) {
-          Divider()
-            .strokeWidth(0.5)
-            .color('#26FFFFFF')
-
           Column({ space: 0 }) {
-            ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary, idx: number) => {
-              Column() {
-                Row({ space: 12 }) {
-                  QmartAppIcon({
-                    iconUrl: app.icon_url ?? '',
-                    fallbackText: app.name,
-                    iconSize: 46,
-                    iconRadius: 12
-                  })
-                  Column({ space: 2 }) {
-                    Text(app.name)
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Color.White)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(app.subtitle || app.category)
-                      .fontSize(12)
-                      .fontColor('#CCFFFFFF')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
+            ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary) => {
+              Row({ space: 12 }) {
+                QmartAppIcon({
+                  iconUrl: app.icon_url ?? '',
+                  fallbackText: app.name,
+                  iconSize: 46,
+                  iconRadius: 12,
+                  showContour: false
+                })
+                Column({ space: 2 }) {
+                  Text(app.name)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Color.White)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(app.subtitle || app.category)
+                    .fontSize(12)
+                    .fontColor('#EBFFFFFF')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
 
-                  AppGalleryPillButton({
-                    label: OpenCoreStoreActions.pillLabel(app, this.locale),
-                    darkSurface: true,
-                    darkMode: this.darkMode,
-                    onTap: () => {
-                      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                      if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
-                        OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
-                      } else {
-                        this.onOpenApp(app.slug);
-                      }
+                AppGalleryPillButton({
+                  label: OpenCoreStoreActions.pillLabel(app, this.locale),
+                  darkSurface: true,
+                  darkMode: this.darkMode,
+                  onTap: () => {
+                    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+                    if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+                      OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
+                    } else {
+                      this.onOpenApp(app.slug);
                     }
-                  })
-                }
-                .width('100%')
-                .padding({ top: 9, bottom: 9 })
-                .onClick(() => this.onOpenApp(app.slug))
-
-                if (idx < Math.min(this.card.apps.length, 3) - 1) {
-                  Divider()
-                    .strokeWidth(0.5)
-                    .color('#22FFFFFF')
-                    .margin({ left: 58 })
-                }
+                  }
+                })
               }
-            }, (app: QmartAppSummary) => `grid-${this.card.id}-${app.id}`)
+              .width('100%')
+              .padding({ top: 9, bottom: 9 })
+              .onClick(() => this.onOpenApp(app.slug))
+            }, (app: QmartAppSummary) => `grid-${this.card.id}-${app.id}-${app.latest_version ?? ''}-${app.appgallery_url ?? ''}-${app.apptest_url ?? ''}`)
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 6, bottom: 8 })
-          .backgroundColor(EXPLORE_DOCK_BG)
-          .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-          .clip(true)
+          .padding({ left: 16, right: 16, top: 4, bottom: 10 })
         }
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#1E293B', this.card.apps.length >= 2)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.fixedHeight > 0 ? this.fixedHeight : 410)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E293B'))
     .onClick(() => this.onOpenStory(this.card))
   }
 }
@@ -833,6 +1019,7 @@ export struct CollectionGridCard {
  */
 @Component
 export struct HorizontalCarouselCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('windowWidth') windowWidth: number = 412;
@@ -858,7 +1045,8 @@ export struct HorizontalCarouselCard {
         iconUrl: app.icon_url ?? '',
         fallbackText: app.name,
         iconSize: 44,
-        iconRadius: 11
+        iconRadius: 11,
+        showContour: false
       })
       Column({ space: 2 }) {
         Text(app.name)
@@ -869,7 +1057,7 @@ export struct HorizontalCarouselCard {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(app.subtitle || app.category)
           .fontSize(11.5)
-          .fontColor('#CCFFFFFF')
+          .fontColor('#EBFFFFFF')
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -877,18 +1065,18 @@ export struct HorizontalCarouselCard {
       .alignItems(HorizontalAlign.Start)
 
       AppGalleryPillButton({
-                    label: OpenCoreStoreActions.pillLabel(app, this.locale),
-                    darkSurface: true,
-                    darkMode: this.darkMode,
-                    onTap: () => {
-                      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                      if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
-                        OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
-                      } else {
-                        this.onOpenApp(app.slug);
-                      }
-                    }
-                  })
+        label: OpenCoreStoreActions.pillLabel(app, this.locale),
+        darkSurface: true,
+        darkMode: this.darkMode,
+        onTap: () => {
+          const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+          if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+            OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
+          } else {
+            this.onOpenApp(app.slug);
+          }
+        }
+      })
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -902,26 +1090,28 @@ export struct HorizontalCarouselCard {
         .height('100%')
         .linearGradient({
           angle: 145,
-          colors: [[safeAccentHex(this.card.accent_color, '#1E3A8A'), 0.0], ['#0B1222', 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1E3A8A')
         })
 
       if (this.coverUrl().length > 0) {
-        Image(this.coverUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       }
-
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#08000000', 0.0], ['#20081020', 0.34], ['#990A1224', 0.64], ['#FF0A1224', 0.82], ['#FF0A1224', 1.0]]
-        })
 
       Column({ space: 0 }) {
         Row({ space: 10 }) {
@@ -933,10 +1123,11 @@ export struct HorizontalCarouselCard {
               .lineHeight(29)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
             if (this.card.subtitle && this.card.subtitle.length > 0) {
               Text(this.card.subtitle)
                 .fontSize(13)
-                .fontColor('#D4E0F5')
+                .fontColor('#EBF2FF')
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
@@ -946,77 +1137,52 @@ export struct HorizontalCarouselCard {
 
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(18)
-            .fontColor(['#CCFFFFFF'])
+            .fontColor(['#E6FFFFFF'])
         }
         .width('100%')
-        .padding({ left: 20, right: 20, bottom: 14 })
+        .padding({ left: 20, right: 20, top: 48, bottom: 10 })
 
         if (this.card.apps.length > 0) {
-          Divider()
-            .strokeWidth(0.5)
-            .color('#26FFFFFF')
-
           if (this.isWide()) {
             Row({ space: 0 }) {
-              ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary, idx: number) => {
-                Row({ space: 0 }) {
-                  if (idx > 0) {
-                    Column()
-                      .width(0.5)
-                      .height(42)
-                      .backgroundColor('#26FFFFFF')
-                  }
-                  Column() {
-                    this.FramelessAppColumn(app)
-                  }
-                  .layoutWeight(1)
-                }
-                .layoutWeight(1)
-                .alignItems(VerticalAlign.Center)
-              }, (app: QmartAppSummary) => `rail-wide-${this.card.id}-${app.id}`)
-            }
-            .width('100%')
-            .padding({ left: 6, right: 6, top: 6, bottom: 6 })
-            .backgroundColor(EXPLORE_DOCK_BG)
-            .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-            .clip(true)
-          } else {
-            Column({ space: 0 }) {
-              ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary, idx: number) => {
+              ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary) => {
                 Column() {
                   this.FramelessAppColumn(app)
-                  if (idx < Math.min(this.card.apps.length, 3) - 1) {
-                    Divider()
-                      .strokeWidth(0.5)
-                      .color('#22FFFFFF')
-                      .margin({ left: 68, right: 14 })
-                  }
                 }
-                .width('100%')
-              }, (app: QmartAppSummary) => `rail-phone-${this.card.id}-${app.id}`)
+                .layoutWeight(1)
+              }, (app: QmartAppSummary) => `rail-wide-${this.card.id}-${app.id}-${app.latest_version ?? ''}-${app.appgallery_url ?? ''}-${app.apptest_url ?? ''}`)
             }
             .width('100%')
-            .padding({ top: 4, bottom: 6 })
-            .backgroundColor(EXPLORE_DOCK_BG)
-            .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-            .clip(true)
+            .padding({ left: 6, right: 6, top: 4, bottom: 8 })
+          } else {
+            Column({ space: 0 }) {
+              ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary) => {
+                this.FramelessAppColumn(app)
+              }, (app: QmartAppSummary) => `rail-phone-${this.card.id}-${app.id}-${app.latest_version ?? ''}-${app.appgallery_url ?? ''}-${app.apptest_url ?? ''}`)
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 8 })
           }
         }
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#1E3A8A', !this.isWide() && this.card.apps.length >= 2)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.isWide() ? 336 : 410)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E3A8A'))
     .onClick(() => this.onOpenStory(this.card))
   }
 }
@@ -1026,6 +1192,7 @@ export struct HorizontalCarouselCard {
  */
 @Component
 export struct RankChartCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @Prop fixedHeight: number = 0;
   @StorageProp('darkMode') darkMode: boolean = false;
@@ -1043,12 +1210,12 @@ export struct RankChartCard {
       return '#FBBF24';
     }
     if (idx === 1) {
-      return '#E2E8F0';
+      return '#F1F5F9';
     }
     if (idx === 2) {
       return '#F59E0B';
     }
-    return '#CBD5E1';
+    return '#E2E8F0';
   }
 
   build() {
@@ -1058,26 +1225,28 @@ export struct RankChartCard {
         .height('100%')
         .linearGradient({
           angle: 145,
-          colors: [[safeAccentHex(this.card.accent_color, '#1E293B'), 0.0], ['#0B1120', 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1E293B')
         })
 
       if (this.coverUrl().length > 0) {
-        Image(this.coverUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       }
-
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#08000000', 0.0], ['#24081020', 0.30], ['#A60A1224', 0.58], ['#FF0A1224', 0.80], ['#FF0A1224', 1.0]]
-        })
 
       Column({ space: 0 }) {
         Row({ space: 8 }) {
@@ -1088,103 +1257,89 @@ export struct RankChartCard {
             .lineHeight(27)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
             .layoutWeight(1)
 
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(17)
-            .fontColor(['#CCFFFFFF'])
+            .fontColor(['#E6FFFFFF'])
         }
         .width('100%')
-        .padding({ left: 18, right: 18, bottom: 12 })
-
-        Divider()
-          .strokeWidth(0.5)
-          .color('#26FFFFFF')
+        .padding({ left: 18, right: 18, top: 48, bottom: 8 })
 
         Column({ space: 0 }) {
           ForEach(this.card.apps.slice(0, 3), (app: QmartAppSummary, idx: number) => {
-            Column() {
-              Row({ space: 10 }) {
-                Text(String(idx + 1))
-                  .width(20)
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.rankColor(idx))
-                  .textAlign(TextAlign.Center)
+            Row({ space: 10 }) {
+              Text(String(idx + 1))
+                .width(20)
+                .fontSize(16)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.rankColor(idx))
+                .textAlign(TextAlign.Center)
 
-                QmartAppIcon({
-                  iconUrl: app.icon_url ?? '',
-                  fallbackText: app.name,
-                  iconSize: 46,
-                  iconRadius: 12
-                })
+              QmartAppIcon({
+                iconUrl: app.icon_url ?? '',
+                fallbackText: app.name,
+                iconSize: 46,
+                iconRadius: 12,
+                showContour: false
+              })
 
-                Column({ space: 2 }) {
-                  Text(app.name)
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Color.White)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(QmartI18n.tf('explore_card_meta', {
-                    'cat': QmartI18n.tCategory(app.category, this.locale),
-                    'count': String(app.download_count)
-                  }, this.locale))
-                    .fontSize(12)
-                    .fontColor('#CCFFFFFF')
-                    .maxLines(1)
+              Column({ space: 2 }) {
+                Text(app.name)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Color.White)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(`★ ${(app.composite_rating ?? 4.0).toFixed(1)} · ${QmartI18n.tCategory(app.category, this.locale)}`)
+                  .fontSize(12)
+                  .fontColor('#EBFFFFFF')
+                  .maxLines(1)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              AppGalleryPillButton({
+                label: OpenCoreStoreActions.pillLabel(app, this.locale),
+                darkSurface: true,
+                darkMode: this.darkMode,
+                onTap: () => {
+                  const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+                  if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+                    OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
+                  } else {
+                    this.onOpenApp(app.slug);
+                  }
                 }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-
-                AppGalleryPillButton({
-                    label: OpenCoreStoreActions.pillLabel(app, this.locale),
-                    darkSurface: true,
-                    darkMode: this.darkMode,
-                    onTap: () => {
-                      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                      if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
-                        OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
-                      } else {
-                        this.onOpenApp(app.slug);
-                      }
-                    }
-                  })
-              }
-              .width('100%')
-              .padding({ top: 9, bottom: 9 })
-              .onClick(() => this.onOpenApp(app.slug))
-
-              if (idx < Math.min(this.card.apps.length, 3) - 1) {
-                Divider()
-                  .strokeWidth(0.5)
-                  .color('#22FFFFFF')
-                  .margin({ left: 84 })
-              }
+              })
             }
             .width('100%')
-          }, (app: QmartAppSummary) => `rank-${this.card.id}-${app.id}`)
+            .padding({ top: 9, bottom: 9 })
+            .onClick(() => this.onOpenApp(app.slug))
+          }, (app: QmartAppSummary) => `rank-${this.card.id}-${app.id}-${app.latest_version ?? ''}-${app.composite_rating ?? 0}-${app.appgallery_url ?? ''}-${app.apptest_url ?? ''}`)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 6, bottom: 8 })
-        .backgroundColor(EXPLORE_DOCK_BG)
-        .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-        .clip(true)
+        .padding({ left: 16, right: 16, top: 4, bottom: 10 })
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#1E293B', this.card.apps.length >= 2)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.fixedHeight > 0 ? this.fixedHeight : 410)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E293B'))
     .onClick(() => this.onOpenStory(this.card))
   }
 }
@@ -1194,28 +1349,40 @@ export struct RankChartCard {
  */
 @Component
 export struct EditorialBannerCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @StorageProp('darkMode') darkMode: boolean = false;
+  @StorageProp('qmartLocale') locale: string = 'zh-Hans';
   onOpenStory: (card: QmartExploreCard) => void = () => {};
   onAction: (target: string) => void = () => {};
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
       if (resolveCardCoverUrl(this.card).length > 0) {
-        Image(resolveCardCoverUrl(this.card))
-          .width('100%')
-          .height(148)
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(resolveCardCoverUrl(this.card))
+            .width('100%')
+            .height(148)
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(resolveCardCoverUrl(this.card))
+            .width('100%')
+            .height(148)
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       } else {
         Column()
           .width('100%')
           .height(148)
           .linearGradient({
             angle: 135,
-            colors: [['#0A59F7', 0.0], ['#1D4ED8', 0.55], ['#1E293B', 1.0]]
+            colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1D4ED8')
           })
       }
 
@@ -1224,7 +1391,17 @@ export struct EditorialBannerCard {
         .height(148)
         .linearGradient({
           angle: 90,
-          colors: [['#E60B1224', 0.0], ['#B80B1224', 0.55], ['#380B1224', 1.0]]
+          colors: this.darkMode
+            ? [
+                [withCardAlpha(resolveCardTonalHex(this.card.accent_color, true, '#1D4ED8'), 'E0'), 0.0],
+                [withCardAlpha(resolveCardTonalHex(this.card.accent_color, true, '#1D4ED8'), 'A6'), 0.55],
+                [withCardAlpha(resolveCardTonalHex(this.card.accent_color, true, '#1D4ED8'), '2E'), 1.0]
+              ]
+            : [
+                [withCardAlpha(resolveCardTonalHex(this.card.accent_color, false, '#1D4ED8'), 'CC'), 0.0],
+                [withCardAlpha(resolveCardTonalHex(this.card.accent_color, false, '#1D4ED8'), '8A'), 0.52],
+                [withCardAlpha(resolveCardTonalHex(this.card.accent_color, false, '#1D4ED8'), '18'), 1.0]
+              ]
         })
 
       Row({ space: 14 }) {
@@ -1238,7 +1415,7 @@ export struct EditorialBannerCard {
             Text(this.card.subtitle)
               .fontSize(13)
               .lineHeight(18)
-              .fontColor('#CBD5E1')
+              .fontColor('#E2ECFF')
               .maxLines(2)
           }
         }
@@ -1247,7 +1424,7 @@ export struct EditorialBannerCard {
 
         if (this.card.action_label.length > 0) {
           AppGalleryPillButton({
-            label: this.card.action_label,
+            label: safeOpenCoreActionLabel(this.card.action_label, this.locale),
             darkSurface: true,
             darkMode: this.darkMode,
             onTap: () => this.onAction(this.card.action_target)
@@ -1261,14 +1438,14 @@ export struct EditorialBannerCard {
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(148)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(resolveCardTonalHex(this.card.accent_color, this.darkMode, '#1D4ED8'))
     .onClick(() => {
       this.onOpenStory(this.card);
     })
@@ -1280,6 +1457,7 @@ export struct EditorialBannerCard {
  */
 @Component
 export struct HeroMultiDockCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('windowWidth') windowWidth: number = 412;
@@ -1301,48 +1479,49 @@ export struct HeroMultiDockCard {
   }
 
   build() {
-    // Full-bleed continuous artwork extending 100% behind the 5-icon frosted bottom dock!
     Stack({ alignContent: Alignment.BottomStart }) {
       if (resolveCardCoverUrl(this.card).length > 0) {
-        Image(resolveCardCoverUrl(this.card))
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(resolveCardCoverUrl(this.card))
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(resolveCardCoverUrl(this.card))
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       } else {
         Column()
           .width('100%')
           .height('100%')
           .linearGradient({
             angle: 135,
-            colors: [['#2563EB', 0.0], ['#1D4ED8', 0.55], ['#0F172A', 1.0]]
+            colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#2563EB')
           })
       }
 
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#00000000', 0.0], ['#12000000', 0.36], ['#8A0A1224', 0.66], ['#FF0A1224', 0.84], ['#FF0A1224', 1.0]]
-        })
-
       Column({ space: 0 }) {
-        Text(this.card.title)
-          .fontSize(this.isWide() ? 22 : 21)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color.White)
-          .lineHeight(28)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: 18, right: 18, bottom: 12 })
-          .width('100%')
-
-        Divider()
-          .strokeWidth(0.5)
-          .color('#26FFFFFF')
+        Column() {
+          Text(this.card.title)
+            .fontSize(this.isWide() ? 22 : 21)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .lineHeight(28)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
+            .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 48, bottom: 10 })
 
         Row({ space: 10 }) {
           ForEach(this.card.apps.slice(0, 5), (app: QmartAppSummary) => {
@@ -1356,36 +1535,37 @@ export struct HeroMultiDockCard {
               })
               Text(app.name)
                 .fontSize(10)
-                .fontColor('#E2ECFF')
+                .fontColor('#F5F7FA')
                 .maxLines(1)
                 .width(54)
                 .textAlign(TextAlign.Center)
             }
             .onClick(() => this.onOpenApp(app.slug))
-          }, (app: QmartAppSummary) => `multidock-${this.card.id}-${app.id}`)
+          }, (app: QmartAppSummary) => `multidock-${this.card.id}-${app.id}-${app.latest_version ?? ''}`)
         }
         .width('100%')
         .height(76)
         .justifyContent(FlexAlign.SpaceEvenly)
         .padding({ left: 12, right: 12 })
-        .backgroundColor(EXPLORE_DOCK_BG)
-        .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-        .clip(true)
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#2563EB', false)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.stageHeight() + 76)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#2563EB'))
     .onClick(() => {
       this.onOpenStory(this.card);
     })
@@ -1397,6 +1577,7 @@ export struct HeroMultiDockCard {
  */
 @Component
 export struct ScreenshotShowcaseCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('windowWidth') windowWidth: number = 412;
@@ -1425,26 +1606,28 @@ export struct ScreenshotShowcaseCard {
         .height('100%')
         .linearGradient({
           angle: 145,
-          colors: [[safeAccentHex(this.card.accent_color, '#1E293B'), 0.0], ['#0B1120', 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1E293B')
         })
 
       if (this.coverUrl().length > 0) {
-        Image(this.coverUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       }
-
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#06000000', 0.0], ['#1C081020', 0.36], ['#8A0A1224', 0.66], ['#FF0A1224', 0.84], ['#FF0A1224', 1.0]]
-        })
 
       Column({ space: 0 }) {
         Column({ space: 4 }) {
@@ -1455,29 +1638,27 @@ export struct ScreenshotShowcaseCard {
             .lineHeight(28)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
           if (this.card.subtitle && this.card.subtitle.length > 0) {
             Text(this.card.subtitle)
               .fontSize(13)
-              .fontColor('#D4E0F5')
+              .fontColor('#EBF2FF')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
         }
         .width('100%')
-        .padding({ left: 20, right: 20, bottom: 14 })
+        .padding({ left: 20, right: 20, top: 48, bottom: 10 })
         .alignItems(HorizontalAlign.Start)
 
         if (this.primary()) {
-          Divider()
-            .strokeWidth(0.5)
-            .color('#26FFFFFF')
-
           Row({ space: 12 }) {
             QmartAppIcon({
               iconUrl: this.primary()!.icon_url ?? '',
               fallbackText: this.primary()!.name,
               iconSize: 46,
-              iconRadius: 12
+              iconRadius: 12,
+              showContour: false
             })
             Column({ space: 2 }) {
               Text(this.primary()!.name)
@@ -1488,7 +1669,7 @@ export struct ScreenshotShowcaseCard {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(this.primary()!.subtitle || this.primary()!.category)
                 .fontSize(12)
-                .fontColor('#CCFFFFFF')
+                .fontColor('#EBFFFFFF')
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
@@ -1514,26 +1695,27 @@ export struct ScreenshotShowcaseCard {
           .width('100%')
           .height(74)
           .padding({ left: 18, right: 18 })
-          .backgroundColor(EXPLORE_DOCK_BG)
-          .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-          .clip(true)
           .onClick(() => this.onOpenApp(this.primary()!.slug))
         }
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#1E293B', false)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.isWide() ? 344 : 318)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E293B'))
     .onClick(() => this.onOpenStory(this.card))
   }
 }
@@ -1544,6 +1726,7 @@ export struct ScreenshotShowcaseCard {
  */
 @Component
 export struct TwoColumnPairCard {
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @Prop card: QmartExploreCard;
   @Prop fixedHeight: number = 0;
   @StorageProp('darkMode') darkMode: boolean = false;
@@ -1562,26 +1745,28 @@ export struct TwoColumnPairCard {
         .height('100%')
         .linearGradient({
           angle: 145,
-          colors: [[safeAccentHex(this.card.accent_color, '#14357A'), 0.0], ['#0B1736', 1.0]]
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#14357A')
         })
 
       if (this.coverUrl().length > 0) {
-        Image(this.coverUrl())
-          .width('100%')
-          .height('100%')
-          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
-          .syncLoad(false)
-          .autoResize(true)
-          .objectFit(ImageFit.Cover)
+        if (this.fullHdImages) {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .syncLoad(false)
+            .autoResize(false)
+            .interpolation(ImageInterpolation.Medium)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Image(this.coverUrl())
+            .width('100%')
+            .height('100%')
+            .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+            .syncLoad(false)
+            .autoResize(true)
+            .objectFit(ImageFit.Cover)
+        }
       }
-
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#08000000', 0.0], ['#24081020', 0.34], ['#9E0A1224', 0.60], ['#FF0A1224', 0.80], ['#FF0A1224', 1.0]]
-        })
 
       Column({ space: 0 }) {
         Row({ space: 8 }) {
@@ -1592,101 +1777,529 @@ export struct TwoColumnPairCard {
             .lineHeight(27)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#45000000', offsetX: 0, offsetY: 1 })
             .layoutWeight(1)
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(17)
-            .fontColor(['#CCFFFFFF'])
+            .fontColor(['#E6FFFFFF'])
         }
         .width('100%')
-        .padding({ left: 18, right: 18, bottom: 12 })
+        .padding({ left: 18, right: 18, top: 48, bottom: 8 })
 
         if (this.card.apps.length > 0) {
-          Divider()
-            .strokeWidth(0.5)
-            .color('#26FFFFFF')
-
           Column({ space: 0 }) {
-            ForEach(this.card.apps.slice(0, 2), (app: QmartAppSummary, idx: number) => {
-              Column() {
-                Row({ space: 12 }) {
-                  QmartAppIcon({
-                    iconUrl: app.icon_url ?? '',
-                    fallbackText: app.name,
-                    iconSize: 48,
-                    iconRadius: 12,
-                    showContour: false
-                  })
-                  Column({ space: 2 }) {
-                    Text(app.name)
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Color.White)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(app.subtitle || app.category)
-                      .fontSize(12)
-                      .fontColor('#CCFFFFFF')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
+            ForEach(this.card.apps.slice(0, 2), (app: QmartAppSummary) => {
+              Row({ space: 12 }) {
+                QmartAppIcon({
+                  iconUrl: app.icon_url ?? '',
+                  fallbackText: app.name,
+                  iconSize: 48,
+                  iconRadius: 12,
+                  showContour: false
+                })
+                Column({ space: 2 }) {
+                  Text(app.name)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Color.White)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(app.subtitle || app.category)
+                    .fontSize(12)
+                    .fontColor('#EBFFFFFF')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
 
-                  AppGalleryPillButton({
-                    label: OpenCoreStoreActions.pillLabel(app, this.locale),
-                    darkSurface: true,
-                    darkMode: this.darkMode,
-                    onTap: () => {
-                      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                      if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
-                        OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
-                      } else {
-                        this.onOpenApp(app.slug);
-                      }
+                AppGalleryPillButton({
+                  label: OpenCoreStoreActions.pillLabel(app, this.locale),
+                  darkSurface: true,
+                  darkMode: this.darkMode,
+                  onTap: () => {
+                    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+                    if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+                      OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
+                    } else {
+                      this.onOpenApp(app.slug);
                     }
-                  })
-                }
-                .width('100%')
-                .padding({ top: 10, bottom: 10 })
-                .onClick(() => this.onOpenApp(app.slug))
-
-                if (idx < Math.min(this.card.apps.length, 2) - 1) {
-                  Divider()
-                    .strokeWidth(0.5)
-                    .color('#22FFFFFF')
-                    .margin({ left: 60 })
-                }
+                  }
+                })
               }
               .width('100%')
-            }, (app: QmartAppSummary) => `pair-${this.card.id}-${app.id}`)
+              .padding({ top: 10, bottom: 10 })
+              .onClick(() => this.onOpenApp(app.slug))
+            }, (app: QmartAppSummary) => `pair-${this.card.id}-${app.id}-${app.latest_version ?? ''}-${app.appgallery_url ?? ''}-${app.apptest_url ?? ''}`)
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 6, bottom: 8 })
-          .backgroundColor(EXPLORE_DOCK_BG)
-          .borderRadius({ topLeft: 0, topRight: 0, bottomLeft: EXPLORE_CARD_RADIUS, bottomRight: EXPLORE_CARD_RADIUS })
-          .clip(true)
+          .padding({ left: 16, right: 16, top: 4, bottom: 10 })
         }
       }
       .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: fullBleedUnifiedOverlayStops(this.card.accent_color, this.darkMode, '#14357A', this.card.apps.length >= 2)
+      })
 
       Column()
         .width('100%')
         .height('100%')
         .borderRadius(EXPLORE_CARD_RADIUS)
-        .border({ width: 0.5, color: this.darkMode ? '#1CFFFFFF' : '#14000000' })
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height(this.fixedHeight > 0 ? this.fixedHeight : 386)
     .borderRadius(EXPLORE_CARD_RADIUS)
     .clip(true)
-    .backgroundColor(EXPLORE_CARD_BASE_BG)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#14357A'))
     .onClick(() => this.onOpenStory(this.card))
   }
 }
 
 /**
- * Dispatcher component rendering all 10 Explore card types cleanly.
+ * 11. VideoSpotlightCard — Full-bleed looping muted video spotlight card (Open Core official store channel actions).
+ */
+@Component
+export struct VideoSpotlightCard {
+  @Prop card: QmartExploreCard;
+  @StorageProp('darkMode') darkMode: boolean = false;
+  @StorageProp('windowWidth') windowWidth: number = 412;
+  @StorageProp('windowHeight') windowHeight: number = 820;
+  @StorageProp('qmartDisplayWide') displayWide: boolean = false;
+  @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @State muted: boolean = true;
+  onOpenApp: (slug: string) => void = () => {};
+  onOpenStory: (card: QmartExploreCard) => void = () => {};
+  onAction: (target: string) => void = () => {};
+
+  private isWide(): boolean {
+    return isQmartWideUi(this.windowWidth, this.windowHeight, this.displayWide);
+  }
+
+  private cardHeight(): number {
+    if (this.isWide()) {
+      return (this.windowHeight > 0 && this.windowHeight < 500) ? 292 : 352;
+    }
+    const cardW = Math.max(320, this.windowWidth - 32);
+    return Math.max(330, Math.min(368, Math.round(cardW * 0.96)));
+  }
+
+  private primaryApp(): QmartAppSummary | undefined {
+    return this.card.apps.length > 0 ? this.card.apps[0] : undefined;
+  }
+
+  private videoUrl(): string {
+    const raw = (this.card.video_url ?? '').trim();
+    return raw.length > 0 ? QmartApi.resolveUrl(raw) : '';
+  }
+
+  private posterUrl(): string {
+    return resolveCardCoverUrl(this.card);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.BottomStart }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 145,
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#8B1E24')
+        })
+
+      if (this.videoUrl().length > 0) {
+        Video({
+          src: this.videoUrl(),
+          previewUri: this.posterUrl().length > 0 ? this.posterUrl() : undefined
+        })
+          .width('100%')
+          .height('100%')
+          .autoPlay(true)
+          .muted(this.muted)
+          .loop(true)
+          .controls(false)
+          .objectFit(ImageFit.Cover)
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.posterUrl().length > 0) {
+        Image(this.posterUrl())
+          .width('100%')
+          .height('100%')
+          .sourceSize({ width: COVER_DECODE_WIDTH, height: COVER_DECODE_HEIGHT })
+          .syncLoad(false)
+          .autoResize(true)
+          .objectFit(ImageFit.Cover)
+      }
+
+      if (this.videoUrl().length > 0) {
+        Row() {
+          Blank()
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.muted ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker_wave_2'))
+              .fontSize(15)
+              .fontColor([Color.White])
+          }
+          .width(32)
+          .height(32)
+          .backgroundColor('#55000000')
+          .onClick(() => {
+            this.muted = !this.muted;
+          })
+        }
+        .width('100%')
+        .padding({ top: 14, right: 14 })
+        .alignItems(VerticalAlign.Top)
+        .position({ x: 0, y: 0 })
+        .zIndex(3)
+      }
+
+      Column({ space: 0 }) {
+        Column({ space: 3 }) {
+          if ((this.card.eyebrow ?? '').trim().length > 0) {
+            Text(this.card.eyebrow.trim())
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#D9FFFFFF')
+              .letterSpacing(0.6)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+          Text(this.card.title || (this.primaryApp()?.name ?? QmartI18n.t('edit_pick', this.locale)))
+            .fontSize(this.isWide() ? 22 : 20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .lineHeight(26)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textShadow({ radius: 8, color: '#55000000', offsetX: 0, offsetY: 1 })
+            .width('100%')
+          if ((this.card.subtitle ?? '').trim().length > 0) {
+            Text(this.card.subtitle.trim())
+              .fontSize(12.5)
+              .fontColor('#E5FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 28, bottom: 6 })
+
+        Row({ space: 10 }) {
+          if (this.primaryApp()) {
+            QmartAppIcon({
+              iconUrl: this.primaryApp()!.icon_url ?? '',
+              fallbackText: this.primaryApp()!.name,
+              iconSize: 40,
+              iconRadius: 10,
+              showContour: false
+            })
+          }
+          Column({ space: 2 }) {
+            Text(this.primaryApp()?.name ?? this.card.title)
+              .fontSize(14.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.primaryApp()?.subtitle || this.card.subtitle || this.primaryApp()?.category || '')
+              .fontSize(11.5)
+              .fontColor('#D9FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          AppGalleryPillButton({
+            label: this.primaryApp()
+              ? OpenCoreStoreActions.pillLabel(this.primaryApp(), this.locale)
+              : (this.card.action_label || QmartI18n.t('view', this.locale)),
+            darkSurface: true,
+            darkMode: this.darkMode,
+            onTap: () => {
+              const app = this.primaryApp();
+              if (app) {
+                const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+                if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+                  OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
+                } else {
+                  this.onOpenApp(app.slug);
+                }
+              } else if (this.card.action_target.length > 0) {
+                this.onAction(this.card.action_target);
+              }
+            }
+          })
+        }
+        .width('100%')
+        .height(60)
+        .padding({ left: 16, right: 16, bottom: 4 })
+      }
+      .width('100%')
+      .linearGradient({
+        angle: 180,
+        colors: [
+          ['#00000000', 0.0],
+          ['#38000000', 0.34],
+          ['#990B0E14', 0.72],
+          ['#CC0B0E14', 1.0]
+        ]
+      })
+
+      Column()
+        .width('100%')
+        .height('100%')
+        .borderRadius(EXPLORE_CARD_RADIUS)
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height(this.cardHeight())
+    .borderRadius(EXPLORE_CARD_RADIUS)
+    .clip(true)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#8B1E24'))
+    .onClick(() => {
+      const app = this.primaryApp();
+      if (app) {
+        this.onOpenApp(app.slug);
+      } else {
+        this.onOpenStory(this.card);
+      }
+    })
+  }
+}
+
+/**
+ * 12. CompactAppCard — Animated tilted screenshot-wall single-app spotlight card (Open Core official store channel actions).
+ */
+@Component
+export struct CompactAppCard {
+  @Prop card: QmartExploreCard;
+  @StorageProp('darkMode') darkMode: boolean = false;
+  @StorageProp('windowWidth') windowWidth: number = 412;
+  @StorageProp('windowHeight') windowHeight: number = 820;
+  @StorageProp('qmartDisplayWide') displayWide: boolean = false;
+  @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @State driftOffset: number = -28;
+  private driftStarted: boolean = false;
+  onOpenApp: (slug: string) => void = () => {};
+  onAction: (target: string) => void = () => {};
+
+  private isWide(): boolean {
+    return isQmartWideUi(this.windowWidth, this.windowHeight, this.displayWide);
+  }
+
+  private primaryApp(): QmartAppSummary | undefined {
+    return this.card.apps.length > 0 ? this.card.apps[0] : undefined;
+  }
+
+  private backdropUrl(): string {
+    return resolveCardCoverUrl(this.card);
+  }
+
+  private screenshotTiles(): string[] {
+    const urls: string[] = [];
+    const app = this.primaryApp();
+    if (app && app.preview_screenshots && app.preview_screenshots.length > 0) {
+      for (let i = 0; i < app.preview_screenshots.length; i++) {
+        const u = (app.preview_screenshots[i].url ?? '').trim();
+        if (u.length > 0) {
+          urls.push(QmartApi.resolveUrl(u));
+        }
+      }
+    }
+    const cover = this.backdropUrl();
+    if (urls.length === 0 && cover.length > 0) {
+      urls.push(cover);
+    }
+    if (urls.length === 0) {
+      return [];
+    }
+    const filled: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      filled.push(urls[i % urls.length]);
+    }
+    return filled;
+  }
+
+  private startBackdropDrift(): void {
+    if (this.driftStarted) {
+      return;
+    }
+    this.driftStarted = true;
+    try {
+      this.getUIContext().animateTo({
+        duration: 11000,
+        curve: Curve.EaseInOut,
+        iterations: -1,
+        playMode: PlayMode.Alternate
+      }, () => {
+        this.driftOffset = 28;
+      });
+    } catch (_) {
+      // keep static tilt if UIContext animation is unavailable
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.BottomStart }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 135,
+          colors: exploreStageBgStops(this.card.accent_color, this.darkMode, '#1E293B')
+        })
+
+      if (this.screenshotTiles().length > 0) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column({ space: 10 }) {
+            Row({ space: 10 }) {
+              ForEach(this.screenshotTiles(), (url: string, idx: number) => {
+                Image(url)
+                  .width(84)
+                  .height(124)
+                  .borderRadius(9)
+                  .objectFit(ImageFit.Cover)
+                  .sourceSize({ width: 200, height: 300 })
+                  .syncLoad(false)
+                  .autoResize(true)
+              }, (url: string, idx: number) => `compact-r1-${this.card.id}-${idx}-${url}`)
+            }
+            .translate({ x: this.driftOffset, y: 0 })
+
+            Row({ space: 10 }) {
+              ForEach(this.screenshotTiles().slice().reverse(), (url: string, idx: number) => {
+                Image(url)
+                  .width(84)
+                  .height(124)
+                  .borderRadius(9)
+                  .objectFit(ImageFit.Cover)
+                  .sourceSize({ width: 200, height: 300 })
+                  .syncLoad(false)
+                  .autoResize(true)
+              }, (url: string, idx: number) => `compact-r2-${this.card.id}-${idx}-${url}`)
+            }
+            .translate({ x: -this.driftOffset, y: 0 })
+          }
+          .rotate({ angle: -14 })
+          .opacity(0.68)
+        }
+        .width('100%')
+        .height('100%')
+        .clip(true)
+        .hitTestBehavior(HitTestMode.None)
+        .onAppear(() => {
+          this.startBackdropDrift();
+        })
+      }
+
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 180,
+          colors: [
+            ['#26000000', 0.0],
+            ['#5C000000', 0.45],
+            ['#D911141B', 0.84],
+            ['#F211141B', 1.0]
+          ]
+        })
+        .hitTestBehavior(HitTestMode.None)
+
+      if (this.primaryApp()) {
+        Column() {
+          Column() {
+            QmartAppIcon({
+              iconUrl: this.primaryApp()!.icon_url ?? '',
+              fallbackText: this.primaryApp()!.name,
+              iconSize: 56,
+              iconRadius: 14,
+              showContour: false
+            })
+          }
+          .borderRadius(14)
+          .shadow({ radius: 16, color: '#66000000', offsetX: 0, offsetY: 5 })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Start)
+        .alignItems(HorizontalAlign.Center)
+        .padding({ top: 18 })
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      Row({ space: 12 }) {
+        Column({ space: 2 }) {
+          Text(this.primaryApp()?.name ?? this.card.title)
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.card.subtitle || this.primaryApp()?.subtitle || this.primaryApp()?.category || '')
+            .fontSize(12)
+            .fontColor('#D9FFFFFF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        AppGalleryPillButton({
+          label: this.primaryApp()
+            ? OpenCoreStoreActions.pillLabel(this.primaryApp(), this.locale)
+            : (this.card.action_label || QmartI18n.t('view', this.locale)),
+          darkSurface: true,
+          darkMode: this.darkMode,
+          onTap: () => {
+            const app = this.primaryApp();
+            if (app) {
+              const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+              if (OpenCoreStoreActions.preferredOfficialStoreUrl(app).length > 0) {
+                OpenCoreStoreActions.openAppOfficialChannel(ctx, app, this.locale);
+              } else {
+                this.onOpenApp(app.slug);
+              }
+            } else if (this.card.action_target.length > 0) {
+              this.onAction(this.card.action_target);
+            }
+          }
+        })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, bottom: 13, top: 6 })
+      .alignItems(VerticalAlign.Center)
+
+      Column()
+        .width('100%')
+        .height('100%')
+        .borderRadius(EXPLORE_CARD_RADIUS)
+        .border({ width: 0.5, color: exploreCardRimColor(this.darkMode) })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height(this.isWide() ? 178 : 164)
+    .borderRadius(EXPLORE_CARD_RADIUS)
+    .clip(true)
+    .backgroundColor(fullBleedExploreTonalHex(this.card.accent_color, this.darkMode, '#1E293B'))
+    .onClick(() => {
+      const app = this.primaryApp();
+      if (app) {
+        this.onOpenApp(app.slug);
+      } else if (this.card.action_target.length > 0) {
+        this.onAction(this.card.action_target);
+      }
+    })
+  }
+}
+
+/**
+ * Dispatcher component rendering all 12 Explore card types cleanly.
  */
 @Component
 export struct ExploreCardSection {
@@ -1702,6 +2315,10 @@ export struct ExploreCardSection {
         HeroStoryCard({ card: this.card, onOpenApp: this.onOpenApp, onOpenStory: this.onOpenStory, onAction: this.onAction })
       } else if (this.card.card_type === 'hero_multi_dock') {
         HeroMultiDockCard({ card: this.card, onOpenApp: this.onOpenApp, onOpenStory: this.onOpenStory, onAction: this.onAction })
+      } else if (this.card.card_type === 'video_spotlight') {
+        VideoSpotlightCard({ card: this.card, onOpenApp: this.onOpenApp, onOpenStory: this.onOpenStory, onAction: this.onAction })
+      } else if (this.card.card_type === 'compact_app_card') {
+        CompactAppCard({ card: this.card, onOpenApp: this.onOpenApp, onAction: this.onAction })
       } else if (this.card.card_type === 'spotlight_app') {
         SpotlightAppCard({ card: this.card, onOpenApp: this.onOpenApp, onOpenStory: this.onOpenStory, onAction: this.onAction })
       } else if (this.card.card_type === 'screenshot_showcase') {

@@ -2,10 +2,37 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
+import { errorText } from '../jobs/ErrorText';
 import { QmartI18n } from './QmartI18n';
+import { QmartUpdateService } from './QmartUpdateService';
 
+/**
+ * Qmart Open Core — Native HarmonyOS HTTP API Client & Session / Telemetry Store.
+ *
+ * Architectural & compliance invariants:
+ *   1. Every storefront request pins `edition=open_core&os_family=harmonyos` and
+ *      header `X-Qmart-Edition: open_core` so the server enforces regional Huawei
+ *      AppGallery / AppTest filtering and never returns unsigned binary URLs.
+ *   2. Anonymous public catalog reads, telemetry endpoints (`/api/v1/telemetry/*`),
+ *      crowdsourced hints (`/api/v1/apps/{slug}/update-hint`), and all push endpoints
+ *      (`/api/v1/push/*`) NEVER carry the logged-in developer's `Authorization: Bearer`
+ *      token (`includeAuth=false`), preventing correlation between developer identity,
+ *      anonymous `client_id`, and everyday store browsing.
+ *   3. A single client identifier (`qmart_client_id`) is shared across telemetry and
+ *      explicit opt-in update-watch features; any legacy IDs are preserved before
+ *      unifying and scrubbed together on opt-out, and disabling telemetry never mints a new ID.
+ *   4. Self-hosted operators may configure a custom HTTPS catalog server URL in Settings;
+ *      switching servers purges caches, dev sessions, watched slugs, cached WebPush keys,
+ *      and pending telemetry sync queues so zero cross-server state leaks.
+ */
 export const QMART_DEFAULT_BASE_URL: string = 'https://mart.qabc.net';
 const DEV_SESSION_STORE: string = 'qmart-dev-session';
+const PUSH_CLIENT_STORE: string = 'qmart-opencore-update-push';
+const LEGACY_PUSH_CLIENT_STORE: string = 'qmart-update-push';
+
+// ==========================================================================
+// Data Transfer Objects (Catalog, Reviews, Claims, Push, Auth, Moderation)
+// ==========================================================================
 
 export interface QmartMediaItem {
   id: number;
@@ -49,6 +76,8 @@ export interface QmartBundleManifestItem {
   github_repo?: string;
   release_tag_prefix?: string;
   latest_version?: string;
+  latest_release_tag?: string;
+  include_prerelease?: boolean;
 }
 
 export interface QmartRegionInfo {
@@ -81,8 +110,11 @@ export interface QmartAppSummary {
   status: string;
   is_featured: boolean;
   download_count: number;
+  developer_id?: number;
   developer_name: string;
   latest_version?: string;
+  latest_release_tag?: string;
+  latest_release_version?: string;
   is_claimed?: boolean;
   github_stars?: number;
   github_forks?: number;
@@ -111,6 +143,7 @@ export interface QmartExploreCard {
   title: string;
   subtitle: string;
   cover_url?: string;
+  video_url?: string;
   accent_color: string;
   target_devices: string[];
   app_ids: number[];
@@ -138,6 +171,7 @@ export interface QmartExploreCardStory {
   title: string;
   subtitle: string;
   cover_url?: string;
+  video_url?: string;
   accent_color: string;
   published_at?: string;
   reading_minutes: number;
@@ -153,6 +187,7 @@ export interface QmartStoreBanner {
   title: string;
   subtitle: string;
   cover_url?: string;
+  video_url?: string;
   accent_color: string;
   app_id?: number;
   app?: QmartAppSummary;
@@ -318,12 +353,6 @@ export interface QmartPushStatus {
   last_notified_at?: string;
 }
 
-export interface QmartInstalledBundleInput {
-  bundle_name: string;
-  version_code: number;
-  version_name: string;
-}
-
 interface QmartHeartbeatPayload {
   client_id: string;
   device_type: string;
@@ -339,6 +368,46 @@ interface QmartTelemetryOptOutPayload {
   client_id: string;
 }
 
+interface QmartTelemetryOptInPayload {
+  client_id: string;
+}
+
+export interface QmartTelemetryOptOutResponse {
+  ok: boolean;
+  scrubbed?: boolean;
+  detail?: string;
+}
+
+export interface QmartTelemetryOptInResponse {
+  ok: boolean;
+  opted_in?: boolean;
+  detail?: string;
+}
+
+export interface QmartTelemetryToggleResult {
+  ok: boolean;
+  synced: boolean;
+  saved: boolean;
+  enabled: boolean;
+  remoteScrubbed: boolean;
+  pendingRemoteScrub: boolean;
+  pendingRetry: boolean;
+  detail: string;
+}
+
+export interface QmartPushWatchPayload {
+  client_id: string;
+  slug_or_bundle: string;
+  action: 'watch' | 'unwatch';
+  version_code?: number;
+  version_name?: string;
+}
+
+interface FastApiValidationErrorItem {
+  loc?: Object[];
+  msg?: string;
+}
+
 export interface QmartPushSubscribePayload {
   client_id: string;
   channel: string;
@@ -348,7 +417,6 @@ export interface QmartPushSubscribePayload {
   meow_nickname?: string;
   device_name: string;
   enabled: boolean;
-  installed?: QmartInstalledBundleInput[];
 }
 
 export interface QmartMeowChallengePayload {
@@ -370,7 +438,6 @@ export interface QmartMeowConfirmPayload {
   code: string;
   device_name: string;
   enabled: boolean;
-  installed?: QmartInstalledBundleInput[];
 }
 
 export interface QmartUpdateHintPayload {
@@ -381,12 +448,6 @@ export interface QmartUpdateHintPayload {
 
 export interface QmartPushClientPayload {
   client_id: string;
-}
-
-export interface QmartSyncInstalledPayload {
-  client_id: string;
-  device_name: string;
-  installed: QmartInstalledBundleInput[];
 }
 
 export interface QmartAvailableUpdateItem {
@@ -404,12 +465,6 @@ export interface QmartAvailableUpdateItem {
   asset_url: string;
   asset_size: number;
   published_at?: string;
-}
-
-export interface QmartSyncInstalledResponse {
-  checked_count: number;
-  update_count: number;
-  updates: QmartAvailableUpdateItem[];
 }
 
 export interface QmartCheckAppUpdateResponse {
@@ -439,17 +494,29 @@ export interface QmartLatestSelfRelease {
 }
 
 export interface QmartGitHubImportPayload {
+  app_id?: number;
   github_repo: string;
   release_tag_prefix?: string;
   category: string;
   include_prerelease: boolean;
   appgallery_url?: string;
   apptest_url?: string;
+  appgallery_regions?: string[];
+  apptest_regions?: string[];
+}
+
+export interface QmartGitHubSyncRes {
+  repo: string;
+  synced_count: number;
+  auto_published?: boolean;
+  releases?: QmartReleaseItem[];
 }
 
 export interface QmartStoreLinksPayload {
   appgallery_url: string | null;
   apptest_url: string | null;
+  appgallery_regions?: string[];
+  apptest_regions?: string[];
 }
 
 export interface QmartReviewQueuesSummary {
@@ -457,6 +524,7 @@ export interface QmartReviewQueuesSummary {
   pending_claims_count: number;
   pending_moderation_count: number;
   pending_reviews_count: number;
+  pending_takedowns_count?: number;
   total_pending_count: number;
 }
 
@@ -473,12 +541,42 @@ export interface QmartAdminClaimItem {
   method: string;
   challenge_token: string;
   proof_detail: string;
+  proof_url?: string;
   status: string;
   expires_at: string;
   verified_at?: string;
   review_note?: string;
+  official_confirm_status?: string;
+  auto_verified?: boolean;
+  requires_admin_only?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface QmartAdminTakedownItem {
+  id: number;
+  reference_id: string;
+  app_id?: number;
+  app_slug: string;
+  report_type: string;
+  reporter_name: string;
+  reporter_email: string;
+  reporter_org: string;
+  copyrighted_work: string;
+  infringing_url: string;
+  description: string;
+  statement_good_faith: boolean;
+  statement_accuracy: boolean;
+  signature: string;
+  status: string;
+  resolution_note?: string;
+  created_at: string;
+  resolved_at?: string;
+}
+
+export interface QmartTakedownResolvePayload {
+  decision: 'under_review' | 'taken_down' | 'rejected' | 'counter_notice';
+  resolution_note: string;
 }
 
 export interface QmartModerationEventItem {
@@ -521,18 +619,20 @@ export interface QmartAdminFlaggedReviewItem {
 }
 
 export interface QmartReviewHistoryItem {
-  event_id: string;
-  outcome: string;
+  id: string;
   source: string;
-  app_id?: number;
+  outcome: string;
+  app_id?: number | null;
   app_name: string;
-  app_slug: string;
-  bundle_name: string;
-  app_status: string;
+  app_slug?: string | null;
+  bundle_name?: string | null;
+  github_repo?: string | null;
+  current_status?: string | null;
+  category?: string | null;
   actor_name: string;
   actor_role: string;
   reason: string;
-  category: string;
+  trigger_source?: string | null;
   created_at: string;
 }
 
@@ -552,6 +652,10 @@ export interface QmartReviewNotePayload {
 export interface QmartModerateNotePayload {
   note: string;
 }
+
+// ==========================================================================
+// Formatting, GitHub Repo & HTTPS Base URL Helpers
+// ==========================================================================
 
 export function formatQmartBytes(bytes: number): string {
   if (!bytes || bytes <= 0) {
@@ -622,24 +726,209 @@ export function truncateQmartDescription(raw: string, maxChars: number = 1500): 
   return `${cleaned.substring(0, maxChars).trim()}…`;
 }
 
+/**
+ * Strictly normalizes and validates a GitHub `owner/repo` slug.
+ * Strips optional `https://github.com/` prefix, trailing `/`, and trailing `.git`,
+ * rejects `..` path traversal, and requires `/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/`.
+ */
+export function normalizeGitHubRepo(raw?: string): string {
+  let clean = (raw ?? '').trim();
+  if (clean.length === 0) {
+    return '';
+  }
+  clean = clean.replace(/^https?:\/\/(?:www\.)?github\.com\//i, '');
+  clean = clean.replace(/\/+$/, '');
+  if (clean.toLowerCase().endsWith('.git')) {
+    clean = clean.substring(0, clean.length - 4);
+  }
+  clean = clean.replace(/\/+$/, '');
+  if (clean.indexOf('..') >= 0) {
+    return '';
+  }
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(clean)) {
+    return '';
+  }
+  return clean;
+}
+
+function normalizeHttpsBaseUrl(raw: string): string {
+  const clean = (raw || '').trim().replace(/\/+$/, '');
+  if (!clean.toLowerCase().startsWith('https://')) {
+    return '';
+  }
+  if (/[\s\u0000-\u001f\u007f]/.test(clean)) {
+    return '';
+  }
+  const rest = clean.substring(8);
+  const slashIdx = rest.indexOf('/');
+  const qIdx = rest.indexOf('?');
+  const hIdx = rest.indexOf('#');
+  if (qIdx >= 0 || hIdx >= 0) {
+    return '';
+  }
+  const authority = slashIdx >= 0 ? rest.substring(0, slashIdx) : rest;
+  if (authority.length === 0 || authority.indexOf('@') >= 0 || authority.indexOf('\\') >= 0) {
+    return '';
+  }
+  const colonIdx = authority.indexOf(':');
+  let portPart = '';
+  if (colonIdx >= 0) {
+    portPart = authority.substring(colonIdx + 1);
+    if (!/^[1-9]\d{0,4}$/.test(portPart)) {
+      return '';
+    }
+    const portNum = parseInt(portPart, 10);
+    if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
+      return '';
+    }
+    // Strip the default HTTPS port `:443` per WHATWG URL canonicalization so saving
+    // `https://host:443` never triggers a false cross-server state wipe or ArkWeb
+    // `onLoadIntercept` mismatch (Chromium strips `:443` from request URLs).
+    if (portNum === 443) {
+      portPart = '';
+    }
+  }
+  const host = (colonIdx >= 0 ? authority.substring(0, colonIdx) : authority).toLowerCase();
+  if (host.length === 0 || host.indexOf('.') <= 0 || host.startsWith('.') || host.endsWith('.')) {
+    return '';
+  }
+  if (!/^[a-z0-9.-]+$/.test(host) || host.indexOf('..') >= 0) {
+    return '';
+  }
+  const labels = host.split('.');
+  for (let i = 0; i < labels.length; i++) {
+    const label = labels[i];
+    if (label.length === 0 || label.length > 63 || label.startsWith('-') || label.endsWith('-')) {
+      return '';
+    }
+  }
+  const pathPart = slashIdx >= 0 ? rest.substring(slashIdx) : '';
+  if (pathPart.indexOf('..') >= 0) {
+    return '';
+  }
+  // Canonicalize scheme and hostname to lowercase so cross-server comparisons and
+  // ArkWeb story-origin checks never diverge on case variants (e.g. `Https://Example.COM`).
+  return `https://${host}${portPart.length > 0 ? ':' + portPart : ''}${pathPart}`;
+}
+
 export class QmartApi {
+  // ==========================================================================
+  // Server Base URL, Cross-Server State Cleanup & Developer Session State
+  // ==========================================================================
   private static baseUrl: string = QMART_DEFAULT_BASE_URL;
   private static devToken: string = '';
   private static devUser: QmartDeveloperUser | undefined = undefined;
+  private static sessionContext: common.Context | undefined = undefined;
+  private static devSessionRev: number = 0;
+  private static devSessionStorageChain: Promise<void> = Promise.resolve();
 
-  static setBaseUrl(url: string): void {
-    const clean = url.trim().replace(/\/$/, '');
-    if (clean.length > 0) {
-      QmartApi.baseUrl = clean;
+  private static enqueueSessionStorageOp(op: () => Promise<void>): Promise<void> {
+    const next = QmartApi.devSessionStorageChain.then(op, op);
+    QmartApi.devSessionStorageChain = next.catch(() => {});
+    return next;
+  }
+
+  static setBaseUrl(url: string): boolean {
+    const normalized = normalizeHttpsBaseUrl(url);
+    if (normalized.length === 0) {
+      return false;
     }
+    QmartApi.baseUrl = normalized;
+    AppStorage.setOrCreate<string>('qmartBaseUrl', normalized);
+    return true;
   }
 
   static getBaseUrl(): string {
     return QmartApi.baseUrl;
   }
 
+  static getBaseHost(): string {
+    const rest = QmartApi.baseUrl.replace(/^https?:\/\//i, '');
+    const slashIdx = rest.indexOf('/');
+    return slashIdx >= 0 ? rest.substring(0, slashIdx) : rest;
+  }
+
+  static async loadBaseUrl(context: common.UIAbilityContext): Promise<void> {
+    let resolved = QMART_DEFAULT_BASE_URL;
+    try {
+      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      const saved = String(await store.get('qmart_base_url', '')).trim();
+      const valid = normalizeHttpsBaseUrl(saved);
+      if (valid.length > 0) {
+        resolved = valid;
+      }
+    } catch (_) {
+      // keep default base URL
+    }
+    QmartApi.baseUrl = resolved;
+    AppStorage.setOrCreate<string>('qmartBaseUrl', resolved);
+  }
+
+  private static async clearCrossServerState(context: common.UIAbilityContext): Promise<void> {
+    QmartApi.invalidateStoreCaches();
+    QmartUpdateService.clearCache();
+    // Never leak an authentication token issued by one catalog server to a different server.
+    await QmartApi.clearDevSession(context);
+    try {
+      const devStore = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      await devStore.delete('qmart_watched_slugs');
+      await devStore.delete('qmart_telemetry_optout_pending');
+      await devStore.delete('qmart_telemetry_opt_in_pending');
+      await devStore.delete('qmart_last_heartbeat_at');
+      await devStore.delete('qmart_last_heartbeat_ver');
+      await devStore.flush();
+    } catch (_) {
+      // ignore local state cleanup error
+    }
+    try {
+      const pushStore = await preferences.getPreferences(context, PUSH_CLIENT_STORE);
+      await pushStore.delete('webpush_endpoint');
+      await pushStore.delete('webpush_p256dh');
+      await pushStore.delete('webpush_auth');
+      await pushStore.delete('lastLaunchProbeAt');
+      await pushStore.delete('launchProbeCursor');
+      await pushStore.flush();
+    } catch (_) {
+      // ignore push cache cleanup error
+    }
+  }
+
+  static async saveBaseUrl(context: common.UIAbilityContext, rawUrl: string): Promise<boolean> {
+    const normalized = normalizeHttpsBaseUrl(rawUrl);
+    if (normalized.length === 0) {
+      return false;
+    }
+    const changed = normalized !== QmartApi.baseUrl;
+    const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+    await store.put('qmart_base_url', normalized);
+    await store.flush();
+    QmartApi.baseUrl = normalized;
+    AppStorage.setOrCreate<string>('qmartBaseUrl', normalized);
+    if (changed) {
+      await QmartApi.clearCrossServerState(context);
+    }
+    return true;
+  }
+
+  static async resetBaseUrl(context: common.UIAbilityContext): Promise<void> {
+    const changed = QmartApi.baseUrl !== QMART_DEFAULT_BASE_URL;
+    try {
+      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      await store.delete('qmart_base_url');
+      await store.flush();
+    } catch (_) {
+      // ignore storage error
+    }
+    QmartApi.baseUrl = QMART_DEFAULT_BASE_URL;
+    AppStorage.setOrCreate<string>('qmartBaseUrl', QMART_DEFAULT_BASE_URL);
+    if (changed) {
+      await QmartApi.clearCrossServerState(context);
+    }
+  }
+
   static setDevToken(token: string): void {
     QmartApi.devToken = token;
+    QmartApi.devSessionRev += 1;
     if (token.length === 0) {
       QmartApi.devUser = undefined;
     }
@@ -663,21 +952,36 @@ export class QmartApi {
   }
 
   static async restoreDevSession(context: common.UIAbilityContext): Promise<QmartDeveloperUser | undefined> {
+    QmartApi.sessionContext = context;
+    const rev = QmartApi.devSessionRev;
     try {
       const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
       const token = String(await store.get('token', '')).trim();
       const rawUser = String(await store.get('user', '')).trim();
-      if (token.length > 0) {
-        QmartApi.devToken = token;
-        if (rawUser.length > 0) {
-          QmartApi.devUser = JSON.parse(rawUser) as QmartDeveloperUser;
-        }
+      if (rev !== QmartApi.devSessionRev) {
         return QmartApi.devUser;
       }
+      if (token.length === 0 || rawUser.length === 0) {
+        QmartApi.devToken = '';
+        QmartApi.devUser = undefined;
+        return undefined;
+      }
+      const parsed = JSON.parse(rawUser) as QmartDeveloperUser;
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'number') {
+        QmartApi.devToken = '';
+        QmartApi.devUser = undefined;
+        return undefined;
+      }
+      QmartApi.devToken = token;
+      QmartApi.devUser = parsed;
+      return QmartApi.devUser;
     } catch (_) {
-      // ignore corrupted session
+      if (rev === QmartApi.devSessionRev) {
+        QmartApi.devToken = '';
+        QmartApi.devUser = undefined;
+      }
+      return QmartApi.devUser;
     }
-    return undefined;
   }
 
   static async saveDevSession(
@@ -685,50 +989,180 @@ export class QmartApi {
     token: string,
     user: QmartDeveloperUser
   ): Promise<void> {
+    QmartApi.sessionContext = context;
     QmartApi.devToken = token;
     QmartApi.devUser = user;
-    try {
-      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
-      await store.put('token', token);
-      await store.put('user', JSON.stringify(user));
-      await store.flush();
-    } catch (_) {
-      // ignore storage error
-    }
+    const rev = ++QmartApi.devSessionRev;
+    await QmartApi.enqueueSessionStorageOp(async (): Promise<void> => {
+      if (rev !== QmartApi.devSessionRev) {
+        return;
+      }
+      try {
+        const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+        if (rev !== QmartApi.devSessionRev) {
+          return;
+        }
+        await store.put('token', token);
+        await store.put('user', JSON.stringify(user));
+        await store.flush();
+      } catch (_) {
+        // ignore storage error
+      }
+    });
   }
 
   static async clearDevSession(context: common.UIAbilityContext): Promise<void> {
+    QmartApi.sessionContext = context;
     QmartApi.devToken = '';
     QmartApi.devUser = undefined;
-    try {
-      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
-      await store.delete('token');
-      await store.delete('user');
-      await store.flush();
-    } catch (_) {
-      // ignore
+    const rev = ++QmartApi.devSessionRev;
+    await QmartApi.enqueueSessionStorageOp(async (): Promise<void> => {
+      if (rev !== QmartApi.devSessionRev || QmartApi.devToken.length > 0) {
+        return;
+      }
+      try {
+        const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+        if (rev !== QmartApi.devSessionRev || QmartApi.devToken.length > 0) {
+          return;
+        }
+        await store.delete('token');
+        await store.delete('user');
+        await store.flush();
+      } catch (_) {
+        // ignore
+      }
+    });
+  }
+
+  static async clearPersistedDevSessionIfSignedOut(context?: common.Context): Promise<void> {
+    if (context !== undefined) {
+      QmartApi.sessionContext = context;
     }
+    const ctx = context ?? QmartApi.sessionContext;
+    if (!ctx || QmartApi.devToken.length > 0) {
+      return;
+    }
+    const expectedRev = QmartApi.devSessionRev;
+    await QmartApi.enqueueSessionStorageOp(async (): Promise<void> => {
+      if (QmartApi.devToken.length > 0 || QmartApi.devSessionRev !== expectedRev) {
+        return;
+      }
+      try {
+        const store = await preferences.getPreferences(ctx, DEV_SESSION_STORE);
+        if (QmartApi.devToken.length > 0 || QmartApi.devSessionRev !== expectedRev) {
+          return;
+        }
+        await store.delete('token');
+        await store.delete('user');
+        await store.flush();
+      } catch (_) {
+        // ignore storage cleanup error
+      }
+    });
   }
 
   static resolveUrl(path?: string): string {
-    if (!path || path.length === 0) {
+    const clean = (path ?? '').trim();
+    if (clean.length === 0) {
       return '';
     }
-    if (path.startsWith('http://') || path.startsWith('https://')) {
-      return path;
+    const low = clean.toLowerCase();
+    if (low.startsWith('http://') || low.startsWith('https://')) {
+      return clean;
     }
-    return `${QmartApi.baseUrl}${path}`;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
+      return '';
+    }
+    const normalized = clean.startsWith('/') ? clean : `/${clean}`;
+    return `${QmartApi.baseUrl}${normalized}`;
   }
 
+  // ==========================================================================
+  // HTTP Transport, Cache & Multipart Upload
+  // ==========================================================================
   private static exploreFeedCache: Map<string, QmartExploreFeed> = new Map<string, QmartExploreFeed>();
   private static exploreFeedCacheAt: Map<string, number> = new Map<string, number>();
   private static appsHomeCache: Map<string, QmartAppsHomeData> = new Map<string, QmartAppsHomeData>();
   private static appsHomeCacheAt: Map<string, number> = new Map<string, number>();
 
+  static invalidateStoreCaches(): void {
+    QmartApi.exploreFeedCache.clear();
+    QmartApi.exploreFeedCacheAt.clear();
+    QmartApi.appsHomeCache.clear();
+    QmartApi.appsHomeCacheAt.clear();
+  }
+
+  private static formatValidationErrors(items: FastApiValidationErrorItem[]): string {
+    const parts: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item || typeof item !== 'object') {
+        continue;
+      }
+      const msg = typeof item.msg === 'string' ? item.msg.trim() : '';
+      let field = '';
+      if (Array.isArray(item.loc) && item.loc.length > 0) {
+        const segs: string[] = [];
+        for (let j = 0; j < item.loc.length; j++) {
+          const s = String(item.loc[j]);
+          if (s !== 'body' && s !== 'query' && s !== 'path') {
+            segs.push(s);
+          }
+        }
+        field = segs.join('.');
+      }
+      if (field.length > 0 && msg.length > 0) {
+        parts.push(`${field}: ${msg}`);
+      } else if (msg.length > 0) {
+        parts.push(msg);
+      }
+    }
+    return parts.join('; ');
+  }
+
+  private static extractErrorMessage(rawResult: string, responseCode: number): string {
+    const fallback = QmartI18n.tf('api_request_failed', { 'code': String(responseCode) });
+    try {
+      const parsed = JSON.parse(rawResult) as Record<string, Object>;
+      if (parsed && parsed['detail'] !== undefined && parsed['detail'] !== null) {
+        const detail = parsed['detail'];
+        if (typeof detail === 'string') {
+          return detail.trim().length > 0 ? detail.trim() : fallback;
+        }
+        if (Array.isArray(detail)) {
+          const formatted = QmartApi.formatValidationErrors(detail as FastApiValidationErrorItem[]);
+          if (formatted.length > 0) {
+            return formatted;
+          }
+        }
+        const serialized = JSON.stringify(detail);
+        if (serialized && serialized.length > 0 && serialized !== '{}') {
+          return serialized;
+        }
+      }
+      return fallback;
+    } catch (_e) {
+      const trimmed = rawResult.trim();
+      return trimmed.length > 0 ? `${fallback}: ${trimmed.substring(0, 240)}` : fallback;
+    }
+  }
+
+  private static handleAuthExpiryIfNeeded(statusCode: number, sentToken: string): void {
+    if (statusCode === 401 && sentToken.length > 0 && sentToken === QmartApi.devToken) {
+      QmartApi.devToken = '';
+      QmartApi.devUser = undefined;
+      QmartApi.devSessionRev += 1;
+      QmartApi.clearPersistedDevSessionIfSignedOut().catch(() => {});
+      const prev = AppStorage.get<number>('qmartAuthExpiredTick') ?? 0;
+      AppStorage.setOrCreate<number>('qmartAuthExpiredTick', prev + 1);
+    }
+  }
+
   private static async request<T>(
     path: string,
     method: http.RequestMethod,
-    body?: Object
+    body?: Object,
+    includeAuth: boolean = true
   ): Promise<T> {
     const client = http.createHttp();
     const headers: Record<string, string> = {
@@ -740,8 +1174,9 @@ export class QmartApi {
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (QmartApi.devToken.length > 0) {
-      headers['Authorization'] = `Bearer ${QmartApi.devToken}`;
+    const sentToken = includeAuth ? QmartApi.devToken : '';
+    if (sentToken.length > 0) {
+      headers['Authorization'] = `Bearer ${sentToken}`;
     }
     try {
       const response = await client.request(`${QmartApi.baseUrl}${path}`, {
@@ -753,16 +1188,8 @@ export class QmartApi {
         readTimeout: 30000
       });
       if (response.responseCode < 200 || response.responseCode >= 300) {
-        let msg = QmartI18n.tf('api_request_failed', { 'code': String(response.responseCode) });
-        try {
-          const parsed = JSON.parse(String(response.result)) as Record<string, Object>;
-          if (parsed && parsed['detail']) {
-            msg = String(parsed['detail']);
-          }
-        } catch (_e) {
-          msg = `${QmartI18n.tf('api_request_failed', { 'code': String(response.responseCode) })}: ${String(response.result)}`;
-        }
-        throw new Error(msg);
+        QmartApi.handleAuthExpiryIfNeeded(response.responseCode, sentToken);
+        throw new Error(QmartApi.extractErrorMessage(String(response.result ?? ''), response.responseCode));
       }
       return JSON.parse(String(response.result)) as T;
     } finally {
@@ -772,7 +1199,8 @@ export class QmartApi {
 
   private static async requestNoContent(
     path: string,
-    method: http.RequestMethod
+    method: http.RequestMethod,
+    includeAuth: boolean = true
   ): Promise<void> {
     const client = http.createHttp();
     const headers: Record<string, string> = {
@@ -780,8 +1208,9 @@ export class QmartApi {
       'Accept-Language': QmartI18n.currentLocale(),
       'X-Qmart-Edition': 'open_core'
     };
-    if (QmartApi.devToken.length > 0) {
-      headers['Authorization'] = `Bearer ${QmartApi.devToken}`;
+    const sentToken = includeAuth ? QmartApi.devToken : '';
+    if (sentToken.length > 0) {
+      headers['Authorization'] = `Bearer ${sentToken}`;
     }
     try {
       const response = await client.request(`${QmartApi.baseUrl}${path}`, {
@@ -792,16 +1221,8 @@ export class QmartApi {
         readTimeout: 30000
       });
       if (response.responseCode < 200 || response.responseCode >= 300) {
-        let msg = QmartI18n.tf('api_request_failed', { 'code': String(response.responseCode) });
-        try {
-          const parsed = JSON.parse(String(response.result)) as Record<string, Object>;
-          if (parsed && parsed['detail']) {
-            msg = String(parsed['detail']);
-          }
-        } catch (_e) {
-          msg = `${msg}: ${String(response.result)}`;
-        }
-        throw new Error(msg);
+        QmartApi.handleAuthExpiryIfNeeded(response.responseCode, sentToken);
+        throw new Error(QmartApi.extractErrorMessage(String(response.result ?? ''), response.responseCode));
       }
     } finally {
       client.destroy();
@@ -864,8 +1285,9 @@ export class QmartApi {
       'X-Qmart-Edition': 'open_core',
       'Content-Type': `multipart/form-data; boundary=${boundary}`
     };
-    if (QmartApi.devToken.length > 0) {
-      headers['Authorization'] = `Bearer ${QmartApi.devToken}`;
+    const sentToken = QmartApi.devToken;
+    if (sentToken.length > 0) {
+      headers['Authorization'] = `Bearer ${sentToken}`;
     }
     try {
       const response = await client.request(`${QmartApi.baseUrl}${path}`, {
@@ -877,16 +1299,8 @@ export class QmartApi {
         readTimeout: readTimeoutMs
       });
       if (response.responseCode < 200 || response.responseCode >= 300) {
-        let msg = QmartI18n.tf('api_request_failed', { 'code': String(response.responseCode) });
-        try {
-          const parsed = JSON.parse(String(response.result)) as Record<string, Object>;
-          if (parsed && parsed['detail']) {
-            msg = String(parsed['detail']);
-          }
-        } catch (_e) {
-          msg = `${msg}: ${String(response.result)}`;
-        }
-        throw new Error(msg);
+        QmartApi.handleAuthExpiryIfNeeded(response.responseCode, sentToken);
+        throw new Error(QmartApi.extractErrorMessage(String(response.result ?? ''), response.responseCode));
       }
       return JSON.parse(String(response.result)) as T;
     } finally {
@@ -894,10 +1308,17 @@ export class QmartApi {
     }
   }
 
-  static async getRegionInfo(): Promise<QmartRegionInfo> {
+  // ==========================================================================
+  // Public Anonymous Catalog & Discovery Reads (includeAuth = false)
+  // ==========================================================================
+
+  static async getRegionInfo(langOverride?: string): Promise<QmartRegionInfo> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
     return QmartApi.request<QmartRegionInfo>(
-      '/api/v1/region?edition=open_core',
-      http.RequestMethod.GET
+      `/api/v1/region?edition=open_core&lang=${encodeURIComponent(lang)}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
@@ -916,7 +1337,9 @@ export class QmartApi {
     }
     const fresh = await QmartApi.request<QmartExploreFeed>(
       `/api/v1/explore/feed?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}&lang=${encodeURIComponent(lang)}`,
-      http.RequestMethod.GET
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
     QmartApi.exploreFeedCache.set(cacheKey, fresh);
     QmartApi.exploreFeedCacheAt.set(cacheKey, Date.now());
@@ -948,37 +1371,52 @@ export class QmartApi {
     }
     return QmartApi.request<QmartExploreCardStory>(
       `/api/v1/explore/cards/${cardId}/story?${parts.join('&')}`,
-      http.RequestMethod.GET
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
-  static async getAppsHome(device: string = 'all', forceRefresh: boolean = false): Promise<QmartAppsHomeData> {
+  static async getAppsHome(
+    device: string = 'all',
+    forceRefresh: boolean = false,
+    langOverride?: string
+  ): Promise<QmartAppsHomeData> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
+    const cacheKey = `${device}:${lang}`;
     const now = Date.now();
-    const cached = QmartApi.appsHomeCache.get(device);
-    const cachedAt = QmartApi.appsHomeCacheAt.get(device) ?? 0;
+    const cached = QmartApi.appsHomeCache.get(cacheKey);
+    const cachedAt = QmartApi.appsHomeCacheAt.get(cacheKey) ?? 0;
     if (!forceRefresh && cached !== undefined && (now - cachedAt) < 5 * 60 * 1000) {
       return cached;
     }
     const fresh = await QmartApi.request<QmartAppsHomeData>(
-      `/api/v1/store/apps-home?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}`,
-      http.RequestMethod.GET
+      `/api/v1/store/apps-home?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}&lang=${encodeURIComponent(lang)}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
-    QmartApi.appsHomeCache.set(device, fresh);
-    QmartApi.appsHomeCacheAt.set(device, Date.now());
+    QmartApi.appsHomeCache.set(cacheKey, fresh);
+    QmartApi.appsHomeCacheAt.set(cacheKey, Date.now());
     return fresh;
   }
 
   static async getBundleManifest(): Promise<QmartBundleManifestItem[]> {
     return QmartApi.request<QmartBundleManifestItem[]>(
       '/api/v1/apps/bundle-manifest?edition=open_core&os_family=harmonyos',
-      http.RequestMethod.GET
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
-  static async getCategoryHub(category: string, device: string = 'all'): Promise<QmartCategoryHubData> {
+  static async getCategoryHub(category: string, device: string = 'all', langOverride?: string): Promise<QmartCategoryHubData> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
     return QmartApi.request<QmartCategoryHubData>(
-      `/api/v1/store/categories/${encodeURIComponent(category)}?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}`,
-      http.RequestMethod.GET
+      `/api/v1/store/categories/${encodeURIComponent(category)}?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}&lang=${encodeURIComponent(lang)}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
@@ -986,25 +1424,34 @@ export class QmartApi {
     category: string,
     by: string = 'downloads',
     device: string = 'all',
-    limit: number = 100
+    limit: number = 100,
+    langOverride?: string
   ): Promise<QmartAppSummary[]> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
     return QmartApi.request<QmartAppSummary[]>(
-      `/api/v1/store/categories/${encodeURIComponent(category)}/ranking?edition=open_core&os_family=harmonyos&by=${encodeURIComponent(by)}&device=${encodeURIComponent(device)}&limit=${limit}`,
-      http.RequestMethod.GET
+      `/api/v1/store/categories/${encodeURIComponent(category)}/ranking?edition=open_core&os_family=harmonyos&by=${encodeURIComponent(by)}&device=${encodeURIComponent(device)}&limit=${limit}&lang=${encodeURIComponent(lang)}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
-  static async getAppRelated(slug: string, device: string = 'all'): Promise<QmartAppRelatedData> {
+  static async getAppRelated(slug: string, device: string = 'all', langOverride?: string): Promise<QmartAppRelatedData> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
     return QmartApi.request<QmartAppRelatedData>(
-      `/api/v1/apps/${encodeURIComponent(slug)}/related?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}`,
-      http.RequestMethod.GET
+      `/api/v1/apps/${encodeURIComponent(slug)}/related?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}&lang=${encodeURIComponent(lang)}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
   static async getAppReviews(slug: string): Promise<QmartReviewsSummary> {
     return QmartApi.request<QmartReviewsSummary>(
       `/api/v1/apps/${encodeURIComponent(slug)}/reviews`,
-      http.RequestMethod.GET
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
@@ -1019,7 +1466,9 @@ export class QmartApi {
   static async getClaimStatus(slug: string): Promise<QmartClaimStatus> {
     return QmartApi.request<QmartClaimStatus>(
       `/api/v1/apps/${encodeURIComponent(slug)}/claim-status`,
-      http.RequestMethod.GET
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
@@ -1038,8 +1487,9 @@ export class QmartApi {
     return QmartApi.request<QmartClaimItem>(`/api/v1/claims/${claimId}/verify`, http.RequestMethod.POST, payload);
   }
 
-  static async listApps(query: string = '', category: string = '全部', device: string = ''): Promise<QmartAppSummary[]> {
-    const parts: string[] = ['edition=open_core', 'os_family=harmonyos'];
+  static async listApps(query: string = '', category: string = '全部', device: string = '', langOverride?: string): Promise<QmartAppSummary[]> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
+    const parts: string[] = ['edition=open_core', 'os_family=harmonyos', `lang=${encodeURIComponent(lang)}`];
     if (query.trim().length > 0) {
       parts.push(`q=${encodeURIComponent(query.trim())}`);
     }
@@ -1049,29 +1499,34 @@ export class QmartApi {
     if (device.length > 0) {
       parts.push(`device=${encodeURIComponent(device)}`);
     }
-    return QmartApi.request<QmartAppSummary[]>(`/api/v1/apps?${parts.join('&')}`, http.RequestMethod.GET);
-  }
-
-  static async getAppDetail(slug: string): Promise<QmartAppDetail> {
-    return QmartApi.request<QmartAppDetail>(
-      `/api/v1/apps/${encodeURIComponent(slug)}?edition=open_core&os_family=harmonyos`,
-      http.RequestMethod.GET
+    return QmartApi.request<QmartAppSummary[]>(
+      `/api/v1/apps?${parts.join('&')}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
-  static async recordDownload(slug: string): Promise<QmartReleaseItem> {
-    return QmartApi.request<QmartReleaseItem>(`/api/v1/apps/${encodeURIComponent(slug)}/download`, http.RequestMethod.POST);
+  static async getAppDetail(slug: string, langOverride?: string): Promise<QmartAppDetail> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
+    return QmartApi.request<QmartAppDetail>(
+      `/api/v1/apps/${encodeURIComponent(slug)}?edition=open_core&os_family=harmonyos&lang=${encodeURIComponent(lang)}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
+    );
   }
+
+  // ==========================================================================
+  // Developer Authentication & Release Freshness Actions
+  // ==========================================================================
 
   static async loginDeveloper(emailOrUsername: string, password: string): Promise<QmartAuthResult> {
     const payload: QmartLoginPayload = {
       email_or_username: emailOrUsername.trim(),
       password: password
     };
-    const res = await QmartApi.request<QmartAuthResult>('/api/v1/auth/login', http.RequestMethod.POST, payload);
-    QmartApi.setDevToken(res.access_token);
-    QmartApi.devUser = res.user;
-    return res;
+    return QmartApi.request<QmartAuthResult>('/api/v1/auth/login', http.RequestMethod.POST, payload, false);
   }
 
   static async registerDeveloper(
@@ -1088,24 +1543,16 @@ export class QmartApi {
       password: password,
       github_username: githubUsername.trim().length > 0 ? githubUsername.trim() : undefined
     };
-    const res = await QmartApi.request<QmartAuthResult>('/api/v1/auth/register', http.RequestMethod.POST, payload);
-    QmartApi.setDevToken(res.access_token);
-    QmartApi.devUser = res.user;
-    return res;
+    return QmartApi.request<QmartAuthResult>('/api/v1/auth/register', http.RequestMethod.POST, payload, false);
   }
 
   static async startGoogleLogin(): Promise<QmartGoogleLoginStart> {
-    return QmartApi.request<QmartGoogleLoginStart>('/api/v1/auth/google/start', http.RequestMethod.POST);
+    return QmartApi.request<QmartGoogleLoginStart>('/api/v1/auth/google/start', http.RequestMethod.POST, undefined, false);
   }
 
   static async pollGoogleLogin(transactionId: string): Promise<QmartGoogleLoginPoll> {
     const payload: QmartGooglePollPayload = { transaction_id: transactionId };
-    const res = await QmartApi.request<QmartGoogleLoginPoll>('/api/v1/auth/google/poll', http.RequestMethod.POST, payload);
-    if (res.status === 'complete' && res.access_token && res.user) {
-      QmartApi.setDevToken(res.access_token);
-      QmartApi.devUser = res.user;
-    }
-    return res;
+    return QmartApi.request<QmartGoogleLoginPoll>('/api/v1/auth/google/poll', http.RequestMethod.POST, payload, false);
   }
 
   static async getMyDeveloperApps(): Promise<QmartAppSummary[]> {
@@ -1113,9 +1560,12 @@ export class QmartApi {
   }
 
   static async checkAppUpdateNow(slug: string, force: boolean = true): Promise<QmartCheckAppUpdateResponse> {
+    // Strictly anonymous: never attach developer Bearer auth to public release freshness checks.
     return QmartApi.request<QmartCheckAppUpdateResponse>(
-      `/api/v1/apps/${encodeURIComponent(slug)}/check-update?force=${force ? 'true' : 'false'}`,
-      http.RequestMethod.POST
+      `/api/v1/apps/${encodeURIComponent(slug)}/check-update?edition=open_core&os_family=harmonyos&force=${force ? 'true' : 'false'}`,
+      http.RequestMethod.POST,
+      undefined,
+      false
     );
   }
 
@@ -1130,20 +1580,41 @@ export class QmartApi {
       source: source,
       client_id: clientId.length > 0 ? clientId : undefined
     };
+    // Strictly anonymous: never attach developer Bearer auth to crowdsourced update hints.
     return QmartApi.request<QmartCheckAppUpdateResponse>(
-      `/api/v1/apps/${encodeURIComponent(slug)}/update-hint`,
+      `/api/v1/apps/${encodeURIComponent(slug)}/update-hint?edition=open_core&os_family=harmonyos`,
       http.RequestMethod.POST,
-      body
+      body,
+      false
     );
+  }
+
+  private static isPrereleaseTag(tag: string, tagPrefix: string = ''): boolean {
+    let remainder = (tag || '').trim();
+    const prefix = (tagPrefix || '').trim();
+    if (prefix.length > 0 && remainder.toLowerCase().startsWith(prefix.toLowerCase())) {
+      remainder = remainder.substring(prefix.length);
+    }
+    // Strip SemVer build metadata (+...) and pure 5+ digit build-code suffixes (-1000036)
+    // before testing prerelease markers so tags like `0.7.2-1000036` are not misclassified.
+    remainder = remainder.split('+')[0].trim().replace(/-\d{5,}$/, '').trim();
+    if (/(?:^|[-._])(?:alpha|beta|rc|pre|preview|canary|nightly|snapshot|dev|exp|experimental)(?:[-._]?\d+)?$/i.test(remainder)) {
+      return true;
+    }
+    return /\d+\.\d+(?:\.\d+)*-[a-zA-Z]/.test(remainder);
   }
 
   /**
    * Zero-API-quota crowdsourced GitHub release probe running on the user's own device IP.
    * Fetches tiny `releases.atom` (~2-8 KB) and extracts the latest matching tag without touching api.github.com.
    */
-  static async probeGitHubLatestTag(githubRepo: string, tagPrefix: string = ''): Promise<string> {
-    const cleanRepo = (githubRepo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
-    if (cleanRepo.length === 0 || cleanRepo.indexOf('/') <= 0) {
+  static async probeGitHubLatestTag(
+    githubRepo: string,
+    tagPrefix: string = '',
+    includePrerelease: boolean = false
+  ): Promise<string> {
+    const cleanRepo = normalizeGitHubRepo(githubRepo);
+    if (cleanRepo.length === 0) {
       return '';
     }
     const prefixLower = (tagPrefix || '').trim().toLowerCase();
@@ -1166,7 +1637,11 @@ export class QmartApi {
       if (xml.length === 0) {
         return '';
       }
-      const pattern = /\/releases\/tag\/([^"'<>?#\s]+)/g;
+      const escapedRepo = cleanRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = new RegExp(
+        `<link\\b[^>]*\\bhref=["']https:\\/\\/github\\.com\\/${escapedRepo}\\/releases\\/tag\\/([^"'<>?#\\s]+)["']`,
+        'gi'
+      );
       let match: RegExpExecArray | null = pattern.exec(xml);
       while (match !== null) {
         const rawTag = match[1] || '';
@@ -1178,7 +1653,9 @@ export class QmartApi {
         }
         if (decoded.length > 0) {
           if (prefixLower.length === 0 || decoded.toLowerCase().startsWith(prefixLower)) {
-            return decoded;
+            if (includePrerelease || !QmartApi.isPrereleaseTag(decoded, tagPrefix)) {
+              return decoded;
+            }
           }
         }
         match = pattern.exec(xml);
@@ -1191,19 +1668,30 @@ export class QmartApi {
     }
   }
 
+  // ==========================================================================
+  // Anonymous Update Push & Local Watchlist Store (includeAuth = false)
+  // ==========================================================================
+
   static async getPushVapidPublicKey(): Promise<QmartVapidKeyResult> {
-    return QmartApi.request<QmartVapidKeyResult>('/api/v1/push/vapid-public-key', http.RequestMethod.GET);
+    return QmartApi.request<QmartVapidKeyResult>(
+      '/api/v1/push/vapid-public-key',
+      http.RequestMethod.GET,
+      undefined,
+      false
+    );
   }
 
   static async getPushStatus(clientId: string): Promise<QmartPushStatus> {
     return QmartApi.request<QmartPushStatus>(
       `/api/v1/push/status?client_id=${encodeURIComponent(clientId)}`,
-      http.RequestMethod.GET
+      http.RequestMethod.GET,
+      undefined,
+      false
     );
   }
 
   static async subscribePush(payload: QmartPushSubscribePayload): Promise<QmartPushStatus> {
-    return QmartApi.request<QmartPushStatus>('/api/v1/push/subscribe', http.RequestMethod.POST, payload);
+    return QmartApi.request<QmartPushStatus>('/api/v1/push/subscribe', http.RequestMethod.POST, payload, false);
   }
 
   static async requestMeowChallenge(
@@ -1216,7 +1704,12 @@ export class QmartApi {
       nickname: nickname.trim(),
       device_name: deviceName
     };
-    return QmartApi.request<QmartMeowChallengeResponse>('/api/v1/push/meow/challenge', http.RequestMethod.POST, body);
+    return QmartApi.request<QmartMeowChallengeResponse>(
+      '/api/v1/push/meow/challenge',
+      http.RequestMethod.POST,
+      body,
+      false
+    );
   }
 
   static async confirmMeowChallenge(
@@ -1231,37 +1724,172 @@ export class QmartApi {
       device_name: deviceName,
       enabled: enabled
     };
-    return QmartApi.request<QmartPushStatus>('/api/v1/push/meow/confirm', http.RequestMethod.POST, body);
+    return QmartApi.request<QmartPushStatus>('/api/v1/push/meow/confirm', http.RequestMethod.POST, body, false);
   }
 
   static async unsubscribePush(clientId: string): Promise<QmartPushStatus> {
     const body: QmartPushClientPayload = { client_id: clientId };
-    return QmartApi.request<QmartPushStatus>('/api/v1/push/unsubscribe', http.RequestMethod.POST, body);
+    return QmartApi.request<QmartPushStatus>('/api/v1/push/unsubscribe', http.RequestMethod.POST, body, false);
   }
 
   static async sendTestPush(clientId: string): Promise<Record<string, Object>> {
     const body: QmartPushClientPayload = { client_id: clientId };
-    return QmartApi.request<Record<string, Object>>('/api/v1/push/test', http.RequestMethod.POST, body);
+    return QmartApi.request<Record<string, Object>>('/api/v1/push/test', http.RequestMethod.POST, body, false);
   }
 
-  static async syncInstalledApps(
+  /**
+   * Explicitly opt in or out of release notifications for a single app in Open Core
+   * (no local installed-package scanning).
+   */
+  static async watchPushApp(
     clientId: string,
-    deviceName: string,
-    installed: QmartInstalledBundleInput[]
-  ): Promise<QmartSyncInstalledResponse> {
-    const body: QmartSyncInstalledPayload = {
+    slugOrBundle: string,
+    watch: boolean = true,
+    versionCode: number = 0,
+    versionName: string = ''
+  ): Promise<QmartPushStatus> {
+    const body: QmartPushWatchPayload = {
       client_id: clientId,
-      device_name: deviceName,
-      installed: installed
+      slug_or_bundle: slugOrBundle.trim(),
+      action: watch ? 'watch' : 'unwatch',
+      version_code: Math.max(0, Math.floor(versionCode)),
+      version_name: versionName.trim()
     };
-    return QmartApi.request<QmartSyncInstalledResponse>('/api/v1/push/sync-installed', http.RequestMethod.POST, body);
+    return QmartApi.request<QmartPushStatus>('/api/v1/push/watch', http.RequestMethod.POST, body, false);
   }
 
-  static async getQmartLatestRelease(refresh: boolean = false): Promise<QmartLatestSelfRelease> {
-    return QmartApi.request<QmartLatestSelfRelease>(
-      `/api/v1/qmart/latest?refresh=${refresh ? 'true' : 'false'}`,
-      http.RequestMethod.GET
-    );
+  static async getLocallyWatchedSlugs(context: common.UIAbilityContext): Promise<string[]> {
+    try {
+      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      const raw = String(await store.get('qmart_watched_slugs', '[]'));
+      const parsed = JSON.parse(raw) as Object;
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const out: string[] = [];
+      for (let i = 0; i < parsed.length; i++) {
+        const s = String(parsed[i]).trim();
+        if (s.length > 0 && !out.includes(s)) {
+          out.push(s);
+        }
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static async isAppWatchedLocally(context: common.UIAbilityContext, slug: string): Promise<boolean> {
+    const clean = slug.trim();
+    if (clean.length === 0) {
+      return false;
+    }
+    const list = await QmartApi.getLocallyWatchedSlugs(context);
+    return list.includes(clean);
+  }
+
+  static async setAppWatchedLocally(context: common.UIAbilityContext, slug: string, watched: boolean): Promise<void> {
+    const clean = slug.trim();
+    if (clean.length === 0) {
+      return;
+    }
+    try {
+      const list = await QmartApi.getLocallyWatchedSlugs(context);
+      const next: string[] = [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i] !== clean) {
+          next.push(list[i]);
+        }
+      }
+      if (watched) {
+        next.push(clean);
+      }
+      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      await store.put('qmart_watched_slugs', JSON.stringify(next));
+      await store.flush();
+    } catch (_) {
+      // ignore local watch persistence failure
+    }
+  }
+
+  static async clearWatchedSlugsLocally(context: common.UIAbilityContext): Promise<void> {
+    try {
+      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      await store.delete('qmart_watched_slugs');
+      await store.flush();
+    } catch (_) {
+      // ignore local watch cleanup failure
+    }
+  }
+
+  // ==========================================================================
+  // Developer Submission, Store Links & Media Management (includeAuth = true)
+  // ==========================================================================
+
+  private static isDefaultGlobalRegions(regions?: string[]): boolean {
+    if (!regions || regions.length === 0) {
+      return true;
+    }
+    if (regions.length === 1) {
+      const tag = (regions[0] ?? '').trim().toUpperCase();
+      return tag === 'GLOBAL' || tag === 'ALL';
+    }
+    return false;
+  }
+
+  private static buildGitHubImportPayload(
+    repo: string,
+    category: string,
+    prefix: string,
+    includePrerelease: boolean,
+    appgalleryUrl: string,
+    apptestUrl: string,
+    appgalleryRegions?: string[],
+    apptestRegions?: string[],
+    appId?: number
+  ): QmartGitHubImportPayload {
+    const hasExistingApp = appId !== undefined && appId > 0;
+    const trimmedAgUrl = appgalleryUrl.trim();
+    const trimmedAtUrl = apptestUrl.trim();
+    const payload: QmartGitHubImportPayload = {
+      github_repo: repo.trim(),
+      release_tag_prefix: prefix.trim().length > 0 ? prefix.trim() : undefined,
+      category: category,
+      include_prerelease: includePrerelease
+    };
+    if (hasExistingApp) {
+      payload.app_id = appId;
+      payload.appgallery_url = trimmedAgUrl;
+      payload.apptest_url = trimmedAtUrl;
+      if (appgalleryRegions !== undefined) {
+        payload.appgallery_regions = appgalleryRegions;
+      }
+      if (apptestRegions !== undefined) {
+        payload.apptest_regions = apptestRegions;
+      }
+    } else {
+      if (trimmedAgUrl.length > 0) {
+        payload.appgallery_url = trimmedAgUrl;
+      }
+      if (trimmedAtUrl.length > 0) {
+        payload.apptest_url = trimmedAtUrl;
+      }
+      if (
+        appgalleryRegions !== undefined &&
+        appgalleryRegions.length > 0 &&
+        !QmartApi.isDefaultGlobalRegions(appgalleryRegions)
+      ) {
+        payload.appgallery_regions = appgalleryRegions;
+      }
+      if (
+        apptestRegions !== undefined &&
+        apptestRegions.length > 0 &&
+        !QmartApi.isDefaultGlobalRegions(apptestRegions)
+      ) {
+        payload.apptest_regions = apptestRegions;
+      }
+    }
+    return payload;
   }
 
   static async importFromGitHub(
@@ -1270,27 +1898,37 @@ export class QmartApi {
     prefix: string,
     includePrerelease: boolean,
     appgalleryUrl: string = '',
-    apptestUrl: string = ''
+    apptestUrl: string = '',
+    appgalleryRegions?: string[],
+    apptestRegions?: string[],
+    appId?: number
   ): Promise<QmartAppDetail> {
-    const payload: QmartGitHubImportPayload = {
-      github_repo: repo.trim(),
-      release_tag_prefix: prefix.trim().length > 0 ? prefix.trim() : undefined,
-      category: category,
-      include_prerelease: includePrerelease,
-      appgallery_url: appgalleryUrl.trim().length > 0 ? appgalleryUrl.trim() : undefined,
-      apptest_url: apptestUrl.trim().length > 0 ? apptestUrl.trim() : undefined
-    };
+    const payload: QmartGitHubImportPayload = QmartApi.buildGitHubImportPayload(
+      repo,
+      category,
+      prefix,
+      includePrerelease,
+      appgalleryUrl,
+      apptestUrl,
+      appgalleryRegions,
+      apptestRegions,
+      appId
+    );
     return QmartApi.request<QmartAppDetail>('/api/v1/developer/apps/import-github', http.RequestMethod.POST, payload);
   }
 
   static async updateAppStoreLinks(
     appId: number,
     appgalleryUrl: string,
-    apptestUrl: string
+    apptestUrl: string,
+    appgalleryRegions?: string[],
+    apptestRegions?: string[]
   ): Promise<QmartAppDetail> {
     const payload: QmartStoreLinksPayload = {
       appgallery_url: appgalleryUrl.trim().length > 0 ? appgalleryUrl.trim() : null,
-      apptest_url: apptestUrl.trim().length > 0 ? apptestUrl.trim() : null
+      apptest_url: apptestUrl.trim().length > 0 ? apptestUrl.trim() : null,
+      appgallery_regions: appgalleryRegions,
+      apptest_regions: apptestRegions
     };
     return QmartApi.request<QmartAppDetail>(
       `/api/v1/developer/apps/${appId}/store-links`,
@@ -1303,8 +1941,8 @@ export class QmartApi {
     return QmartApi.request<QmartAppDetail>(`/api/v1/developer/apps/${appId}`, http.RequestMethod.GET);
   }
 
-  static async syncDeveloperAppGitHub(appId: number): Promise<Record<string, Object>> {
-    return QmartApi.request<Record<string, Object>>(`/api/v1/developer/apps/${appId}/sync-github`, http.RequestMethod.POST);
+  static async syncDeveloperAppGitHub(appId: number): Promise<QmartGitHubSyncRes> {
+    return QmartApi.request<QmartGitHubSyncRes>(`/api/v1/developer/apps/${appId}/sync-github`, http.RequestMethod.POST);
   }
 
   static async submitForReview(appId: number): Promise<QmartAppDetail> {
@@ -1317,51 +1955,23 @@ export class QmartApi {
     prefix: string,
     includePrerelease: boolean,
     appgalleryUrl: string = '',
-    apptestUrl: string = ''
+    apptestUrl: string = '',
+    appgalleryRegions?: string[],
+    apptestRegions?: string[],
+    appId?: number
   ): Promise<QmartAppDetail> {
-    const payload: QmartGitHubImportPayload = {
-      github_repo: repo.trim(),
-      release_tag_prefix: prefix.trim().length > 0 ? prefix.trim() : undefined,
-      category: category,
-      include_prerelease: includePrerelease,
-      appgallery_url: appgalleryUrl.trim().length > 0 ? appgalleryUrl.trim() : undefined,
-      apptest_url: apptestUrl.trim().length > 0 ? apptestUrl.trim() : undefined
-    };
-    return QmartApi.request<QmartAppDetail>('/api/v1/admin/apps/import-github', http.RequestMethod.POST, payload);
-  }
-
-  static async uploadAppPackage(
-    filename: string,
-    bytes: Uint8Array,
-    category: string,
-    name: string = '',
-    subtitle: string = '',
-    appgalleryUrl: string = '',
-    apptestUrl: string = ''
-  ): Promise<QmartAppDetail> {
-    const fields = new Map<string, string>();
-    fields.set('category', category);
-    if (name.trim().length > 0) {
-      fields.set('name', name.trim());
-    }
-    if (subtitle.trim().length > 0) {
-      fields.set('subtitle', subtitle.trim());
-    }
-    if (appgalleryUrl.trim().length > 0) {
-      fields.set('appgallery_url', appgalleryUrl.trim());
-    }
-    if (apptestUrl.trim().length > 0) {
-      fields.set('apptest_url', apptestUrl.trim());
-    }
-    return QmartApi.uploadMultipart<QmartAppDetail>(
-      '/api/v1/developer/apps/upload-package',
-      'file',
-      filename,
-      'application/octet-stream',
-      bytes,
-      fields,
-      180000
+    const payload: QmartGitHubImportPayload = QmartApi.buildGitHubImportPayload(
+      repo,
+      category,
+      prefix,
+      includePrerelease,
+      appgalleryUrl,
+      apptestUrl,
+      appgalleryRegions,
+      apptestRegions,
+      appId
     );
+    return QmartApi.request<QmartAppDetail>('/api/v1/admin/apps/import-github', http.RequestMethod.POST, payload);
   }
 
   static async uploadAppScreenshot(
@@ -1416,6 +2026,10 @@ export class QmartApi {
     return QmartApi.request<QmartAppDetail>(path, http.RequestMethod.POST);
   }
 
+  // ==========================================================================
+  // Staff & Admin Moderation Queues (includeAuth = true)
+  // ==========================================================================
+
   static async getStaffQueuesSummary(): Promise<QmartReviewQueuesSummary> {
     return QmartApi.request<QmartReviewQueuesSummary>('/api/v1/admin/queues/summary', http.RequestMethod.GET);
   }
@@ -1436,6 +2050,10 @@ export class QmartApi {
     return QmartApi.request<QmartAppDetail>(`/api/v1/admin/apps/${appId}`, http.RequestMethod.GET);
   }
 
+  static async syncAdminAppGitHub(appId: number): Promise<QmartGitHubSyncRes> {
+    return QmartApi.request<QmartGitHubSyncRes>(`/api/v1/admin/apps/${appId}/sync-github`, http.RequestMethod.POST);
+  }
+
   static async publishAppAsStaff(appId: number, reviewNote: string = ''): Promise<QmartAppDetail> {
     const payload: QmartReviewNotePayload = { review_note: reviewNote.trim() };
     return QmartApi.request<QmartAppDetail>(`/api/v1/admin/apps/${appId}/publish`, http.RequestMethod.POST, payload);
@@ -1447,8 +2065,12 @@ export class QmartApi {
   }
 
   static async unpublishAppAsStaff(appId: number, reviewNote: string = ''): Promise<QmartAppDetail> {
-    const payload: QmartReviewNotePayload = { review_note: reviewNote.trim() };
-    return QmartApi.request<QmartAppDetail>(`/api/v1/admin/apps/${appId}/unpublish`, http.RequestMethod.POST, payload);
+    const trimmed = reviewNote.trim();
+    if (trimmed.length > 0) {
+      const payload: QmartReviewNotePayload = { review_note: trimmed };
+      return QmartApi.request<QmartAppDetail>(`/api/v1/admin/apps/${appId}/unpublish`, http.RequestMethod.POST, payload);
+    }
+    return QmartApi.request<QmartAppDetail>(`/api/v1/admin/apps/${appId}/unpublish`, http.RequestMethod.POST);
   }
 
   static async listAdminClaims(statusFilter: string = ''): Promise<QmartAdminClaimItem[]> {
@@ -1510,49 +2132,438 @@ export class QmartApi {
     );
   }
 
+  static async listAdminTakedowns(statusFilter: string = ''): Promise<QmartAdminTakedownItem[]> {
+    const qs = statusFilter.trim().length > 0 ? `?status=${encodeURIComponent(statusFilter.trim())}` : '';
+    return QmartApi.request<QmartAdminTakedownItem[]>(`/api/v1/admin/takedowns${qs}`, http.RequestMethod.GET);
+  }
+
+  static async resolveTakedownAsStaff(
+    takedownId: number,
+    decision: 'under_review' | 'taken_down' | 'rejected' | 'counter_notice',
+    resolutionNote: string = ''
+  ): Promise<QmartAdminTakedownItem> {
+    const payload: QmartTakedownResolvePayload = {
+      decision: decision,
+      resolution_note: resolutionNote.trim()
+    };
+    return QmartApi.request<QmartAdminTakedownItem>(
+      `/api/v1/admin/takedowns/${takedownId}/resolve`,
+      http.RequestMethod.POST,
+      payload
+    );
+  }
+
+  // ==========================================================================
+  // Anonymous Client Identity & Telemetry Privacy (includeAuth = false)
+  // ==========================================================================
+
+  private static parseStoredClientIdList(raw: string): string[] {
+    try {
+      const parsed = JSON.parse(raw) as Object;
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const out: string[] = [];
+      for (let i = 0; i < parsed.length; i++) {
+        const s = String(parsed[i]).trim();
+        if (s.length >= 8 && out.indexOf(s) < 0) {
+          out.push(s);
+        }
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  private static async recordLegacyClientIds(
+    devStore: preferences.Preferences,
+    ids: string[]
+  ): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    try {
+      const raw = String(await devStore.get('qmart_legacy_client_ids', '[]'));
+      const existing = QmartApi.parseStoredClientIdList(raw);
+      let changed = false;
+      for (let i = 0; i < ids.length; i++) {
+        const clean = (ids[i] ?? '').trim();
+        if (clean.length >= 8 && existing.indexOf(clean) < 0) {
+          existing.push(clean);
+          changed = true;
+        }
+      }
+      if (changed) {
+        await devStore.put('qmart_legacy_client_ids', JSON.stringify(existing));
+        await devStore.flush();
+      }
+    } catch (_) {
+      // ignore legacy ID persistence error
+    }
+  }
+
+  /**
+   * Collects every distinct persisted client ID across current and legacy preference
+   * stores (including any historical IDs preserved before unifying). NEVER mints a new ID.
+   */
+  static async getAllExistingClientIds(context: common.UIAbilityContext): Promise<string[]> {
+    const out: string[] = [];
+    const pushUnique = (raw: string): void => {
+      const clean = (raw ?? '').trim();
+      if (clean.length >= 8 && out.indexOf(clean) < 0) {
+        out.push(clean);
+      }
+    };
+    try {
+      const devStore = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      pushUnique(String(await devStore.get('qmart_client_id', '')));
+      const legacy = QmartApi.parseStoredClientIdList(String(await devStore.get('qmart_legacy_client_ids', '[]')));
+      for (let i = 0; i < legacy.length; i++) {
+        pushUnique(legacy[i]);
+      }
+    } catch (_) {
+      // ignore
+    }
+    try {
+      const pushStore = await preferences.getPreferences(context, PUSH_CLIENT_STORE);
+      pushUnique(String(await pushStore.get('clientId', '')));
+    } catch (_) {
+      // ignore
+    }
+    try {
+      const legacyPushStore = await preferences.getPreferences(context, LEGACY_PUSH_CLIENT_STORE);
+      pushUnique(String(await legacyPushStore.get('clientId', '')));
+    } catch (_) {
+      // ignore
+    }
+    return out;
+  }
+
+  /**
+   * Returns the previously persisted anonymous client ID if one already exists,
+   * or `''` if none has ever been created. NEVER mints a new identifier.
+   */
+  static async getExistingClientId(context: common.UIAbilityContext): Promise<string> {
+    const all = await QmartApi.getAllExistingClientIds(context);
+    return all.length > 0 ? all[0] : '';
+  }
+
+  /**
+   * Single unified client ID store shared across anonymous telemetry and explicit
+   * update-watch push subscriptions. Preserves any distinct legacy client IDs before
+   * unifying so opt-out can scrub all historical IDs cleanly.
+   */
   static async getOrCreateClientId(context: common.UIAbilityContext): Promise<string> {
     try {
-      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
-      const existing = String(await store.get('qmart_client_id', ''));
-      if (existing.length >= 8) {
-        return existing;
+      const devStore = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      let pushStore: preferences.Preferences | undefined = undefined;
+      try {
+        pushStore = await preferences.getPreferences(context, PUSH_CLIENT_STORE);
+      } catch (_) {
+        pushStore = undefined;
       }
-      const generated = `qm-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
-      await store.put('qmart_client_id', generated);
-      await store.flush();
-      return generated;
+      let legacyPushCid = '';
+      try {
+        const legacyPushStore = await preferences.getPreferences(context, LEGACY_PUSH_CLIENT_STORE);
+        legacyPushCid = String(await legacyPushStore.get('clientId', '')).trim();
+      } catch (_) {
+        legacyPushCid = '';
+      }
+
+      const devCid = String(await devStore.get('qmart_client_id', '')).trim();
+      const pushCid = pushStore ? String(await pushStore.get('clientId', '')).trim() : '';
+
+      let canonical = '';
+      if (devCid.length >= 8) {
+        canonical = devCid;
+      } else if (pushCid.length >= 8) {
+        canonical = pushCid;
+      } else if (legacyPushCid.length >= 8) {
+        canonical = legacyPushCid;
+      } else {
+        canonical = `qm-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+      }
+
+      // Preserve any distinct legacy client IDs BEFORE unifying stores to `canonical`.
+      const displaced: string[] = [];
+      if (devCid.length >= 8 && devCid !== canonical) {
+        displaced.push(devCid);
+      }
+      if (pushCid.length >= 8 && pushCid !== canonical && displaced.indexOf(pushCid) < 0) {
+        displaced.push(pushCid);
+      }
+      if (legacyPushCid.length >= 8 && legacyPushCid !== canonical && displaced.indexOf(legacyPushCid) < 0) {
+        displaced.push(legacyPushCid);
+      }
+      if (displaced.length > 0) {
+        await QmartApi.recordLegacyClientIds(devStore, displaced);
+      }
+
+      if (devCid !== canonical) {
+        await devStore.put('qmart_client_id', canonical);
+        await devStore.flush();
+      }
+      if (pushStore && pushCid !== canonical) {
+        try {
+          await pushStore.put('clientId', canonical);
+          await pushStore.flush();
+        } catch (_) {
+          // ignore secondary store sync failure
+        }
+      }
+      return canonical;
     } catch (_) {
       return `qm-ephemeral-${Date.now().toString(36)}`;
     }
   }
 
+  /**
+   * Checks whether anonymous telemetry is enabled.
+   * Defaults to `true` when unset, and fails closed (`false`) if preference storage cannot be read.
+   */
   static async isTelemetryEnabled(context: common.UIAbilityContext): Promise<boolean> {
     try {
       const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
       const val = await store.get('qmart_telemetry_enabled', true);
       return Boolean(val);
     } catch (_) {
-      return true;
+      return false;
     }
   }
 
-  static async setTelemetryEnabled(context: common.UIAbilityContext, enabled: boolean): Promise<void> {
+  static async flushPendingTelemetryOptOut(context: common.UIAbilityContext): Promise<boolean> {
     try {
       const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      const pending = Boolean(await store.get('qmart_telemetry_optout_pending', false));
+      const enabled = Boolean(await store.get('qmart_telemetry_enabled', true));
+      if (!pending || enabled) {
+        return false;
+      }
+      const cids = await QmartApi.getAllExistingClientIds(context);
+      if (cids.length === 0) {
+        // No client ID was ever minted; clear stale pending flag without network call.
+        await store.put('qmart_telemetry_optout_pending', false);
+        await store.flush();
+        return true;
+      }
+      let allOk = true;
+      for (let i = 0; i < cids.length; i++) {
+        try {
+          const payload: QmartTelemetryOptOutPayload = { client_id: cids[i] };
+          const res = await QmartApi.request<QmartTelemetryOptOutResponse>(
+            '/api/v1/telemetry/opt-out',
+            http.RequestMethod.POST,
+            payload,
+            false
+          );
+          if (res && res.ok === false) {
+            allOk = false;
+          }
+        } catch (_) {
+          allOk = false;
+        }
+      }
+      if (allOk) {
+        await store.put('qmart_telemetry_optout_pending', false);
+        await store.flush();
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static async flushPendingTelemetryOptIn(context: common.UIAbilityContext): Promise<boolean> {
+    try {
+      const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
+      const pending = Boolean(await store.get('qmart_telemetry_opt_in_pending', false));
+      const enabled = Boolean(await store.get('qmart_telemetry_enabled', true));
+      if (!pending || !enabled) {
+        return true;
+      }
+      const cid = await QmartApi.getOrCreateClientId(context);
+      const payload: QmartTelemetryOptInPayload = { client_id: cid };
+      const res = await QmartApi.request<QmartTelemetryOptInResponse>(
+        '/api/v1/telemetry/opt-in',
+        http.RequestMethod.POST,
+        payload,
+        false
+      );
+      if (!res || res.ok !== false) {
+        await store.put('qmart_telemetry_opt_in_pending', false);
+        await store.put('qmart_last_heartbeat_at', 0);
+        await store.flush();
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static async setTelemetryEnabled(
+    context: common.UIAbilityContext,
+    enabled: boolean
+  ): Promise<QmartTelemetryToggleResult> {
+    let store: preferences.Preferences;
+    try {
+      store = await preferences.getPreferences(context, DEV_SESSION_STORE);
       await store.put('qmart_telemetry_enabled', enabled);
+      if (enabled) {
+        await store.put('qmart_telemetry_optout_pending', false);
+        await store.put('qmart_telemetry_opt_in_pending', true);
+        await store.put('qmart_last_heartbeat_at', 0);
+      } else {
+        await store.put('qmart_telemetry_opt_in_pending', false);
+      }
       await store.flush();
-      if (!enabled) {
+    } catch (err) {
+      return {
+        ok: false,
+        synced: false,
+        saved: false,
+        enabled: !enabled,
+        remoteScrubbed: false,
+        pendingRemoteScrub: false,
+        pendingRetry: false,
+        detail: errorText(err)
+      };
+    }
+
+    if (enabled) {
+      try {
         const cid = await QmartApi.getOrCreateClientId(context);
-        const payload: QmartTelemetryOptOutPayload = { client_id: cid };
-        await QmartApi.request<Record<string, Object>>(
+        const payload: QmartTelemetryOptInPayload = { client_id: cid };
+        const res = await QmartApi.request<QmartTelemetryOptInResponse>(
+          '/api/v1/telemetry/opt-in',
+          http.RequestMethod.POST,
+          payload,
+          false
+        );
+        const ok = !res || res.ok !== false;
+        if (ok) {
+          await store.put('qmart_telemetry_opt_in_pending', false);
+          await store.put('qmart_last_heartbeat_at', 0);
+          await store.flush();
+          return {
+            ok: true,
+            synced: true,
+            saved: true,
+            enabled: true,
+            remoteScrubbed: false,
+            pendingRemoteScrub: false,
+            pendingRetry: false,
+            detail: res?.detail ?? ''
+          };
+        }
+        return {
+          ok: true,
+          synced: false,
+          saved: true,
+          enabled: true,
+          remoteScrubbed: false,
+          pendingRemoteScrub: false,
+          pendingRetry: true,
+          detail: res?.detail ?? ''
+        };
+      } catch (err) {
+        return {
+          ok: true,
+          synced: false,
+          saved: true,
+          enabled: true,
+          remoteScrubbed: false,
+          pendingRemoteScrub: false,
+          pendingRetry: true,
+          detail: errorText(err)
+        };
+      }
+    }
+
+    // Opt-out path: NEVER mint a new client ID just to send an opt-out request.
+    // Scrub EVERY distinct stored client ID (current + any legacy IDs).
+    const cids = await QmartApi.getAllExistingClientIds(context);
+    if (cids.length === 0) {
+      try {
+        await store.put('qmart_telemetry_optout_pending', false);
+        await store.flush();
+      } catch (_) {
+        // ignore
+      }
+      return {
+        ok: true,
+        synced: true,
+        saved: true,
+        enabled: false,
+        remoteScrubbed: true,
+        pendingRemoteScrub: false,
+        pendingRetry: false,
+        detail: ''
+      };
+    }
+
+    try {
+      await store.put('qmart_telemetry_optout_pending', true);
+      await store.flush();
+    } catch (_) {
+      // continue to attempt immediate scrub
+    }
+
+    let allOk = true;
+    let lastDetail = '';
+    for (let i = 0; i < cids.length; i++) {
+      try {
+        const payload: QmartTelemetryOptOutPayload = { client_id: cids[i] };
+        const res = await QmartApi.request<QmartTelemetryOptOutResponse>(
           '/api/v1/telemetry/opt-out',
           http.RequestMethod.POST,
-          payload
-        ).catch(() => {});
+          payload,
+          false
+        );
+        const ok = !res || res.ok !== false;
+        if (!ok) {
+          allOk = false;
+        }
+        if (res && res.detail) {
+          lastDetail = res.detail;
+        }
+      } catch (err) {
+        allOk = false;
+        lastDetail = errorText(err);
       }
-    } catch (_) {
-      // Non-fatal preference/opt-out failure
     }
+
+    if (allOk) {
+      try {
+        await store.put('qmart_telemetry_optout_pending', false);
+        await store.flush();
+      } catch (_) {
+        // ignore
+      }
+      return {
+        ok: true,
+        synced: true,
+        saved: true,
+        enabled: false,
+        // HTTP 200 { ok: true } means server opt-out + scrub succeeded (even if no historical IP existed).
+        remoteScrubbed: true,
+        pendingRemoteScrub: false,
+        pendingRetry: false,
+        detail: lastDetail
+      };
+    }
+    return {
+      ok: true,
+      synced: false,
+      saved: true,
+      enabled: false,
+      remoteScrubbed: false,
+      pendingRemoteScrub: true,
+      pendingRetry: true,
+      detail: lastDetail
+    };
   }
 
   static async sendClientHeartbeat(
@@ -1565,7 +2576,12 @@ export class QmartApi {
     locale: string
   ): Promise<void> {
     try {
+      await QmartApi.flushPendingTelemetryOptOut(context);
       if (!(await QmartApi.isTelemetryEnabled(context))) {
+        return;
+      }
+      const optInFlushed = await QmartApi.flushPendingTelemetryOptIn(context);
+      if (!optInFlushed) {
         return;
       }
       const store = await preferences.getPreferences(context, DEV_SESSION_STORE);
@@ -1587,7 +2603,13 @@ export class QmartApi {
         os_version: osVersion,
         locale: locale
       };
-      await QmartApi.request<Record<string, Object>>('/api/v1/telemetry/heartbeat', http.RequestMethod.POST, payload);
+      // Strictly anonymous: never attach developer Bearer auth to telemetry heartbeats.
+      await QmartApi.request<Record<string, Object>>(
+        '/api/v1/telemetry/heartbeat',
+        http.RequestMethod.POST,
+        payload,
+        false
+      );
       await store.put('qmart_last_heartbeat_at', Date.now());
       await store.put('qmart_last_heartbeat_ver', versionCode);
       await store.flush();

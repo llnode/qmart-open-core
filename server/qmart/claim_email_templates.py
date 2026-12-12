@@ -1,9 +1,25 @@
-"""HTML & plaintext email templates for Qmart developer app claim verification & status updates."""
+"""HTML & plaintext email templates for Qmart Open Core developer claim verification and status updates.
+
+Security invariants:
+  - All dynamic fields are HTML-escaped via `html.escape()`.
+  - CTA hyperlinks are constrained to `https://` / `http://` via `_safe_cta_url()`
+    so malformed links cannot inject `javascript:` or other active URI schemes.
+"""
 from __future__ import annotations
 
 from html import escape
 
 from .email_templates import RenderedEmail, normalize_email_locale
+
+
+def _safe_cta_url(url: str | None) -> str:
+    """Allow only absolute http(s) URLs in email CTA anchors (case-insensitive)."""
+    raw = (url or "").strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return "#"
+    if raw.lower().startswith(("https://", "http://")):
+        return raw
+    return "#"
 
 
 def _pick_claim_lang(locale: str | None) -> str:
@@ -46,14 +62,14 @@ def _wrap_claim_email_html(
         if cta_primary:
             label, url = cta_primary
             btns.append(
-                f'<a href="{escape(url)}" style="display:inline-block;padding:12px 22px;border-radius:10px;'
+                f'<a href="{escape(_safe_cta_url(url))}" style="display:inline-block;padding:12px 22px;border-radius:10px;'
                 f'background:{escape(accent)};color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;">'
                 f"{escape(label)}</a>"
             )
         if cta_secondary:
             label, url = cta_secondary
             btns.append(
-                f'<a href="{escape(url)}" style="display:inline-block;padding:12px 20px;border-radius:10px;'
+                f'<a href="{escape(_safe_cta_url(url))}" style="display:inline-block;padding:12px 20px;border-radius:10px;'
                 f'background:#F1F5F9;color:#0F172A;border:1px solid #CBD5E1;text-decoration:none;font-weight:600;font-size:14px;">'
                 f"{escape(label)}</a>"
             )

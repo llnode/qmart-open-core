@@ -1,6 +1,18 @@
+/**
+ * Qmart Open Core — Opt-In Update Push Configuration Dialog.
+ *
+ * Open Core compliance & privacy invariants:
+ * - Uses the single unified anonymous client ID from `QmartApi.getOrCreateClientId()`.
+ * - Never scans or uploads the device's locally installed application bundles; users
+ *   explicitly opt in per app via the "Watch Updates" button on `QmartDetail`.
+ * - Enforces HTTPS-only WebPush endpoints (`OpenCoreStoreActions.isAllowedExternalUrl`)
+ *   and dynamically reflects the active catalog server host (`QmartApi.getBaseHost()`).
+ */
 import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
 import { promptAction } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
 import {
   QmartApi,
   QmartMeowChallengeResponse,
@@ -9,10 +21,15 @@ import {
 } from '../data/QmartApi';
 import { QMART_DEFAULT_ACCENT } from '../data/QmartAppearance';
 import { QmartI18n } from '../data/QmartI18n';
-import { QmartUpdateService } from '../data/QmartUpdateService';
+import { errorText } from '../jobs/ErrorText';
 import { Palette } from '../theme/Palette';
 import { StoreLayout } from '../theme/StoreDesign';
 import { QmartGlassButton } from './QmartGlassButton';
+
+const PUSH_PREFS_NAME = 'qmart-opencore-update-push';
+const KEY_WEBPUSH_ENDPOINT = 'webpush_endpoint';
+const KEY_WEBPUSH_P256DH = 'webpush_p256dh';
+const KEY_WEBPUSH_AUTH = 'webpush_auth';
 
 @Component
 export struct UpdatePushDialog {
@@ -54,6 +71,20 @@ export struct UpdatePushDialog {
     return Boolean(this.pushStatus?.configured && this.pushStatus.channel === 'meow' && this.pushStatus.meow_verified);
   }
 
+  private hasRemoteDeliveryChannel(): boolean {
+    if (!this.pushStatus?.configured) {
+      return false;
+    }
+    if (this.pushStatus.channel === 'meow') {
+      return Boolean(this.pushStatus.meow_verified);
+    }
+    return this.pushStatus.channel === 'webpush';
+  }
+
+  private isNativeWatchlistOnly(): boolean {
+    return Boolean(this.pushStatus?.configured && this.pushStatus.channel === 'native');
+  }
+
   aboutToAppear(): void {
     this.disposed = false;
     this.loadState();
@@ -63,11 +94,62 @@ export struct UpdatePushDialog {
     this.disposed = true;
   }
 
+  private withConfiguredHost(text: string): string {
+    return text.replace('mart.qabc.net', QmartApi.getBaseHost());
+  }
+
+  private async loadCachedWebPush(): Promise<void> {
+    try {
+      const store = await preferences.getPreferences(this.ctx(), PUSH_PREFS_NAME);
+      const ep = String(await store.get(KEY_WEBPUSH_ENDPOINT, '')).trim();
+      const p2 = String(await store.get(KEY_WEBPUSH_P256DH, '')).trim();
+      const au = String(await store.get(KEY_WEBPUSH_AUTH, '')).trim();
+      if (!this.disposed) {
+        if (ep.length > 0 && this.endpoint.length === 0) {
+          this.endpoint = ep;
+        }
+        if (p2.length > 0 && this.p256dh.length === 0) {
+          this.p256dh = p2;
+        }
+        if (au.length > 0 && this.authKey.length === 0) {
+          this.authKey = au;
+        }
+      }
+    } catch (_) {
+      // ignore local cache read failure
+    }
+  }
+
+  private async saveCachedWebPush(ep: string, p2: string, au: string): Promise<void> {
+    try {
+      const store = await preferences.getPreferences(this.ctx(), PUSH_PREFS_NAME);
+      await store.put(KEY_WEBPUSH_ENDPOINT, ep);
+      await store.put(KEY_WEBPUSH_P256DH, p2);
+      await store.put(KEY_WEBPUSH_AUTH, au);
+      await store.flush();
+    } catch (_) {
+      // ignore local cache write failure
+    }
+  }
+
+  private async clearCachedWebPush(): Promise<void> {
+    try {
+      const store = await preferences.getPreferences(this.ctx(), PUSH_PREFS_NAME);
+      await store.put(KEY_WEBPUSH_ENDPOINT, '');
+      await store.put(KEY_WEBPUSH_P256DH, '');
+      await store.put(KEY_WEBPUSH_AUTH, '');
+      await store.flush();
+    } catch (_) {
+      // ignore local cache clear failure
+    }
+  }
+
   private async loadState(): Promise<void> {
     this.loading = true;
     this.statusMsg = '';
     try {
-      this.clientId = await QmartUpdateService.getOrCreateClientId(this.ctx());
+      await this.loadCachedWebPush();
+      this.clientId = await QmartApi.getOrCreateClientId(this.ctx());
       const vapid = await QmartApi.getPushVapidPublicKey();
       const st = await QmartApi.getPushStatus(this.clientId);
       if (this.disposed) {
@@ -81,7 +163,7 @@ export struct UpdatePushDialog {
       }
     } catch (err) {
       if (!this.disposed) {
-        this.statusMsg = QmartI18n.tf('push_connect_failed', { 'err': String(err) }, this.locale);
+        this.statusMsg = QmartI18n.tf('push_connect_failed', { 'err': errorText(err) }, this.locale);
       }
     } finally {
       if (!this.disposed) {
@@ -127,7 +209,7 @@ export struct UpdatePushDialog {
       }
     } catch (err) {
       if (!this.disposed) {
-        this.statusMsg = String(err);
+        this.statusMsg = errorText(err);
       }
     } finally {
       if (!this.disposed) {
@@ -160,19 +242,12 @@ export struct UpdatePushDialog {
         this.meowPendingTarget = '';
         this.meowCode = '';
         this.statusMsg = this.isZh()
-          ? `MeoW 推送已开启（${st.meow_nickname ?? this.meowNickname.trim()}），正在同步本机应用清单…`
-          : `MeoW push enabled (${st.meow_nickname ?? this.meowNickname.trim()}); syncing installed apps…`;
-      }
-      await QmartUpdateService.syncAndCheckInstalledUpdates(this.ctx(), false, true);
-      if (!this.disposed) {
-        this.pushStatus = await QmartApi.getPushStatus(this.clientId);
-        this.statusMsg = this.isZh()
-          ? `MeoW 更新推送已开启（${this.pushStatus.meow_nickname ?? ''}）`
-          : `MeoW update push enabled (${this.pushStatus.meow_nickname ?? ''})`;
+          ? `MeoW 推送已开启（${st.meow_nickname ?? this.meowNickname.trim()}）`
+          : `MeoW push enabled (${st.meow_nickname ?? this.meowNickname.trim()})`;
       }
     } catch (err) {
       if (!this.disposed) {
-        this.statusMsg = String(err);
+        this.statusMsg = errorText(err);
       }
     } finally {
       if (!this.disposed) {
@@ -182,13 +257,33 @@ export struct UpdatePushDialog {
   }
 
   private async applyEnabledToggle(nextEnabled: boolean): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const prev = this.enabledSwitch;
     this.enabledSwitch = nextEnabled;
-    if (!this.pushStatus?.configured || this.busy) {
+    if (!this.pushStatus?.configured) {
       return;
     }
     const ch = this.pushStatus.channel;
-    if (ch !== 'meow' && ch !== 'native') {
-      return;
+    const cleanEp = this.endpoint.trim();
+    const cleanP2 = this.p256dh.trim();
+    const cleanAu = this.authKey.trim();
+    if (ch === 'webpush') {
+      if (!cleanEp || !cleanP2 || !cleanAu) {
+        this.enabledSwitch = prev;
+        this.statusMsg = this.isZh()
+          ? '切换 WebPush 开关前，请先填写并保存完整的 HTTPS Endpoint、p256dh 与 auth 密钥'
+          : 'Fill and save your HTTPS WebPush endpoint, p256dh, and auth keys before toggling WebPush';
+        return;
+      }
+      if (!OpenCoreStoreActions.isAllowedExternalUrl(cleanEp)) {
+        this.enabledSwitch = prev;
+        this.statusMsg = this.isZh()
+          ? 'WebPush Endpoint 必须使用安全的 HTTPS 链接'
+          : 'WebPush endpoint must be a valid HTTPS URL';
+        return;
+      }
     }
     this.busy = true;
     try {
@@ -196,6 +291,9 @@ export struct UpdatePushDialog {
       const subPayload: QmartPushSubscribePayload = {
         client_id: this.clientId,
         channel: ch,
+        endpoint: ch === 'webpush' ? cleanEp : undefined,
+        p256dh: ch === 'webpush' ? cleanP2 : undefined,
+        auth: ch === 'webpush' ? cleanAu : undefined,
         meow_nickname: ch === 'meow' ? this.pushStatus.meow_nickname : undefined,
         device_name: deviceName,
         enabled: nextEnabled
@@ -203,13 +301,15 @@ export struct UpdatePushDialog {
       const st = await QmartApi.subscribePush(subPayload);
       if (!this.disposed) {
         this.pushStatus = st;
+        this.enabledSwitch = st.enabled;
         this.statusMsg = nextEnabled
           ? (this.isZh() ? '已开启更新推送提醒' : 'Update push enabled')
           : (this.isZh() ? '已暂停更新推送提醒' : 'Update push paused');
       }
     } catch (err) {
       if (!this.disposed) {
-        this.statusMsg = String(err);
+        this.enabledSwitch = this.pushStatus?.enabled ?? prev;
+        this.statusMsg = errorText(err);
       }
     } finally {
       if (!this.disposed) {
@@ -218,12 +318,21 @@ export struct UpdatePushDialog {
     }
   }
 
-  private async saveSubscription(mode: string): Promise<void> {
+  private async saveWebPushSubscription(): Promise<void> {
     if (this.busy) {
       return;
     }
-    if (mode === 'webpush' && (!this.endpoint.trim() || !this.p256dh.trim() || !this.authKey.trim())) {
+    const cleanEp = this.endpoint.trim();
+    const cleanP2 = this.p256dh.trim();
+    const cleanAu = this.authKey.trim();
+    if (!cleanEp || !cleanP2 || !cleanAu) {
       this.statusMsg = QmartI18n.t('push_fill_required', this.locale);
+      return;
+    }
+    if (!OpenCoreStoreActions.isAllowedExternalUrl(cleanEp)) {
+      this.statusMsg = this.isZh()
+        ? 'WebPush Endpoint 必须使用安全的 HTTPS 链接'
+        : 'WebPush endpoint must be a valid HTTPS URL';
       return;
     }
     this.busy = true;
@@ -232,27 +341,22 @@ export struct UpdatePushDialog {
       const deviceName = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
       const subPayload: QmartPushSubscribePayload = {
         client_id: this.clientId,
-        channel: mode,
-        endpoint: mode === 'webpush' ? this.endpoint.trim() : undefined,
-        p256dh: mode === 'webpush' ? this.p256dh.trim() : undefined,
-        auth: mode === 'webpush' ? this.authKey.trim() : undefined,
+        channel: 'webpush',
+        endpoint: cleanEp,
+        p256dh: cleanP2,
+        auth: cleanAu,
         device_name: deviceName,
         enabled: this.enabledSwitch
       };
       const st: QmartPushStatus = await QmartApi.subscribePush(subPayload);
+      await this.saveCachedWebPush(cleanEp, cleanP2, cleanAu);
       if (!this.disposed) {
         this.pushStatus = st;
-        this.statusMsg = mode === 'webpush'
-          ? QmartI18n.t('push_webpush_saved', this.locale)
-          : QmartI18n.t('push_native_saved', this.locale);
-      }
-      await QmartUpdateService.syncAndCheckInstalledUpdates(this.ctx(), false, true);
-      if (!this.disposed) {
-        this.pushStatus = await QmartApi.getPushStatus(this.clientId);
+        this.statusMsg = this.withConfiguredHost(QmartI18n.t('push_webpush_saved', this.locale));
       }
     } catch (err) {
       if (!this.disposed) {
-        this.statusMsg = QmartI18n.tf('push_save_failed', { 'err': String(err) }, this.locale);
+        this.statusMsg = QmartI18n.tf('push_save_failed', { 'err': errorText(err) }, this.locale);
       }
     } finally {
       if (!this.disposed) {
@@ -272,11 +376,11 @@ export struct UpdatePushDialog {
       if (!this.disposed) {
         this.statusMsg = this.isMeowBound()
           ? (this.isZh() ? '测试通知已发送，请查看 MeoW' : 'Test notification sent. Check MeoW.')
-          : QmartI18n.t('push_test_sent', this.locale);
+          : this.withConfiguredHost(QmartI18n.t('push_test_sent', this.locale));
       }
     } catch (err) {
       if (!this.disposed) {
-        this.statusMsg = QmartI18n.tf('push_test_failed', { 'err': String(err) }, this.locale);
+        this.statusMsg = QmartI18n.tf('push_test_failed', { 'err': errorText(err) }, this.locale);
       }
     } finally {
       if (!this.disposed) {
@@ -293,6 +397,8 @@ export struct UpdatePushDialog {
     this.statusMsg = '';
     try {
       await QmartApi.unsubscribePush(this.clientId);
+      await this.clearCachedWebPush();
+      await QmartApi.clearWatchedSlugsLocally(this.ctx());
       if (!this.disposed) {
         this.pushStatus = {
           configured: false,
@@ -304,13 +410,16 @@ export struct UpdatePushDialog {
           meow_verified: false,
           watched_count: 0
         };
+        this.endpoint = '';
+        this.p256dh = '';
+        this.authKey = '';
         this.meowPendingTarget = '';
         this.meowCode = '';
         this.statusMsg = QmartI18n.t('push_unsubscribed', this.locale);
       }
     } catch (err) {
       if (!this.disposed) {
-        this.statusMsg = String(err);
+        this.statusMsg = errorText(err);
       }
     } finally {
       if (!this.disposed) {
@@ -325,6 +434,12 @@ export struct UpdatePushDialog {
     }
     if (this.pushStatus.channel === 'meow' && this.pushStatus.meow_nickname) {
       return ` · MeoW (${this.pushStatus.meow_nickname})`;
+    }
+    if (this.pushStatus.channel === 'webpush' && this.pushStatus.endpoint_host) {
+      return ` · WebPush (${this.pushStatus.endpoint_host})`;
+    }
+    if (this.pushStatus.channel === 'native') {
+      return this.isZh() ? ' · 仅关注列表（未绑定远端推送）' : ' · Watchlist Only (No Remote Push)';
     }
     if (this.pushStatus.endpoint_host) {
       return ` · ${this.pushStatus.endpoint_host}`;
@@ -371,14 +486,17 @@ export struct UpdatePushDialog {
               // Status overview banner
               Column({ space: 6 }) {
                 Row() {
-                  Text(this.pushStatus?.configured
+                  Text(this.hasRemoteDeliveryChannel()
                     ? QmartI18n.t('push_connected_title', this.locale)
-                    : QmartI18n.t('push_not_subscribed_title', this.locale))
+                    : (this.isNativeWatchlistOnly()
+                      ? (this.isZh() ? '已保存关注列表（未绑定远端推送）' : 'Watchlist Saved (No Remote Push)')
+                      : QmartI18n.t('push_not_subscribed_title', this.locale)))
                     .fontSize(15)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.colors().text)
                     .layoutWeight(1)
                   Toggle({ type: ToggleType.Switch, isOn: this.enabledSwitch })
+                    .enabled(!this.busy)
                     .selectedColor(this.accentColor)
                     .onChange((v: boolean) => {
                       if (v !== this.enabledSwitch) {
@@ -389,11 +507,31 @@ export struct UpdatePushDialog {
                 .width('100%')
 
                 Text(
-                  QmartI18n.tf('push_status_meta', { 'count': String(this.pushStatus?.watched_count ?? 0) }, this.locale) +
-                    this.statusChannelSuffix()
+                  this.withConfiguredHost(
+                    QmartI18n.tf('push_status_meta', { 'count': String(this.pushStatus?.watched_count ?? 0) }, this.locale)
+                  ) + this.statusChannelSuffix()
                 )
                   .fontSize(12)
                   .fontColor(this.colors().textSecondary)
+                  .width('100%')
+
+                if (this.isNativeWatchlistOnly()) {
+                  Text(this.isZh()
+                    ? '当前仅同步关注列表，尚未绑定 MeoW 或 WebPush 远端送达通道；请下方绑定 MeoW 或配置 WebPush 才会收到推送通知。'
+                    : 'Only your watchlist is saved right now — no remote push delivery channel is bound yet. Link MeoW or configure WebPush below to receive notifications.')
+                    .fontSize(11.5)
+                    .lineHeight(16.5)
+                    .fontColor('#D97706')
+                    .width('100%')
+                }
+
+                Text(this.isZh()
+                  ? '开源版不扫描本机已安装应用；请在任意应用详情页点击「关注更新」加入关注列表。'
+                  : 'Open Core never scans installed apps. Tap "Watch Updates" on any app detail page to follow its releases.')
+                  .fontSize(11.5)
+                  .lineHeight(16.5)
+                  .fontColor(this.colors().textSecondary)
+                  .opacity(0.85)
                   .width('100%')
               }
               .width('100%')
@@ -422,8 +560,8 @@ export struct UpdatePushDialog {
                 .width('100%')
 
                 Text(this.isZh()
-                  ? '输入 MeoW 昵称并验证 6 位验证码后，已安装应用发布新版本时将通过 MeoW 即时提醒。'
-                  : 'Verify your MeoW nickname with a 6-digit code to receive instant HarmonyOS update notifications.')
+                  ? '输入 MeoW 昵称并验证 6 位验证码后，关注的应用发布新版本时将通过 MeoW 即时提醒。'
+                  : 'Verify your MeoW nickname with a 6-digit code to receive instant release notifications for watched apps.')
                   .fontSize(12)
                   .lineHeight(17)
                   .fontColor(this.colors().textSecondary)
@@ -508,22 +646,6 @@ export struct UpdatePushDialog {
 
               Divider().strokeWidth(0.5).color(this.colors().border)
 
-              // Native local update sync & badge activation (1-tap!)
-              QmartGlassButton({
-                label: QmartI18n.t('push_enable_native_btn', this.locale),
-                symbol: $r('sys.symbol.bell_fill'),
-                filled: false,
-                fillWidth: true,
-                buttonHeight: 40,
-                fontSize: 13,
-                customTint: this.accentColor,
-                busy: this.busy,
-                enabledState: !this.busy,
-                onTap: () => this.saveSubscription('native')
-              })
-
-              Divider().strokeWidth(0.5).color(this.colors().border)
-
               // WebPush RFC 8291 VAPID advanced configuration
               Row({ space: 8 }) {
                 Text(QmartI18n.t('push_webpush_section', this.locale))
@@ -589,7 +711,7 @@ export struct UpdatePushDialog {
                     fontSize: 13,
                     busy: this.busy,
                     enabledState: !this.busy,
-                    onTap: () => this.saveSubscription('webpush')
+                    onTap: () => this.saveWebPushSubscription()
                   })
                 }.layoutWeight(1)
 

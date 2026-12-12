@@ -1,22 +1,40 @@
+/**
+ * Qmart Open Core — Application Detail Page.
+ *
+ * Open Core compliance & safety invariants:
+ * - Official acquisition buttons ONLY launch validated `https://` Huawei AppGallery
+ *   and AppTest URLs via `OpenCoreStoreActions.openOfficialStoreUrl()`.
+ * - Passive crowdsourced GitHub release probing is strictly gated by the user's
+ *   anonymous telemetry opt-in (`QmartApi.isTelemetryEnabled()`) and compares against
+ *   `latest_release_tag` / `latest_release_version` even when Open Core returns no
+ *   binary release assets.
+ * - Users can explicitly opt in to update alerts for any app via the top-bar Watch
+ *   button (`POST /api/v1/push/watch`) without any local installed-package scanning.
+ */
 import { common } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { promptAction } from '@kit.ArkUI';
+import { systemShare } from '@kit.ShareKit';
 import { AppMediaManagerPanel } from '../components/AppMediaManagerPanel';
-import { AppGalleryPillButton, QmartAppIcon } from '../components/ExploreComponents';
+import { AppGalleryPillButton, QmartAppIcon, resolveCardTonalHex } from '../components/ExploreComponents';
 import { QmartGlassButton } from '../components/QmartGlassButton';
+import { isQmartPc2in1Device, QMART_PC_DECOR_RIGHT_INSET, QmartPcShell, safeQmartBack } from '../components/QmartPcSidebar';
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
 import { PlatinumVerifiedBadge, TriadAppShelf } from '../components/StoreShelves';
-import { isQmartWideUi } from '../data/DisplayLayoutPolicy';
+import { isQmartWideUi, resolveEffectiveStoreDevice } from '../data/DisplayLayoutPolicy';
 import { I18n } from '../data/I18n';
 import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
 import {
   formatQmartBytes,
   formatQmartDateTime,
   formatQmartMinApi,
+  normalizeGitHubRepo,
   QmartApi,
   QmartAppDetail,
   QmartAppRelatedData,
   QmartAppSummary,
+  QmartCheckAppUpdateResponse,
   QmartClaimItem,
   QmartClaimStatus,
   QmartExploreCard,
@@ -30,7 +48,7 @@ import {
 } from '../data/QmartApi';
 import { QMART_DEFAULT_ACCENT } from '../data/QmartAppearance';
 import { QmartI18n } from '../data/QmartI18n';
-import { QmartUpdateService } from '../data/QmartUpdateService';
+import { errorText } from '../jobs/ErrorText';
 
 const DETAIL_HINT_PROBE_TTL_MS: number = 60 * 1000;
 const GLOBAL_DETAIL_HINT_COOLDOWN_MS: number = 3 * 1000;
@@ -81,6 +99,9 @@ function withAlphaHex(hex6: string, alphaHex: string): string {
 @Entry
 @Component
 struct QmartDetail {
+  // ==========================================================================
+  // State & Storage Bindings
+  // ==========================================================================
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('statusBarInset') statusBarInset: number = 38;
   @StorageProp('navigationBottomInset') navigationBottomInset: number = 20;
@@ -90,8 +111,10 @@ struct QmartDetail {
   @StorageProp('qmartLocale') locale: string = 'zh-Hans';
   @StorageProp('qmartRtl') isRtl: boolean = false;
   @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
+  @StorageProp('qmartFullHdImages') fullHdImages: boolean = false;
   @StorageProp('qmartForegroundTick') @Watch('onAppForeground') foregroundTick: number = 0;
   @StorageProp('qmartForeground') @Watch('onForegroundStateChanged') appForeground: boolean = true;
+  @StorageProp('qmartAuthExpiredTick') @Watch('onAuthExpired') authExpiredTick: number = 0;
 
   @State app: QmartAppDetail | undefined = undefined;
   @State reviewsSummary: QmartReviewsSummary | undefined = undefined;
@@ -99,6 +122,8 @@ struct QmartDetail {
   @State loading: boolean = true;
   @State refreshingDetail: boolean = false;
   @State checkingUpdate: boolean = false;
+  @State isWatchingUpdates: boolean = false;
+  @State watchBusy: boolean = false;
   @State errorText: string = '';
   @State deviceTab: string = 'phone';
   @State introExpanded: boolean = false;
@@ -127,12 +152,17 @@ struct QmartDetail {
   @State reviewBusy: boolean = false;
   @State reviewMessage: string = '';
 
-  // Store Links Editor Modal State (AppGallery / AppTest URLs for developers/admins)
+  // Store Links Editor Modal State (AppGallery / AppTest URLs & regions for developers/admins)
   @State showStoreLinksModal: boolean = false;
   @State editAppGalleryUrl: string = '';
   @State editAppTestUrl: string = '';
+  @State editAppGalleryRegions: string[] = ['GLOBAL'];
+  @State editAppTestRegions: string[] = ['GLOBAL'];
+  @State storeLinksLoading: boolean = false;
+  @State storeLinksLoaded: boolean = false;
   @State storeLinksBusy: boolean = false;
   @State storeLinksMessage: string = '';
+  private storeLinksReqSeq: number = 0;
 
   // Native Media Manager Modal State (Screenshots + Icon + Hero Cover for volunteers/admins/owners)
   @State showMediaModal: boolean = false;
@@ -145,41 +175,60 @@ struct QmartDetail {
   @State loginPassword: string = '';
   @State loginBusy: boolean = false;
   @State hasDevToken: boolean = false;
+  @State private devSessionKey: string = '';
   @State googleTx: QmartGoogleLoginStart | undefined = undefined;
   private googlePollTimer: number = -1;
-  private googlePollInFlight: boolean = false;
+  private googlePollSeq: number = 0;
+  private googlePollActiveSeq: number = 0;
   private googlePollFailures: number = 0;
 
   private slug: string = '';
+  private disposed: boolean = false;
+  private detailReqSeq: number = 0;
+  private extrasReqSeq: number = 0;
   private scroller: Scroller = new Scroller();
   private lastScrollSyncAt: number = 0;
+
+  // ==========================================================================
+  // Lifecycle & Window / Auth Hooks
+  // ==========================================================================
 
   private abilityContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
   aboutToAppear(): void {
+    this.disposed = false;
     const params = this.getUIContext().getRouter().getParams() as DetailRouteParams | undefined;
     this.slug = params?.slug ?? '';
-    this.hasDevToken = QmartApi.hasDevToken();
+    this.syncDevSessionState();
     this.loadDetail();
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     this.pageVisible = false;
     this.stopGooglePolling();
   }
 
   onPageShow(): void {
     this.pageVisible = true;
-    this.hasDevToken = QmartApi.hasDevToken();
-    if (this.googleTx) {
+    this.syncDevSessionState();
+    if (this.hasDevToken) {
+      this.stopGooglePolling();
+      return;
+    }
+    if (this.googleTx && (this.showClaimModal || this.showReviewModal)) {
       this.pollInlineGoogleOnce(false);
+      if (this.appForeground) {
+        this.startGooglePollingTimer();
+      }
     }
   }
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.pauseGooglePollingTimer();
   }
 
   onBackPress(): boolean {
@@ -188,7 +237,7 @@ struct QmartDetail {
       return true;
     }
     if (this.showStoreLinksModal) {
-      this.showStoreLinksModal = false;
+      this.closeStoreLinksModal();
       return true;
     }
     if (this.showMediaModal) {
@@ -197,21 +246,126 @@ struct QmartDetail {
     }
     if (this.showClaimModal) {
       this.showClaimModal = false;
+      this.stopGooglePolling();
       return true;
     }
     if (this.showReviewModal) {
       this.showReviewModal = false;
+      this.stopGooglePolling();
       return true;
     }
-    return false;
+    safeQmartBack(this.getUIContext());
+    return true;
+  }
+
+  private async handleShareApp(): Promise<void> {
+    const curApp = this.app;
+    if (!curApp) {
+      return;
+    }
+    const slugOrId = (curApp.slug || String(curApp.id)).trim();
+    if (!slugOrId) {
+      return;
+    }
+    const base = QmartApi.getBaseUrl().replace(/\/+$/, '');
+    const shareUrl = `${base}/apps/${encodeURIComponent(slugOrId)}`;
+    const shareTitle = `${curApp.name} · Qmart Open Core`;
+    const shareDesc = (curApp.subtitle || '').trim() || curApp.name;
+    try {
+      const data = new systemShare.SharedData({
+        utd: uniformTypeDescriptor.UniformDataType.HYPERLINK,
+        content: shareUrl,
+        title: shareTitle,
+        description: shareDesc
+      });
+      const controller = new systemShare.ShareController(data);
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await controller.show(context, {
+        previewMode: systemShare.SharePreviewMode.DEFAULT,
+        selectionMode: systemShare.SelectionMode.SINGLE
+      });
+    } catch (_err) {
+      try {
+        const clipData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, shareUrl);
+        await pasteboard.getSystemPasteboard().setData(clipData);
+        promptAction.showToast({
+          message: this.locale.startsWith('zh') ? '已复制应用链接' : 'App link copied'
+        });
+      } catch (_clipErr) {
+        promptAction.showToast({
+          message: this.locale.startsWith('zh') ? '分享暂不可用' : 'Share unavailable'
+        });
+      }
+    }
+  }
+
+  private onAuthExpired(): void {
+    if (!QmartApi.hasDevToken()) {
+      try {
+        QmartApi.clearPersistedDevSessionIfSignedOut(this.abilityContext()).catch(() => {});
+      } catch (_) {
+        QmartApi.clearPersistedDevSessionIfSignedOut().catch(() => {});
+      }
+    }
+    if (this.disposed) {
+      return;
+    }
+    this.syncDevSessionState();
+    if (!this.hasDevToken) {
+      this.closeStoreLinksModal();
+      this.showMediaModal = false;
+    }
+  }
+
+  // ==========================================================================
+  // Data Loading, Watch Updates, Crowdsourced Freshness & Mutations
+  // ==========================================================================
+
+  private currentDevSessionKey(): string {
+    if (!QmartApi.hasDevToken()) {
+      return '';
+    }
+    const dev = QmartApi.getDevUser();
+    if (!dev) {
+      return '';
+    }
+    return `${dev.id}|${dev.email}|${dev.role}`;
+  }
+
+  private syncDevSessionState(): void {
+    const nextHasToken = QmartApi.hasDevToken();
+    const nextKey = this.currentDevSessionKey();
+    const changed = nextKey !== this.devSessionKey || nextHasToken !== this.hasDevToken;
+    this.hasDevToken = nextHasToken;
+    this.devSessionKey = nextKey;
+    if (changed) {
+      this.activeClaim = undefined;
+      this.claimMessage = '';
+      this.loginPassword = '';
+      if (!nextHasToken) {
+        this.closeStoreLinksModal();
+        this.showMediaModal = false;
+      } else {
+        if (this.showStoreLinksModal && !this.canEditStoreLinks()) {
+          this.closeStoreLinksModal();
+        }
+        if (this.showMediaModal && !this.isStaffSession()) {
+          this.showMediaModal = false;
+        }
+      }
+    }
   }
 
   private isStaffSession(): boolean {
-    return this.hasDevToken && QmartApi.isStaffUser();
+    return this.hasDevToken && this.devSessionKey.length > 0 && QmartApi.isStaffUser();
+  }
+
+  private isAdminSession(): boolean {
+    return this.hasDevToken && this.devSessionKey.length > 0 && QmartApi.isAdminUser();
   }
 
   private canEditStoreLinks(): boolean {
-    if (!this.hasDevToken || !this.app) {
+    if (!this.hasDevToken || this.devSessionKey.length === 0 || !this.app) {
       return false;
     }
     const dev = QmartApi.getDevUser();
@@ -221,40 +375,147 @@ struct QmartDetail {
     if (dev.role === 'admin' || dev.role === 'volunteer') {
       return true;
     }
-    return dev.display_name === this.app.developer_name || dev.username === this.app.developer_name;
+    return typeof this.app.developer_id === 'number' && this.app.developer_id === dev.id;
   }
 
-  private openStoreLinksModal(): void {
+  private normalizeRegionList(raw?: string[]): string[] {
+    if (!raw || raw.length === 0) {
+      return ['GLOBAL'];
+    }
+    const out: string[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const rawTag = (raw[i] ?? '').trim().toUpperCase();
+      const tag = rawTag === 'ALL' ? 'GLOBAL' : rawTag;
+      if ((tag === 'GLOBAL' || tag === 'CN' || tag === 'OVERSEAS' || /^[A-Z]{2}$/.test(tag)) && out.indexOf(tag) < 0) {
+        out.push(tag);
+      }
+    }
+    if (out.indexOf('GLOBAL') >= 0) {
+      return ['GLOBAL'];
+    }
+    return out.length > 0 ? out : ['GLOBAL'];
+  }
+
+  private regionChipOptions(selected: string[]): string[] {
+    const options: string[] = ['GLOBAL', 'CN', 'OVERSEAS'];
+    for (let i = 0; i < selected.length; i++) {
+      const tag = selected[i];
+      if (options.indexOf(tag) < 0) {
+        options.push(tag);
+      }
+    }
+    return options;
+  }
+
+  private toggleRegionSelection(current: string[], tag: string): string[] {
+    if (tag === 'GLOBAL') {
+      return ['GLOBAL'];
+    }
+    const filtered = current.filter((item: string) => item !== 'GLOBAL');
+    const idx = filtered.indexOf(tag);
+    if (idx >= 0) {
+      filtered.splice(idx, 1);
+    } else {
+      filtered.push(tag);
+    }
+    if (filtered.length === 0 || (filtered.indexOf('CN') >= 0 && filtered.indexOf('OVERSEAS') >= 0)) {
+      return ['GLOBAL'];
+    }
+    return filtered;
+  }
+
+  private regionChipLabel(tag: string): string {
+    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+    if (tag === 'CN') {
+      return isZh ? '中国大陆' : 'Mainland China';
+    }
+    if (tag === 'OVERSEAS') {
+      return isZh ? '海外地区' : 'Overseas';
+    }
+    if (tag === 'GLOBAL') {
+      return isZh ? '全球通用' : 'Global';
+    }
+    return tag;
+  }
+
+  private closeStoreLinksModal(): void {
+    this.storeLinksReqSeq += 1;
+    this.showStoreLinksModal = false;
+    this.storeLinksLoading = false;
+    this.storeLinksLoaded = false;
+    this.storeLinksMessage = '';
+  }
+
+  private async openStoreLinksModal(): Promise<void> {
     if (!this.app) {
       return;
     }
-    this.editAppGalleryUrl = this.app.appgallery_url ?? '';
-    this.editAppTestUrl = this.app.apptest_url ?? '';
+    const targetAppId = this.app.id;
+    const reqSeq = ++this.storeLinksReqSeq;
+    this.editAppGalleryUrl = '';
+    this.editAppTestUrl = '';
+    this.editAppGalleryRegions = ['GLOBAL'];
+    this.editAppTestRegions = ['GLOBAL'];
+    this.storeLinksLoaded = false;
+    this.storeLinksLoading = true;
     this.storeLinksMessage = '';
     this.showStoreLinksModal = true;
+    try {
+      const authoritative = this.isStaffSession()
+        ? await QmartApi.getAdminAppDetail(targetAppId)
+        : await QmartApi.getDeveloperApp(targetAppId);
+      if (this.disposed || reqSeq !== this.storeLinksReqSeq || !this.showStoreLinksModal) {
+        return;
+      }
+      this.editAppGalleryUrl = authoritative.appgallery_url ?? '';
+      this.editAppTestUrl = authoritative.apptest_url ?? '';
+      this.editAppGalleryRegions = this.normalizeRegionList(authoritative.appgallery_regions);
+      this.editAppTestRegions = this.normalizeRegionList(authoritative.apptest_regions);
+      this.storeLinksLoaded = true;
+    } catch (err) {
+      if (!this.disposed && reqSeq === this.storeLinksReqSeq) {
+        this.storeLinksLoaded = false;
+        this.storeLinksMessage = errorText(err);
+      }
+    } finally {
+      if (!this.disposed && reqSeq === this.storeLinksReqSeq) {
+        this.storeLinksLoading = false;
+      }
+    }
   }
 
   private async handleSaveStoreLinks(): Promise<void> {
-    if (!this.app || this.storeLinksBusy) {
+    if (!this.app || this.storeLinksBusy || this.storeLinksLoading || !this.storeLinksLoaded) {
       return;
     }
     this.storeLinksBusy = true;
     this.storeLinksMessage = '';
     try {
-      const updated = await QmartApi.updateAppStoreLinks(
+      await QmartApi.updateAppStoreLinks(
         this.app.id,
         this.editAppGalleryUrl,
-        this.editAppTestUrl
+        this.editAppTestUrl,
+        this.editAppGalleryRegions,
+        this.editAppTestRegions
       );
-      this.app = updated;
-      this.editAppGalleryUrl = updated.appgallery_url ?? '';
-      this.editAppTestUrl = updated.apptest_url ?? '';
-      this.showStoreLinksModal = false;
+      if (this.disposed) {
+        return;
+      }
+      QmartApi.invalidateStoreCaches();
+      this.closeStoreLinksModal();
       promptAction.showToast({ message: QmartI18n.t('store_links_saved_toast', this.locale) });
+      await this.loadDetail();
+      if (this.disposed) {
+        return;
+      }
     } catch (err) {
-      this.storeLinksMessage = String(err);
+      if (!this.disposed) {
+        this.storeLinksMessage = errorText(err);
+      }
     } finally {
-      this.storeLinksBusy = false;
+      if (!this.disposed) {
+        this.storeLinksBusy = false;
+      }
     }
   }
 
@@ -288,6 +549,10 @@ struct QmartDetail {
     return safeThemeHex(this.app?.theme_color, this.accentColor);
   }
 
+  private heroScrimColor(): string {
+    return resolveCardTonalHex(this.heroThemeColor(), this.darkMode, '#1E3A5F');
+  }
+
   private heroButtonColor(): string {
     return readableButtonHex(this.heroThemeColor());
   }
@@ -309,10 +574,14 @@ struct QmartDetail {
       this.errorText = QmartI18n.t('detail_missing_slug', this.locale);
       return;
     }
+    const reqSeq = ++this.detailReqSeq;
     this.loading = true;
     this.errorText = '';
     try {
       const detail = await QmartApi.getAppDetail(this.slug);
+      if (this.disposed || reqSeq !== this.detailReqSeq) {
+        return;
+      }
       this.app = detail;
       const devices: string[] = this.isWideScreen()
         ? ['tablet', 'pc_2in1', 'phone']
@@ -324,13 +593,102 @@ struct QmartDetail {
           break;
         }
       }
+      const watched = await QmartApi.isAppWatchedLocally(this.abilityContext(), detail.slug);
+      if (this.disposed || reqSeq !== this.detailReqSeq) {
+        return;
+      }
+      this.isWatchingUpdates = watched;
       this.loadExtras();
       this.probeCrowdsourcedUpdateHint(detail);
     } catch (err) {
-      this.errorText = QmartI18n.tf('detail_load_failed', { 'err': String(err) }, this.locale);
+      if (!this.disposed && reqSeq === this.detailReqSeq) {
+        const msg = errorText(err);
+        const low = msg.toLowerCase();
+        if (msg.indexOf('404') >= 0 || msg.indexOf('暂无可用') >= 0 || msg.indexOf('不存在') >= 0 || low.indexOf('not found') >= 0) {
+          this.app = undefined;
+        }
+        this.errorText = QmartI18n.tf('detail_load_failed', { 'err': msg }, this.locale);
+      }
     } finally {
-      this.loading = false;
+      if (!this.disposed && reqSeq === this.detailReqSeq) {
+        this.loading = false;
+      }
     }
+  }
+
+  private resolvedLatestVersion(target?: QmartAppDetail): string {
+    const app = target ?? this.app;
+    if (!app) {
+      return '';
+    }
+    const relVer = app.releases.length > 0 ? (app.releases[0].version_name ?? '').trim() : '';
+    if (relVer.length > 0) {
+      return relVer;
+    }
+    return (app.latest_release_version || app.latest_version || '').trim();
+  }
+
+  private async handleToggleWatchUpdates(): Promise<void> {
+    if (!this.app || this.watchBusy) {
+      return;
+    }
+    const targetApp = this.app;
+    const nextWatched = !this.isWatchingUpdates;
+    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+    this.watchBusy = true;
+    try {
+      const ctx = this.abilityContext();
+      const clientId = await QmartApi.getOrCreateClientId(ctx);
+      const pushStatus = await QmartApi.watchPushApp(
+        clientId,
+        targetApp.slug,
+        nextWatched,
+        this.latestRelease()?.version_code ?? 0,
+        this.resolvedLatestVersion(targetApp)
+      );
+      await QmartApi.setAppWatchedLocally(ctx, targetApp.slug, nextWatched);
+      if (!this.disposed && this.app && this.app.slug === targetApp.slug) {
+        this.isWatchingUpdates = nextWatched;
+        const hasRemoteDelivery = Boolean(
+          pushStatus &&
+          pushStatus.configured &&
+          pushStatus.enabled &&
+          ((pushStatus.channel === 'meow' && pushStatus.meow_verified) || pushStatus.channel === 'webpush')
+        );
+        if (nextWatched) {
+          if (hasRemoteDelivery) {
+            const channelName = pushStatus.channel === 'meow' ? 'MeoW' : 'WebPush';
+            promptAction.showToast({
+              message: isZh
+                ? `已关注「${targetApp.name}」，新版本将通过 ${channelName} 推送`
+                : `Watching ${targetApp.name} — push alerts active via ${channelName}`
+            });
+          } else {
+            promptAction.showToast({
+              message: isZh
+                ? `已加入关注列表「${targetApp.name}」；尚未绑定远端推送，请前往「设置 → 推送配置」绑定 MeoW 或 WebPush`
+                : `Added ${targetApp.name} to watchlist. Configure MeoW or WebPush in Settings to receive push alerts.`
+            });
+          }
+        } else {
+          promptAction.showToast({
+            message: isZh ? `已取消关注「${targetApp.name}」` : `Stopped watching ${targetApp.name}`
+          });
+        }
+      }
+    } catch (err) {
+      if (!this.disposed) {
+        promptAction.showToast({ message: errorText(err) });
+      }
+    } finally {
+      if (!this.disposed) {
+        this.watchBusy = false;
+      }
+    }
+  }
+
+  private normalizeVersionTag(raw?: string): string {
+    return (raw ?? '').trim().replace(/^[vV]/, '').toLowerCase();
   }
 
   private hasKnownReleaseTag(detail: QmartAppDetail, tag: string): boolean {
@@ -338,16 +696,50 @@ struct QmartDetail {
     if (clean.length === 0) {
       return false;
     }
+    const cleanNorm = this.normalizeVersionTag(clean);
+    const prefix = (detail.release_tag_prefix || '').trim();
+    const cleanNoPrefix = prefix.length > 0 && clean.toLowerCase().startsWith(prefix.toLowerCase())
+      ? this.normalizeVersionTag(clean.substring(prefix.length))
+      : cleanNorm;
     for (let i = 0; i < detail.releases.length; i++) {
-      if ((detail.releases[i].tag_name || '').trim() === clean) {
+      const rel = detail.releases[i];
+      const relTag = (rel.tag_name || '').trim();
+      const relVer = this.normalizeVersionTag(rel.version_name);
+      if (relTag === clean || this.normalizeVersionTag(relTag) === cleanNorm || (relVer.length > 0 && (relVer === cleanNorm || relVer === cleanNoPrefix))) {
         return true;
       }
+    }
+    // Open Core strips binary release arrays while preserving latest_release_tag / latest_release_version.
+    // Check both fields so opening an up-to-date app does not re-report the same tag to /update-hint.
+    const serverLatestTag = (detail.latest_release_tag ?? '').trim();
+    if (serverLatestTag.length > 0) {
+      const serverTagNorm = this.normalizeVersionTag(serverLatestTag);
+      const serverTagNoPrefix = prefix.length > 0 && serverLatestTag.toLowerCase().startsWith(prefix.toLowerCase())
+        ? this.normalizeVersionTag(serverLatestTag.substring(prefix.length))
+        : serverTagNorm;
+      if (serverLatestTag === clean || serverTagNorm === cleanNorm || serverTagNoPrefix === cleanNoPrefix) {
+        return true;
+      }
+    }
+    const serverLatestRelVer = this.normalizeVersionTag(detail.latest_release_version);
+    if (serverLatestRelVer.length > 0 && (serverLatestRelVer === cleanNorm || serverLatestRelVer === cleanNoPrefix)) {
+      return true;
+    }
+    const latestVer = this.normalizeVersionTag(detail.latest_version);
+    if (latestVer.length > 0 && (latestVer === cleanNorm || latestVer === cleanNoPrefix)) {
+      return true;
     }
     return false;
   }
 
   private async probeCrowdsourcedUpdateHint(detail: QmartAppDetail): Promise<void> {
-    const repo = (detail.github_repo || '').trim();
+    if (!(await QmartApi.isTelemetryEnabled(this.abilityContext()))) {
+      return;
+    }
+    if (this.disposed) {
+      return;
+    }
+    const repo = normalizeGitHubRepo(detail.github_repo);
     if (repo.length === 0) {
       return;
     }
@@ -362,13 +754,28 @@ struct QmartDetail {
     lastGlobalDetailHintProbeAt = now;
     recentDetailHintProbeAt.set(detail.slug, now);
     try {
-      const observedTag = await QmartApi.probeGitHubLatestTag(repo, detail.release_tag_prefix || '');
-      if (observedTag.length === 0 || this.hasKnownReleaseTag(detail, observedTag)) {
+      const observedTag = await QmartApi.probeGitHubLatestTag(
+        repo,
+        detail.release_tag_prefix || '',
+        detail.include_prerelease === true
+      );
+      if (this.disposed || observedTag.length === 0 || this.hasKnownReleaseTag(detail, observedTag)) {
         return;
       }
-      const clientId = await QmartUpdateService.getOrCreateClientId(this.abilityContext());
+      // Re-check telemetry opt-in after the async GitHub probe in case the user opted out in flight.
+      if (!(await QmartApi.isTelemetryEnabled(this.abilityContext()))) {
+        return;
+      }
+      if (this.disposed) {
+        return;
+      }
+      const clientId = await QmartApi.getOrCreateClientId(this.abilityContext());
+      if (this.disposed) {
+        return;
+      }
       const res = await QmartApi.reportAppUpdateHint(detail.slug, observedTag, 'native_detail', clientId);
-      if (res.updated && this.pageVisible && this.app && this.app.slug === detail.slug) {
+      if (res.updated && !this.disposed && this.pageVisible && this.app && this.app.slug === detail.slug) {
+        QmartApi.invalidateStoreCaches();
         this.app = res.app;
         promptAction.showToast({
           message: QmartI18n.tf('detail_new_version_found', { 'version': res.latest_version }, this.locale)
@@ -379,40 +786,75 @@ struct QmartDetail {
     }
   }
 
+  private isUpdateCheckThrottled(res: QmartCheckAppUpdateResponse): boolean {
+    return res.checked === false || res.reason === 'force_cooldown' || res.reason === 'hint_rate_limited';
+  }
+
   private async handleRefreshAndCheckUpdate(forceCheck: boolean = true): Promise<void> {
-    if (this.slug.length === 0) {
+    if (this.checkingUpdate || this.slug.length === 0) {
+      this.refreshingDetail = false;
       return;
     }
     this.checkingUpdate = true;
     try {
       const curApp = this.app;
-      const repo = (curApp?.github_repo || '').trim();
+      const repo = normalizeGitHubRepo(curApp?.github_repo);
       if (curApp && repo.length > 0) {
         // First probe GitHub on the user's own device IP (zero server API quota!)
-        const observedTag = await QmartApi.probeGitHubLatestTag(repo, curApp.release_tag_prefix || '');
+        const observedTag = await QmartApi.probeGitHubLatestTag(
+          repo,
+          curApp.release_tag_prefix || '',
+          curApp.include_prerelease === true
+        );
+        if (this.disposed) {
+          return;
+        }
         if (observedTag.length > 0) {
           recentDetailHintProbeAt.set(curApp.slug, Date.now());
           if (this.hasKnownReleaseTag(curApp, observedTag)) {
             await this.loadDetail();
-            const curVer = this.latestRelease()?.version_name || '';
-            promptAction.showToast({
-              message: `${QmartI18n.t('detail_up_to_date', this.locale)}${curVer ? ' (v' + curVer + ')' : ''}`
-            });
+            if (!this.disposed && this.pageVisible && this.errorText.length === 0) {
+              const curVer = this.resolvedLatestVersion();
+              promptAction.showToast({
+                message: `${QmartI18n.t('detail_up_to_date', this.locale)}${curVer ? ' (v' + curVer + ')' : ''}`
+              });
+            }
             return;
           }
-          // Novel tag observed! Report hint -> server verifies authoritatively & broadcasts MeoW/WebPush
-          const clientId = await QmartUpdateService.getOrCreateClientId(this.abilityContext());
+          // Novel tag observed! Report hint -> server verifies authoritatively.
+          // Respect telemetry opt-out by omitting client_id when anonymous telemetry is disabled.
+          const telemetryOn = await QmartApi.isTelemetryEnabled(this.abilityContext());
+          if (this.disposed) {
+            return;
+          }
+          const clientId = telemetryOn ? await QmartApi.getOrCreateClientId(this.abilityContext()) : '';
+          if (this.disposed) {
+            return;
+          }
           const hintRes = await QmartApi.reportAppUpdateHint(curApp.slug, observedTag, 'native_refresh', clientId);
+          if (this.disposed) {
+            return;
+          }
           this.app = hintRes.app;
           this.loadExtras();
           if (hintRes.updated) {
-            promptAction.showToast({
-              message: QmartI18n.tf('detail_new_version_found', { 'version': hintRes.latest_version }, this.locale)
-            });
-          } else {
-            promptAction.showToast({
-              message: `${QmartI18n.t('detail_up_to_date', this.locale)}${hintRes.latest_version ? ' (v' + hintRes.latest_version + ')' : ''}`
-            });
+            QmartApi.invalidateStoreCaches();
+          }
+          if (this.pageVisible) {
+            if (hintRes.updated) {
+              promptAction.showToast({
+                message: QmartI18n.tf('detail_new_version_found', { 'version': hintRes.latest_version }, this.locale)
+              });
+            } else if (this.isUpdateCheckThrottled(hintRes)) {
+              promptAction.showToast({
+                message: QmartI18n.t('detail_check_cooldown', this.locale)
+              });
+            } else {
+              const curVer = hintRes.latest_version || this.resolvedLatestVersion();
+              promptAction.showToast({
+                message: `${QmartI18n.t('detail_up_to_date', this.locale)}${curVer ? ' (v' + curVer + ')' : ''}`
+              });
+            }
           }
           return;
         }
@@ -420,30 +862,58 @@ struct QmartDetail {
 
       // Fallback when device cannot reach GitHub directly: server runs zero-quota check + web fallback
       const res = await QmartApi.checkAppUpdateNow(this.slug, forceCheck);
+      if (this.disposed) {
+        return;
+      }
       this.app = res.app;
       this.loadExtras();
       if (res.updated) {
-        promptAction.showToast({ message: QmartI18n.tf('detail_new_version_found', { 'version': res.latest_version }, this.locale) });
-      } else {
-        promptAction.showToast({ message: `${QmartI18n.t('detail_up_to_date', this.locale)}${res.latest_version ? ' (v' + res.latest_version + ')' : ''}` });
+        QmartApi.invalidateStoreCaches();
+      }
+      if (this.pageVisible) {
+        if (res.updated) {
+          promptAction.showToast({ message: QmartI18n.tf('detail_new_version_found', { 'version': res.latest_version }, this.locale) });
+        } else if (this.isUpdateCheckThrottled(res)) {
+          promptAction.showToast({ message: QmartI18n.t('detail_check_cooldown', this.locale) });
+        } else {
+          const curVer = res.latest_version || this.resolvedLatestVersion();
+          promptAction.showToast({ message: `${QmartI18n.t('detail_up_to_date', this.locale)}${curVer ? ' (v' + curVer + ')' : ''}` });
+        }
       }
     } catch (_err) {
-      await this.loadDetail();
+      if (!this.disposed) {
+        await this.loadDetail();
+      }
     } finally {
-      this.checkingUpdate = false;
-      this.refreshingDetail = false;
+      if (!this.disposed) {
+        this.checkingUpdate = false;
+        this.refreshingDetail = false;
+      }
     }
   }
 
   private async loadExtras(): Promise<void> {
+    const reqSeq = ++this.extrasReqSeq;
     try {
-      this.reviewsSummary = await QmartApi.getAppReviews(this.slug);
+      const summary = await QmartApi.getAppReviews(this.slug);
+      if (this.disposed || reqSeq !== this.extrasReqSeq) {
+        return;
+      }
+      this.reviewsSummary = summary;
     } catch (_e) {
       // non-fatal
     }
+    if (this.disposed || reqSeq !== this.extrasReqSeq) {
+      return;
+    }
     try {
       const rel = await QmartApi.getAppRelated(this.slug, 'all');
+      if (this.disposed || reqSeq !== this.extrasReqSeq) {
+        return;
+      }
       rel.related_collections = OpenCoreStoreActions.filterEligibleExploreCards(rel.related_collections);
+      rel.more_by_developer = OpenCoreStoreActions.filterEligibleApps(rel.more_by_developer);
+      rel.similar_apps = OpenCoreStoreActions.filterEligibleApps(rel.similar_apps);
       this.related = rel;
     } catch (_e) {
       // non-fatal
@@ -473,8 +943,8 @@ struct QmartDetail {
   }
 
   private openReleaseSource(rel: QmartReleaseItem): void {
-    const repo = (this.app?.github_repo ?? '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
-    if (repo.length > 0 && repo.includes('/')) {
+    const repo = normalizeGitHubRepo(this.app?.github_repo);
+    if (repo.length > 0) {
       const tagPart = (rel.tag_name ?? '').trim();
       const url = tagPart.length > 0
         ? `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagPart)}`
@@ -486,71 +956,146 @@ struct QmartDetail {
   }
 
   private async openClaimModal(): Promise<void> {
+    this.syncDevSessionState();
     this.showClaimModal = true;
     this.claimMessage = '';
-    this.hasDevToken = QmartApi.hasDevToken();
     try {
       const status = await QmartApi.getClaimStatus(this.slug);
+      if (this.disposed) {
+        return;
+      }
       this.claimStatus = status;
       if (status.supported_methods.length > 0) {
         this.claimMethod = status.supported_methods[0];
       }
     } catch (err) {
-      this.claimMessage = QmartI18n.tf('claim_status_failed', { 'err': String(err) }, this.locale);
+      if (!this.disposed) {
+        this.claimMessage = QmartI18n.tf('claim_status_failed', { 'err': errorText(err) }, this.locale);
+      }
     }
   }
 
-  private stopGooglePolling(): void {
+  private pauseGooglePollingTimer(): void {
     if (this.googlePollTimer !== -1) {
       clearInterval(this.googlePollTimer);
       this.googlePollTimer = -1;
     }
-    this.googlePollInFlight = false;
+  }
+
+  private startGooglePollingTimer(): void {
+    this.pauseGooglePollingTimer();
+    if (this.hasDevToken || QmartApi.hasDevToken()) {
+      this.syncDevSessionState();
+      this.stopGooglePolling();
+      return;
+    }
+    if (this.disposed || !this.googleTx || (!this.showClaimModal && !this.showReviewModal)) {
+      return;
+    }
+    this.googlePollTimer = setInterval(() => {
+      if (this.hasDevToken || QmartApi.hasDevToken()) {
+        this.syncDevSessionState();
+        this.stopGooglePolling();
+        return;
+      }
+      if (this.disposed || !this.googleTx) {
+        this.pauseGooglePollingTimer();
+        return;
+      }
+      if (
+        this.appForeground &&
+        this.pageVisible &&
+        (this.showClaimModal || this.showReviewModal) &&
+        this.googlePollActiveSeq === 0
+      ) {
+        this.pollInlineGoogleOnce(false);
+      }
+    }, 2500);
+  }
+
+  private stopGooglePolling(): void {
+    this.pauseGooglePollingTimer();
+    this.googlePollSeq += 1;
+    this.googlePollActiveSeq = 0;
     this.googlePollFailures = 0;
     this.googleTx = undefined;
   }
 
   private onForegroundStateChanged(): void {
     if (!this.appForeground) {
-      if (this.googlePollTimer !== -1) {
-        clearInterval(this.googlePollTimer);
-        this.googlePollTimer = -1;
-      }
-    } else if (this.googleTx && this.googlePollTimer === -1) {
+      this.pauseGooglePollingTimer();
+    } else if (
+      this.googleTx &&
+      this.pageVisible &&
+      (this.showClaimModal || this.showReviewModal) &&
+      !this.hasDevToken &&
+      !QmartApi.hasDevToken()
+    ) {
       this.pollInlineGoogleOnce(false);
-      this.googlePollTimer = setInterval(() => {
-        if (this.appForeground) {
-          this.pollInlineGoogleOnce(false);
-        }
-      }, 3000);
+      this.startGooglePollingTimer();
     }
   }
 
   private onAppForeground(): void {
-    if (this.googleTx) {
+    if (
+      !this.disposed &&
+      this.googleTx &&
+      this.pageVisible &&
+      (this.showClaimModal || this.showReviewModal) &&
+      !this.hasDevToken &&
+      !QmartApi.hasDevToken()
+    ) {
       this.pollInlineGoogleOnce(false);
     }
   }
 
   private async pollInlineGoogleOnce(manual: boolean): Promise<void> {
-    if (!this.googleTx || this.googlePollInFlight) {
+    if (this.hasDevToken || QmartApi.hasDevToken()) {
+      this.syncDevSessionState();
+      this.stopGooglePolling();
       return;
     }
-    if (this.googleTx.expires_at > 0 && Date.now() > this.googleTx.expires_at + 10000) {
+    const activeTx = this.googleTx;
+    if (this.disposed || !activeTx || this.googlePollActiveSeq !== 0) {
+      return;
+    }
+    const txId = activeTx.transaction_id;
+    const expiresAtMs = activeTx.expires_at < 1e12 ? activeTx.expires_at * 1000 : activeTx.expires_at;
+    if (activeTx.expires_at > 0 && Date.now() > expiresAtMs + 10000) {
       this.stopGooglePolling();
       const msg = QmartI18n.t('auth_google_timeout', this.locale);
       this.claimMessage = msg;
       this.reviewMessage = msg;
       return;
     }
-    this.googlePollInFlight = true;
+    const ctx = this.abilityContext();
+    const pollSeq = ++this.googlePollSeq;
+    this.googlePollActiveSeq = pollSeq;
     try {
-      const poll = await QmartApi.pollGoogleLogin(this.googleTx.transaction_id);
+      const poll = await QmartApi.pollGoogleLogin(txId);
+      if (this.hasDevToken || QmartApi.hasDevToken()) {
+        if (!this.disposed) {
+          this.syncDevSessionState();
+        }
+        this.stopGooglePolling();
+        return;
+      }
+      if (
+        this.disposed ||
+        this.googlePollActiveSeq !== pollSeq ||
+        !this.googleTx ||
+        this.googleTx.transaction_id !== txId
+      ) {
+        return;
+      }
       this.googlePollFailures = 0;
       if (poll.status === 'complete' && poll.access_token && poll.user) {
         this.stopGooglePolling();
-        await QmartApi.saveDevSession(this.abilityContext(), poll.access_token, poll.user);
-        this.hasDevToken = true;
+        await QmartApi.saveDevSession(ctx, poll.access_token, poll.user);
+        if (this.disposed || this.hasDevToken || !QmartApi.hasDevToken()) {
+          return;
+        }
+        this.syncDevSessionState();
         this.claimMessage = '';
         this.reviewMessage = '';
         promptAction.showToast({ message: QmartI18n.t('auth_google_success', this.locale) });
@@ -558,7 +1103,22 @@ struct QmartDetail {
         promptAction.showToast({ message: QmartI18n.t('auth_google_pending', this.locale) });
       }
     } catch (err) {
-      const msg = String(err);
+      if (this.hasDevToken || QmartApi.hasDevToken()) {
+        if (!this.disposed) {
+          this.syncDevSessionState();
+        }
+        this.stopGooglePolling();
+        return;
+      }
+      if (
+        this.disposed ||
+        this.googlePollActiveSeq !== pollSeq ||
+        !this.googleTx ||
+        this.googleTx.transaction_id !== txId
+      ) {
+        return;
+      }
+      const msg = errorText(err);
       this.googlePollFailures += 1;
       const low = msg.toLowerCase();
       const terminal = low.indexOf('expired') >= 0 || low.indexOf('not found') >= 0 || low.indexOf('cancel') >= 0 ||
@@ -569,49 +1129,97 @@ struct QmartDetail {
         this.reviewMessage = msg;
       }
     } finally {
-      this.googlePollInFlight = false;
+      if (this.googlePollActiveSeq === pollSeq) {
+        this.googlePollActiveSeq = 0;
+      }
     }
   }
 
   private async handleInlineGoogleLogin(): Promise<void> {
-    if (this.loginBusy) {
+    if (this.loginBusy || this.disposed) {
       return;
     }
+    if (this.hasDevToken || QmartApi.hasDevToken()) {
+      this.syncDevSessionState();
+      this.stopGooglePolling();
+      return;
+    }
+    const ctx = this.abilityContext();
     this.loginBusy = true;
     this.claimMessage = '';
     this.reviewMessage = '';
     this.stopGooglePolling();
     try {
       const started = await QmartApi.startGoogleLogin();
+      if (this.disposed || this.hasDevToken || QmartApi.hasDevToken() || (!this.showClaimModal && !this.showReviewModal)) {
+        if (!this.disposed && QmartApi.hasDevToken()) {
+          this.syncDevSessionState();
+        }
+        this.stopGooglePolling();
+        return;
+      }
+      if (!OpenCoreStoreActions.isAllowedExternalUrl(started.authorization_url)) {
+        throw new Error(QmartI18n.t('detail_open_external_failed', this.locale));
+      }
       this.googleTx = started;
-      await this.abilityContext().startAbility({
+      await ctx.startAbility({
         action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
         uri: started.authorization_url
       });
+      if (
+        this.disposed ||
+        this.hasDevToken ||
+        QmartApi.hasDevToken() ||
+        (!this.showClaimModal && !this.showReviewModal) ||
+        !this.googleTx ||
+        this.googleTx.transaction_id !== started.transaction_id
+      ) {
+        if (!this.disposed && QmartApi.hasDevToken()) {
+          this.syncDevSessionState();
+        }
+        if (this.disposed || this.hasDevToken || QmartApi.hasDevToken() || (!this.showClaimModal && !this.showReviewModal)) {
+          this.stopGooglePolling();
+        }
+        return;
+      }
       this.claimMessage = QmartI18n.t('auth_google_opened', this.locale);
       this.reviewMessage = this.claimMessage;
-      this.googlePollTimer = setInterval(() => {
-        this.pollInlineGoogleOnce(false);
-      }, 2500);
+      this.startGooglePollingTimer();
     } catch (err) {
-      const msg = String(err);
-      this.claimMessage = msg;
-      this.reviewMessage = msg;
+      this.stopGooglePolling();
+      if (!this.disposed) {
+        const msg = errorText(err);
+        this.claimMessage = msg;
+        this.reviewMessage = msg;
+      }
     } finally {
-      this.loginBusy = false;
+      if (!this.disposed) {
+        this.loginBusy = false;
+      }
     }
   }
 
   private async handleInlineLogin(): Promise<void> {
+    if (this.loginBusy || this.disposed) {
+      return;
+    }
+    if (this.hasDevToken || QmartApi.hasDevToken()) {
+      this.syncDevSessionState();
+      this.stopGooglePolling();
+      return;
+    }
     if (this.loginEmail.trim().length === 0 || this.loginPassword.length < 8) {
       promptAction.showToast({ message: QmartI18n.t('auth_invalid_input', this.locale) });
       return;
     }
+    const mode = this.loginMode;
+    const ctx = this.abilityContext();
     this.loginBusy = true;
     this.claimMessage = '';
     this.reviewMessage = '';
     try {
-      const res = this.loginMode === 'register'
+      const res = mode === 'register'
         ? await QmartApi.registerDeveloper(
           this.loginEmail.trim(),
           this.loginUsername.trim() || this.loginEmail.trim().split('@')[0].replace(/[^a-zA-Z0-9_-]/g, ''),
@@ -619,19 +1227,35 @@ struct QmartDetail {
           this.loginPassword
         )
         : await QmartApi.loginDeveloper(this.loginEmail.trim(), this.loginPassword);
-      await QmartApi.saveDevSession(this.abilityContext(), res.access_token, res.user);
-      this.hasDevToken = true;
+      if (this.disposed || this.hasDevToken || QmartApi.hasDevToken() || (!this.showClaimModal && !this.showReviewModal)) {
+        if (!this.disposed && QmartApi.hasDevToken()) {
+          this.syncDevSessionState();
+        }
+        this.stopGooglePolling();
+        return;
+      }
+      this.stopGooglePolling();
+      await QmartApi.saveDevSession(ctx, res.access_token, res.user);
+      if (this.disposed || this.hasDevToken || !QmartApi.hasDevToken()) {
+        return;
+      }
+      this.syncDevSessionState();
+      this.loginPassword = '';
       promptAction.showToast({
-        message: this.loginMode === 'register'
+        message: mode === 'register'
           ? QmartI18n.t('auth_register_ok', this.locale)
           : QmartI18n.t('auth_login_ok', this.locale)
       });
     } catch (err) {
-      const text = String(err);
-      this.claimMessage = text;
-      this.reviewMessage = text;
+      if (!this.disposed && !this.hasDevToken && !QmartApi.hasDevToken()) {
+        const text = errorText(err);
+        this.claimMessage = text;
+        this.reviewMessage = text;
+      }
     } finally {
-      this.loginBusy = false;
+      if (!this.disposed) {
+        this.loginBusy = false;
+      }
     }
   }
 
@@ -642,12 +1266,19 @@ struct QmartDetail {
     this.claimBusy = true;
     this.claimMessage = '';
     try {
-      this.activeClaim = await QmartApi.createAppClaim(this.app.id, this.claimMethod, this.claimProofDetail);
-      this.claimMessage = QmartI18n.t('claim_challenge_created', this.locale);
+      const created = await QmartApi.createAppClaim(this.app.id, this.claimMethod, this.claimProofDetail);
+      if (!this.disposed) {
+        this.activeClaim = created;
+        this.claimMessage = QmartI18n.t('claim_challenge_created', this.locale);
+      }
     } catch (err) {
-      this.claimMessage = String(err);
+      if (!this.disposed) {
+        this.claimMessage = errorText(err);
+      }
     } finally {
-      this.claimBusy = false;
+      if (!this.disposed) {
+        this.claimBusy = false;
+      }
     }
   }
 
@@ -662,6 +1293,9 @@ struct QmartDetail {
         this.activeClaim.id,
         this.claimProofDetail.trim().length > 0 ? this.claimProofDetail.trim() : undefined
       );
+      if (this.disposed) {
+        return;
+      }
       this.activeClaim = verified;
       if (verified.status === 'approved') {
         this.claimMessage = QmartI18n.t('claim_approved_toast', this.locale);
@@ -670,9 +1304,13 @@ struct QmartDetail {
         this.claimMessage = QmartI18n.t('claim_pending_toast', this.locale);
       }
     } catch (err) {
-      this.claimMessage = String(err);
+      if (!this.disposed) {
+        this.claimMessage = errorText(err);
+      }
     } finally {
-      this.claimBusy = false;
+      if (!this.disposed) {
+        this.claimBusy = false;
+      }
     }
   }
 
@@ -690,25 +1328,44 @@ struct QmartDetail {
     if (!this.app) {
       return;
     }
+    const cleanContent = this.reviewContent.trim();
+    if (cleanContent.length < 2) {
+      const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+      this.reviewMessage = isZh ? '请至少填写 2 个字的评价内容' : 'Please enter at least 2 characters for your review';
+      return;
+    }
     this.reviewBusy = true;
     this.reviewMessage = '';
     try {
+      const actualDevice = resolveEffectiveStoreDevice(
+        String(deviceInfo.deviceType || ''),
+        this.windowWidth,
+        this.windowHeight,
+        this.displayWide
+      );
       await QmartApi.submitAppReview(this.app.slug, {
         rating: this.reviewStars,
         title: this.reviewTitle.trim(),
-        content: this.reviewContent.trim(),
-        device_type: this.deviceTab,
-        app_version: this.latestRelease()?.version_name ?? ''
+        content: cleanContent,
+        device_type: actualDevice,
+        app_version: this.resolvedLatestVersion()
       });
+      if (this.disposed) {
+        return;
+      }
       this.reviewTitle = '';
       this.reviewContent = '';
       this.showReviewModal = false;
       promptAction.showToast({ message: QmartI18n.t('review_submitted_toast', this.locale) });
       await this.loadDetail();
     } catch (err) {
-      this.reviewMessage = String(err);
+      if (!this.disposed) {
+        this.reviewMessage = errorText(err);
+      }
     } finally {
-      this.reviewBusy = false;
+      if (!this.disposed) {
+        this.reviewBusy = false;
+      }
     }
   }
 
@@ -792,6 +1449,10 @@ struct QmartDetail {
     if (url.length === 0) {
       return;
     }
+    if (!OpenCoreStoreActions.isAllowedExternalUrl(url)) {
+      promptAction.showToast({ message: QmartI18n.t('detail_open_external_failed', this.locale) });
+      return;
+    }
     this.abilityContext().startAbility({
       action: 'ohos.want.action.viewData',
       entities: ['entity.system.browsable'],
@@ -812,6 +1473,10 @@ struct QmartDetail {
       }
     }).catch(() => {});
   }
+
+  // ==========================================================================
+  // UI Builders & Main Page Layout
+  // ==========================================================================
 
   @Builder
   private MetaColumn(topLabel: string, mainValue: string, bottomLabel: string) {
@@ -850,6 +1515,29 @@ struct QmartDetail {
         enabledState: !this.loginBusy,
         onTap: () => this.handleInlineGoogleLogin()
       })
+
+      if (this.googleTx !== undefined) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(16).height(16).color(this.accentColor)
+          Text(QmartI18n.t('auth_google_waiting', this.locale))
+            .fontSize(12)
+            .fontColor(this.darkMode ? '#CBD5E1' : '#334155')
+            .layoutWeight(1)
+          Text(QmartI18n.t('refresh', this.locale))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.accentColor)
+            .onClick(() => this.pollInlineGoogleOnce(true))
+          Text(QmartI18n.t('cancel', this.locale))
+            .fontSize(12)
+            .fontColor('#D93025')
+            .onClick(() => this.stopGooglePolling())
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor(this.darkMode ? '#26272C' : '#F3F6FB')
+        .borderRadius(12)
+      }
 
       Row({ space: 8 }) {
         Row() {
@@ -981,7 +1669,14 @@ struct QmartDetail {
         ? '#59FFFFFF'
         : (isAppGallery ? (this.darkMode ? '#59E60023' : '#33E60023') : (this.darkMode ? '#590A59F7' : '#330A59F7'))
     })
-    .onClick(() => this.openExternalStoreUrl(url))
+    .onClick(() => {
+      OpenCoreStoreActions.openOfficialStoreUrl(
+        this.abilityContext(),
+        url,
+        this.locale,
+        isAppGallery ? 'appgallery' : 'apptest'
+      );
+    })
   }
 
   @Builder
@@ -1006,10 +1701,10 @@ struct QmartDetail {
 
         // Wrapping badge strip so AppGallery + AppTest + Verified + Edit never overflow or clip on phone
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          if (appgalleryUrl.length > 0) {
+          if (OpenCoreStoreActions.hasAppGallery(this.app)) {
             this.StoreChannelBadge(true, appgalleryUrl, onDarkBackdrop)
           }
-          if (apptestUrl.length > 0) {
+          if (OpenCoreStoreActions.hasAppTest(this.app)) {
             this.StoreChannelBadge(false, apptestUrl, onDarkBackdrop)
           }
 
@@ -1033,7 +1728,7 @@ struct QmartDetail {
             .margin({ right: 6, bottom: 4 })
           }
 
-          if (this.canEditStoreLinks() && (appgalleryUrl.trim().length === 0 || apptestUrl.trim().length === 0)) {
+          if (this.canEditStoreLinks()) {
             Row() {
               QmartGlassButton({
                 label: QmartI18n.t('store_links_edit_btn', this.locale),
@@ -1069,7 +1764,9 @@ struct QmartDetail {
   }
 
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
+    Column() {
+      QmartPcShell({ activePage: 'detail' }) {
+        Stack({ alignContent: Alignment.TopStart }) {
       // Main full-bleed pull-to-refresh scroll surface with Qly/Qwitter top gradient blur
       Refresh({ refreshing: $$this.refreshingDetail }) {
         Scroll(this.scroller) {
@@ -1088,26 +1785,43 @@ struct QmartDetail {
               // 1. Universal App Detail Top Background Hero (Custom or Auto-Generated Artwork + Smooth Theme Scrim!)
               if (this.hasHeroBackdrop()) {
                 Stack({ alignContent: Alignment.BottomStart }) {
-                  Image(QmartApi.resolveUrl(this.resolvedHeroCoverUrl()))
-                    .width('100%')
-                    .height(this.heroBackdropHeight())
-                    .sourceSize({ width: 960, height: 540 })
-                    .syncLoad(false)
-                    .autoResize(true)
-                    .objectFit(ImageFit.Cover)
+                  if (this.fullHdImages) {
+                    Image(QmartApi.resolveUrl(this.resolvedHeroCoverUrl()))
+                      .width('100%')
+                      .height(this.heroBackdropHeight())
+                      .syncLoad(false)
+                      .autoResize(false)
+                      .interpolation(ImageInterpolation.Medium)
+                      .objectFit(ImageFit.Cover)
+                  } else {
+                    Image(QmartApi.resolveUrl(this.resolvedHeroCoverUrl()))
+                      .width('100%')
+                      .height(this.heroBackdropHeight())
+                      .sourceSize({ width: 960, height: 540 })
+                      .syncLoad(false)
+                      .autoResize(true)
+                      .objectFit(ImageFit.Cover)
+                  }
 
-                  // Smooth Theme-Color Gradient Mask Overlay melting naturally into page surface
+                  // Smooth brand-tinted scrim keeping studio-lit cover clear at top and white title crisp at bottom
                   Column()
                     .width('100%')
                     .height(this.heroBackdropHeight())
                     .linearGradient({
                       angle: 180,
-                      colors: [
-                        [withAlphaHex(this.heroThemeColor(), '24'), 0.0],
-                        [withAlphaHex(this.heroThemeColor(), '8C'), 0.54],
-                        [withAlphaHex(this.heroThemeColor(), 'DA'), 0.85],
-                        [this.darkMode ? '#FF000000' : '#FFF1F3F5', 1.0]
-                      ]
+                      colors: this.darkMode
+                        ? [
+                            [withAlphaHex(this.heroScrimColor(), '1C'), 0.0],
+                            [withAlphaHex(this.heroScrimColor(), '7A'), 0.48],
+                            [withAlphaHex(this.heroScrimColor(), 'D6'), 0.82],
+                            ['#FF000000', 1.0]
+                          ]
+                        : [
+                            [withAlphaHex(this.heroScrimColor(), '12'), 0.0],
+                            [withAlphaHex(this.heroScrimColor(), '59'), 0.44],
+                            [withAlphaHex(this.heroScrimColor(), 'CC'), 0.78],
+                            [withAlphaHex(this.heroScrimColor(), 'E8'), 1.0]
+                          ]
                     })
 
                   Column() {
@@ -1143,7 +1857,7 @@ struct QmartDetail {
                 .padding({ left: 20, right: 20, top: this.statusBarInset + 64, bottom: 18 })
               }
 
-              // 2. Four-Column Horizontal Metadata Strip
+              // 2. Horizontal Metadata Strip (Rating | Official Channel | [Size if release present] | Category)
               Row() {
                 this.MetaColumn(
                   QmartI18n.t('detail_stat_rating', this.locale),
@@ -1152,16 +1866,22 @@ struct QmartDetail {
                 )
                 Divider().vertical(true).height(30).strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#DCDFE6')
                 this.MetaColumn(
-                  QmartI18n.t('install', this.locale),
-                  String(this.app.download_count),
-                  QmartI18n.t('detail_stat_downloads', this.locale)
+                  QmartI18n.t('detail_distribution_channel', this.locale),
+                  OpenCoreStoreActions.hasAppGallery(this.app)
+                    ? 'AppGallery'
+                    : (OpenCoreStoreActions.hasAppTest(this.app) ? 'AppTest' : '-'),
+                  OpenCoreStoreActions.hasAppGallery(this.app) && OpenCoreStoreActions.hasAppTest(this.app)
+                    ? '+ AppTest'
+                    : QmartI18n.t('detail_official_channel', this.locale)
                 )
-                Divider().vertical(true).height(30).strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#DCDFE6')
-                this.MetaColumn(
-                  QmartI18n.t('detail_stat_size', this.locale),
-                  this.latestRelease() ? formatQmartBytes(this.latestRelease()!.asset_size) : '-',
-                  (this.latestRelease()?.package_kind ?? 'hap').toUpperCase()
-                )
+                if (this.latestRelease() && this.latestRelease()!.asset_size > 0) {
+                  Divider().vertical(true).height(30).strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#DCDFE6')
+                  this.MetaColumn(
+                    QmartI18n.t('detail_stat_size', this.locale),
+                    formatQmartBytes(this.latestRelease()!.asset_size),
+                    (this.latestRelease()?.package_kind ?? 'hap').toUpperCase()
+                  )
+                }
                 Divider().vertical(true).height(30).strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#DCDFE6')
                 this.MetaColumn(
                   QmartI18n.t('detail_stat_category', this.locale),
@@ -1173,9 +1893,9 @@ struct QmartDetail {
               .padding({ left: 12, right: 12, top: 8, bottom: 16 })
 
               // 2.5 Prominent Official Store Channel Bar (AppGallery / AppTest one-tap jump tags)
-              if ((this.app.appgallery_url ?? '').length > 0 || (this.app.apptest_url ?? '').length > 0) {
+              if (OpenCoreStoreActions.hasAppGallery(this.app) || OpenCoreStoreActions.hasAppTest(this.app)) {
                 Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-                  if ((this.app.appgallery_url ?? '').length > 0) {
+                  if (OpenCoreStoreActions.hasAppGallery(this.app)) {
                     Row({ space: 6 }) {
                       Image($r('app.media.ic_appgallery'))
                         .width(18)
@@ -1197,10 +1917,17 @@ struct QmartDetail {
                     .borderRadius(17)
                     .backgroundColor(this.darkMode ? '#33151B' : '#FDECEF')
                     .border({ width: 0.7, color: this.darkMode ? '#59E60023' : '#33E60023' })
-                    .onClick(() => this.openExternalStoreUrl(this.app!.appgallery_url))
+                    .onClick(() => {
+                      OpenCoreStoreActions.openOfficialStoreUrl(
+                        this.abilityContext(),
+                        this.app!.appgallery_url ?? '',
+                        this.locale,
+                        'appgallery'
+                      );
+                    })
                   }
 
-                  if ((this.app.apptest_url ?? '').length > 0) {
+                  if (OpenCoreStoreActions.hasAppTest(this.app)) {
                     Row({ space: 6 }) {
                       Image($r('app.media.ic_apptest'))
                         .width(18)
@@ -1222,7 +1949,14 @@ struct QmartDetail {
                     .borderRadius(17)
                     .backgroundColor(this.darkMode ? '#14264A' : '#EAF2FF')
                     .border({ width: 0.7, color: this.darkMode ? '#590A59F7' : '#330A59F7' })
-                    .onClick(() => this.openExternalStoreUrl(this.app!.apptest_url))
+                    .onClick(() => {
+                      OpenCoreStoreActions.openOfficialStoreUrl(
+                        this.abilityContext(),
+                        this.app!.apptest_url ?? '',
+                        this.locale,
+                        'apptest'
+                      );
+                    })
                   }
                 }
                 .width('100%')
@@ -1236,7 +1970,7 @@ struct QmartDetail {
                     SymbolGlyph($r('sys.symbol.checkmark_shield_fill'))
                       .fontSize(15)
                       .fontColor([this.accentColor])
-                    Text(QmartApi.isAdminUser() ? I18n.t('管理员快捷维护') : I18n.t('社区志愿者快捷维护'))
+                    Text(this.isAdminSession() ? I18n.t('管理员快捷维护') : I18n.t('社区志愿者快捷维护'))
                       .fontSize(13)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
@@ -1309,23 +2043,46 @@ struct QmartDetail {
                 Scroll() {
                   Row({ space: 12 }) {
                     ForEach(this.currentShots(), (shot: QmartMediaItem, shotIdx: number) => {
-                      Image(QmartApi.resolveUrl(shot.url))
-                        .width(this.isLandscapeDevice() ? 312 : 196)
-                        .height(this.isLandscapeDevice() ? 204 : 368)
-                        .sourceSize(this.isLandscapeDevice() ? { width: 840, height: 540 } : { width: 540, height: 960 })
-                        .syncLoad(false)
-                        .autoResize(true)
-                        .borderRadius(18)
-                        .objectFit(ImageFit.Cover)
-                        .backgroundColor(this.darkMode ? '#1C1C1E' : '#FFFFFF')
-                        .border({ width: 0.5, color: this.darkMode ? '#2C2C2E' : '#14000000' })
-                        .onClick(() => {
-                          const urls: string[] = this.currentShots().map((item: QmartMediaItem) =>
-                            QmartApi.resolveUrl(item.url)
-                          );
-                          this.openImagePreview(urls, shotIdx);
-                        })
-                    }, (shot: QmartMediaItem) => `detail-shot-${shot.id}`)
+                      if (this.fullHdImages) {
+                        Image(QmartApi.resolveUrl(shot.url))
+                          .width(this.isLandscapeDevice() ? 312 : 196)
+                          .height(this.isLandscapeDevice() ? 204 : 368)
+                          .syncLoad(false)
+                          .autoResize(false)
+                          .interpolation(ImageInterpolation.Medium)
+                          .borderRadius(18)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(this.darkMode ? '#1C1C1E' : '#FFFFFF')
+                          .border({ width: 0.5, color: this.darkMode ? '#2C2C2E' : '#14000000' })
+                          .onClick(() => {
+                            const shots = this.currentShots();
+                            const urls: string[] = shots.map((item: QmartMediaItem) =>
+                              QmartApi.resolveUrl(item.url)
+                            );
+                            const liveIdx = shots.findIndex((item: QmartMediaItem) => item.id === shot.id);
+                            this.openImagePreview(urls, liveIdx >= 0 ? liveIdx : shotIdx);
+                          })
+                      } else {
+                        Image(QmartApi.resolveUrl(shot.url))
+                          .width(this.isLandscapeDevice() ? 312 : 196)
+                          .height(this.isLandscapeDevice() ? 204 : 368)
+                          .sourceSize(this.isLandscapeDevice() ? { width: 840, height: 540 } : { width: 540, height: 960 })
+                          .syncLoad(false)
+                          .autoResize(true)
+                          .borderRadius(18)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(this.darkMode ? '#1C1C1E' : '#FFFFFF')
+                          .border({ width: 0.5, color: this.darkMode ? '#2C2C2E' : '#14000000' })
+                          .onClick(() => {
+                            const shots = this.currentShots();
+                            const urls: string[] = shots.map((item: QmartMediaItem) =>
+                              QmartApi.resolveUrl(item.url)
+                            );
+                            const liveIdx = shots.findIndex((item: QmartMediaItem) => item.id === shot.id);
+                            this.openImagePreview(urls, liveIdx >= 0 ? liveIdx : shotIdx);
+                          })
+                      }
+                    }, (shot: QmartMediaItem, shotIdx: number) => `detail-shot-${this.deviceTab}-${shot.id}-${shotIdx}-${shot.url}`)
                   }
                   .alignItems(VerticalAlign.Top)
                   .padding({ left: 20, right: 20, bottom: 4 })
@@ -1422,8 +2179,8 @@ struct QmartDetail {
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
                     .layoutWeight(1)
-                  if (this.latestRelease()) {
-                    Text(`v${this.latestRelease()!.version_name}`)
+                  if (this.resolvedLatestVersion().length > 0) {
+                    Text(`v${this.resolvedLatestVersion()}`)
                       .fontSize(13)
                       .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
                   }
@@ -1453,26 +2210,24 @@ struct QmartDetail {
                     Text(formatQmartMinApi(this.app.min_api_version)).fontSize(13).fontColor(this.darkMode ? '#E5E7EB' : '#18181B')
                   }.width('100%')
 
-                  Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5')
+                  if (this.latestRelease()) {
+                    Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5')
 
-                  Row() {
-                    Text(QmartI18n.t('detail_latest_release', this.locale)).fontSize(13).fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
-                    Blank()
-                    Text(
-                      this.latestRelease()
-                        ? formatQmartDateTime(this.latestRelease()!.published_at || this.latestRelease()!.created_at)
-                        : '-'
-                    )
-                      .fontSize(13)
-                      .fontColor(this.darkMode ? '#E5E7EB' : '#18181B')
-                  }.width('100%')
+                    Row() {
+                      Text(QmartI18n.t('detail_latest_release', this.locale)).fontSize(13).fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+                      Blank()
+                      Text(formatQmartDateTime(this.latestRelease()!.published_at || this.latestRelease()!.created_at))
+                        .fontSize(13)
+                        .fontColor(this.darkMode ? '#E5E7EB' : '#18181B')
+                    }.width('100%')
+                  }
 
                   Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5')
 
                   Row() {
-                    Text(QmartI18n.t('detail_signing_mode', this.locale)).fontSize(13).fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+                    Text(QmartI18n.t('detail_distribution_channel', this.locale)).fontSize(13).fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
                     Blank()
-                    Text(QmartI18n.t('detail_signing_desc', this.locale)).fontSize(13).fontColor(this.darkMode ? '#E5E7EB' : '#18181B')
+                    Text(OpenCoreStoreActions.distributionChannelLabel(this.app, this.locale)).fontSize(13).fontColor(this.darkMode ? '#E5E7EB' : '#18181B')
                   }.width('100%')
                 }
                 .width('100%')
@@ -1518,7 +2273,7 @@ struct QmartDetail {
                           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5')
                         }
                       }
-                    }, (rel: QmartReleaseItem) => `rel-${rel.id}`)
+                    }, (rel: QmartReleaseItem, idx: number) => `rel-${rel.id}-${idx}-${this.visibleReleases().length}`)
 
                     if (this.app.releases.length > 5) {
                       Column() {
@@ -1602,7 +2357,7 @@ struct QmartDetail {
                     fontSize: 12.5,
                     customTint: this.accentColor,
                     onTap: () => {
-                      this.hasDevToken = QmartApi.hasDevToken();
+                      this.syncDevSessionState();
                       this.reviewMessage = '';
                       this.showReviewModal = true;
                     }
@@ -1762,14 +2517,25 @@ struct QmartDetail {
                               colors: [[card.accent_color || this.accentColor, 0.0], ['#0F172A', 1.0]]
                             })
                           if (card.cover_url && card.cover_url.length > 0) {
-                            Image(QmartApi.resolveUrl(card.cover_url))
-                              .width(248)
-                              .height(132)
-                              .sourceSize({ width: 520, height: 280 })
-                              .syncLoad(false)
-                              .autoResize(true)
-                              .objectFit(ImageFit.Cover)
-                              .opacity(0.45)
+                            if (this.fullHdImages) {
+                              Image(QmartApi.resolveUrl(card.cover_url))
+                                .width(248)
+                                .height(132)
+                                .syncLoad(false)
+                                .autoResize(false)
+                                .interpolation(ImageInterpolation.Medium)
+                                .objectFit(ImageFit.Cover)
+                                .opacity(0.45)
+                            } else {
+                              Image(QmartApi.resolveUrl(card.cover_url))
+                                .width(248)
+                                .height(132)
+                                .sourceSize({ width: 520, height: 280 })
+                                .syncLoad(false)
+                                .autoResize(true)
+                                .objectFit(ImageFit.Cover)
+                                .opacity(0.45)
+                            }
                           }
                           Column({ space: 3 }) {
                             Text(card.title)
@@ -1820,7 +2586,9 @@ struct QmartDetail {
               if (this.related && this.related.more_by_developer.length > 0) {
                 Column() {
                   TriadAppShelf({
-                    title: `${QmartI18n.t('more_by_dev', this.locale)}（${this.app.developer_name}）`,
+                    title: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
+                      ? `${QmartI18n.t('more_by_dev', this.locale)}（${this.app.developer_name}）`
+                      : `${QmartI18n.t('more_by_dev', this.locale)} · ${this.app.developer_name}`,
                     apps: this.related.more_by_developer,
                     showRank: false,
                     edgeInset: 16,
@@ -1908,12 +2676,13 @@ struct QmartDetail {
       Row({ space: 12 }) {
         QmartGlassButton({
           symbol: $r('sys.symbol.chevron_left'),
+          liquidGlass: true,
           fixedWidth: 40,
           buttonHeight: 40,
           iconSize: 20,
           darkSurface: this.hasHeroBackdrop() && !this.scrolledPastHeader,
           onTap: () => {
-            this.getUIContext().getRouter().back();
+            safeQmartBack(this.getUIContext());
           }
         })
 
@@ -1929,8 +2698,25 @@ struct QmartDetail {
           Blank().layoutWeight(1)
         }
 
+        if (this.app) {
+          QmartGlassButton({
+            symbol: this.isWatchingUpdates ? $r('sys.symbol.bell_fill') : $r('sys.symbol.bell'),
+            liquidGlass: !this.isWatchingUpdates,
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 18,
+            filled: this.isWatchingUpdates,
+            darkSurface: !this.isWatchingUpdates && this.hasHeroBackdrop() && !this.scrolledPastHeader,
+            customTint: this.isWatchingUpdates ? this.accentColor : '',
+            busy: this.watchBusy,
+            enabledState: !this.watchBusy,
+            onTap: () => this.handleToggleWatchUpdates()
+          })
+        }
+
         QmartGlassButton({
           symbol: $r('sys.symbol.arrow_clockwise'),
+          liquidGlass: true,
           fixedWidth: 40,
           buttonHeight: 40,
           iconSize: 18,
@@ -1938,12 +2724,31 @@ struct QmartDetail {
           busy: this.checkingUpdate,
           onTap: () => this.handleRefreshAndCheckUpdate(true)
         })
+
+        if (this.app) {
+          QmartGlassButton({
+            symbol: $r('sys.symbol.share'),
+            liquidGlass: true,
+            fixedWidth: 40,
+            buttonHeight: 40,
+            iconSize: 18,
+            darkSurface: this.hasHeroBackdrop() && !this.scrolledPastHeader,
+            onTap: () => {
+              this.handleShareApp();
+            }
+          })
+        }
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.statusBarInset + 8, bottom: 8 })
+      .padding({
+        left: 16,
+        right: isQmartPc2in1Device() ? QMART_PC_DECOR_RIGHT_INSET : 16,
+        top: this.statusBarInset + 8,
+        bottom: 8
+      })
       .backgroundColor(Color.Transparent)
 
-      // Pinned Floating Bottom Official Store CTA (AppGallery / AppTest only; zero sideloading!)
+      // Pinned Floating Bottom Official Store CTA (AppGallery / AppTest official channels only)
       if (this.app) {
         Column({ space: 8 }) {
           Row({ space: 10 }) {
@@ -1977,7 +2782,14 @@ struct QmartDetail {
               .backgroundColor(this.darkMode ? '#FF1E2028' : '#FFFFFFFF')
               .border({ width: 0.8, color: this.darkMode ? '#33FFFFFF' : '#1A000000' })
               .shadow({ radius: 10, color: this.darkMode ? '#33000000' : '#14000000', offsetX: 0, offsetY: 3 })
-              .onClick(() => this.openExternalStoreUrl(this.app!.apptest_url))
+              .onClick(() => {
+                OpenCoreStoreActions.openOfficialStoreUrl(
+                  this.abilityContext(),
+                  this.app!.apptest_url ?? '',
+                  this.locale,
+                  'apptest'
+                );
+              })
             }
           }
           .width('100%')
@@ -2009,6 +2821,7 @@ struct QmartDetail {
             .backgroundColor('#99000000')
             .onClick(() => {
               this.showClaimModal = false;
+              this.stopGooglePolling();
             })
 
           Scroll() {
@@ -2026,6 +2839,7 @@ struct QmartDetail {
                   iconSize: 15,
                   onTap: () => {
                     this.showClaimModal = false;
+                    this.stopGooglePolling();
                   }
                 })
               }
@@ -2165,7 +2979,7 @@ struct QmartDetail {
             .height('100%')
             .backgroundColor('#99000000')
             .onClick(() => {
-              this.showStoreLinksModal = false;
+              this.closeStoreLinksModal();
             })
 
           Column({ space: 14 }) {
@@ -2181,7 +2995,7 @@ struct QmartDetail {
                 buttonHeight: 32,
                 iconSize: 15,
                 onTap: () => {
-                  this.showStoreLinksModal = false;
+                  this.closeStoreLinksModal();
                 }
               })
             }
@@ -2194,60 +3008,132 @@ struct QmartDetail {
                 .width('100%')
             }
 
-            Column({ space: 6 }) {
-              Text(QmartI18n.t('store_links_appgallery_label', this.locale))
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
-                .width('100%')
-              TextInput({
-                text: this.editAppGalleryUrl,
-                placeholder: QmartI18n.t('store_links_appgallery_placeholder', this.locale)
+            if (this.storeLinksLoading) {
+              Row({ space: 10 }) {
+                LoadingProgress().width(20).height(20).color(this.accentColor)
+                Text(QmartI18n.t('loading', this.locale))
+                  .fontSize(13)
+                  .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
+              }
+              .width('100%')
+              .padding({ top: 18, bottom: 18 })
+              .justifyContent(FlexAlign.Center)
+            } else if (!this.storeLinksLoaded) {
+              QmartGlassButton({
+                label: QmartI18n.t('retry', this.locale),
+                filled: false,
+                fillWidth: true,
+                buttonHeight: 38,
+                fontSize: 13.5,
+                customTint: this.accentColor,
+                onTap: () => this.openStoreLinksModal()
               })
-                .height(42)
-                .fontSize(13)
-                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
-                .backgroundColor(this.darkMode ? '#2C2C2E' : '#F1F3F5')
-                .borderRadius(12)
-                .padding({ left: 12, right: 12 })
-                .onChange((v: string) => {
-                  this.editAppGalleryUrl = v;
+            } else {
+              Column({ space: 6 }) {
+                Text(QmartI18n.t('store_links_appgallery_label', this.locale))
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
+                  .width('100%')
+                TextInput({
+                  text: this.editAppGalleryUrl,
+                  placeholder: QmartI18n.t('store_links_appgallery_placeholder', this.locale)
                 })
-            }
-            .width('100%')
+                  .height(42)
+                  .fontSize(13)
+                  .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                  .backgroundColor(this.darkMode ? '#2C2C2E' : '#F1F3F5')
+                  .borderRadius(12)
+                  .padding({ left: 12, right: 12 })
+                  .onChange((v: string) => {
+                    this.editAppGalleryUrl = v;
+                  })
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.regionChipOptions(this.editAppGalleryRegions), (regionTag: string) => {
+                    Text(this.regionChipLabel(regionTag))
+                      .fontSize(11.5)
+                      .fontWeight(this.editAppGalleryRegions.indexOf(regionTag) >= 0 ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(
+                        this.editAppGalleryRegions.indexOf(regionTag) >= 0
+                          ? Color.White
+                          : (this.darkMode ? '#CBD5E1' : '#334155')
+                      )
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .margin({ right: 8, bottom: 6 })
+                      .backgroundColor(
+                        this.editAppGalleryRegions.indexOf(regionTag) >= 0
+                          ? this.accentColor
+                          : (this.darkMode ? '#2C2C2E' : '#EEF2F7')
+                      )
+                      .borderRadius(12)
+                      .onClick(() => {
+                        this.editAppGalleryRegions = this.toggleRegionSelection(this.editAppGalleryRegions, regionTag);
+                      })
+                  }, (regionTag: string) => `ag-reg-${regionTag}`)
+                }
+                .width('100%')
+              }
+              .width('100%')
 
-            Column({ space: 6 }) {
-              Text(QmartI18n.t('store_links_apptest_label', this.locale))
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
-                .width('100%')
-              TextInput({
-                text: this.editAppTestUrl,
-                placeholder: QmartI18n.t('store_links_apptest_placeholder', this.locale)
-              })
-                .height(42)
-                .fontSize(13)
-                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
-                .backgroundColor(this.darkMode ? '#2C2C2E' : '#F1F3F5')
-                .borderRadius(12)
-                .padding({ left: 12, right: 12 })
-                .onChange((v: string) => {
-                  this.editAppTestUrl = v;
+              Column({ space: 6 }) {
+                Text(QmartI18n.t('store_links_apptest_label', this.locale))
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
+                  .width('100%')
+                TextInput({
+                  text: this.editAppTestUrl,
+                  placeholder: QmartI18n.t('store_links_apptest_placeholder', this.locale)
                 })
+                  .height(42)
+                  .fontSize(13)
+                  .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                  .backgroundColor(this.darkMode ? '#2C2C2E' : '#F1F3F5')
+                  .borderRadius(12)
+                  .padding({ left: 12, right: 12 })
+                  .onChange((v: string) => {
+                    this.editAppTestUrl = v;
+                  })
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.regionChipOptions(this.editAppTestRegions), (regionTag: string) => {
+                    Text(this.regionChipLabel(regionTag))
+                      .fontSize(11.5)
+                      .fontWeight(this.editAppTestRegions.indexOf(regionTag) >= 0 ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(
+                        this.editAppTestRegions.indexOf(regionTag) >= 0
+                          ? Color.White
+                          : (this.darkMode ? '#CBD5E1' : '#334155')
+                      )
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .margin({ right: 8, bottom: 6 })
+                      .backgroundColor(
+                        this.editAppTestRegions.indexOf(regionTag) >= 0
+                          ? this.accentColor
+                          : (this.darkMode ? '#2C2C2E' : '#EEF2F7')
+                      )
+                      .borderRadius(12)
+                      .onClick(() => {
+                        this.editAppTestRegions = this.toggleRegionSelection(this.editAppTestRegions, regionTag);
+                      })
+                  }, (regionTag: string) => `at-reg-${regionTag}`)
+                }
+                .width('100%')
+              }
+              .width('100%')
             }
-            .width('100%')
 
             QmartGlassButton({
               label: this.storeLinksBusy
                 ? QmartI18n.t('processing', this.locale)
-                : QmartI18n.t('store_links_save', this.locale),
+                : (this.storeLinksLoading
+                  ? QmartI18n.t('loading', this.locale)
+                  : QmartI18n.t('store_links_save', this.locale)),
               filled: true,
               fillWidth: true,
               buttonHeight: 42,
               fontSize: 14,
-              busy: this.storeLinksBusy,
-              enabledState: !this.storeLinksBusy,
+              busy: this.storeLinksBusy || this.storeLinksLoading,
+              enabledState: !this.storeLinksBusy && !this.storeLinksLoading && this.storeLinksLoaded,
               onTap: () => this.handleSaveStoreLinks()
             })
           }
@@ -2269,6 +3155,7 @@ struct QmartDetail {
             .backgroundColor('#99000000')
             .onClick(() => {
               this.showReviewModal = false;
+              this.stopGooglePolling();
             })
 
           Column({ space: 14 }) {
@@ -2285,6 +3172,7 @@ struct QmartDetail {
                 iconSize: 15,
                 onTap: () => {
                   this.showReviewModal = false;
+                  this.stopGooglePolling();
                 }
               })
             }
@@ -2405,8 +3293,9 @@ struct QmartDetail {
                 app: this.app,
                 asStaff: this.isStaffSession(),
                 allowIconAndHero: true,
-                onAppUpdated: (updated: QmartAppDetail) => {
-                  this.app = updated;
+                onAppUpdated: (_updated: QmartAppDetail) => {
+                  QmartApi.invalidateStoreCaches();
+                  this.loadDetail();
                 }
               })
             }
@@ -2558,11 +3447,15 @@ struct QmartDetail {
         .height('100%')
         .backgroundColor('#EB000000')
       }
+        }
+        .width('100%')
+        .height('100%')
+        .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
+        .backgroundColor(this.darkMode ? '#000000' : '#F1F3F5')
+      }
     }
     .width('100%')
     .height('100%')
-    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
-    .backgroundColor(this.darkMode ? '#000000' : '#F1F3F5')
     .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
       const h = Number(size.height);
       if (h > 200 && Math.abs(h - this.viewportHeight) > 2) {

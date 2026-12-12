@@ -1,3 +1,25 @@
+/**
+ * Qmart Open Core — Shared Web API Client, Types & Security Sanitizers.
+ *
+ * Architecture & Compliance Boundaries:
+ * - Honors `NEXT_PUBLIC_QMART_EDITION` (default `"open_core"`) and propagates it via both
+ *   the `X-Qmart-Edition` request header and `edition=` query parameter on storefront endpoints.
+ * - Throws typed `ApiError` instances carrying HTTP `status` so callers can react cleanly to
+ *   401/403/404 responses without fragile substring matching on localized error text.
+ * - Provides strict URL allow-list helpers (`safeExternalUrl`, `safeOfficialStoreUrl`, `mediaUrl`,
+ *   `safeGitHubRepoUrl`, `safeGitHubUserUrl`) to block `javascript:`, `data:`, and protocol-relative
+ *   `//` injection across catalog cards, admin review screens, and external store links.
+ * - Provides exception-safe `localStorage` wrappers (`safeGetItem`/`safeSetItem`/`safeRemoveItem`)
+ *   for SSR, Safari Private Browsing, and restricted storage sandboxes.
+ */
+
+export type QmartEdition = "open_core" | "qmart";
+
+export function getQmartEdition(): QmartEdition {
+  const raw = (process.env.NEXT_PUBLIC_QMART_EDITION || "open_core").trim().toLowerCase();
+  return raw === "qmart" ? "qmart" : "open_core";
+}
+
 export function getApiBase(): string {
   const envBase = process.env.NEXT_PUBLIC_QMART_API_BASE;
   if (envBase !== undefined && envBase.trim() !== "") {
@@ -13,7 +35,44 @@ export function getApiBase(): string {
   return "";
 }
 
-export const API_BASE = getApiBase();
+export class ApiError extends Error {
+  status: number;
+  detail?: unknown;
+
+  constructor(message: string, status: number, detail?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export function safeGetItem(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function safeSetItem(key: string, value: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private-mode security exceptions
+  }
+}
+
+export function safeRemoveItem(key: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export type DeviceType = "phone" | "tablet" | "pc_2in1";
 export type VideoDeviceType = DeviceType | "universal";
@@ -138,13 +197,16 @@ export interface AppDetail extends AppSummary {
   include_prerelease: boolean;
   is_recommended?: boolean;
   featured_cover_url?: string | null;
+  /** Read-only upstream tag/version metadata preserved even when unsigned binary releases are stripped in Open Core. */
+  latest_release_tag?: string | null;
+  latest_release_version?: string | null;
   permissions: PermissionItem[];
   releases: AppReleaseItem[];
   screenshots: Record<DeviceType, AppMediaItem[]>;
   videos: Record<VideoDeviceType, AppMediaItem[]>;
 }
 
-export type ClaimMethod = "github_file" | "github_release" | "dns_txt" | "hap_cert" | "manual";
+export type ClaimMethod = "github_file" | "github_release" | "github_oidc" | "dns_txt" | "hap_cert" | "manual";
 
 export interface AppClaimStatus {
   app_id: number;
@@ -300,6 +362,7 @@ export interface ExploreCardFeedItem {
   title: string;
   subtitle: string;
   cover_url?: string | null;
+  video_url?: string | null;
   accent_color: string;
   target_devices: string[];
   app_ids: number[];
@@ -513,10 +576,167 @@ export interface AdminDevelopersOverview {
   developers: AdminDeveloperItem[];
 }
 
+const HUAWEI_STORE_HOSTS = new Set([
+  "appgallery.huawei.com",
+  "appgallery.cloud.huawei.com",
+  "a.vmall.com",
+  "appmarket.huawei.com",
+  "developer.huawei.com",
+  "consumer.huawei.com",
+]);
+
+export function safeExternalUrl(url?: string | null): string {
+  if (!url) return "";
+  const trimmed = url.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+/**
+ * Validate an official Huawei AppGallery / AppTest store URL.
+ * Strictly requires `https:` on the 6-host Huawei allowlist with no userinfo or custom port.
+ */
+export function safeOfficialStoreUrl(
+  url?: string | null,
+  kind?: "appgallery" | "apptest"
+): string {
+  const clean = safeExternalUrl(url);
+  if (!clean) return "";
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password || parsed.port) return "";
+    const host = parsed.hostname.toLowerCase();
+    if (!HUAWEI_STORE_HOSTS.has(host)) return "";
+    const pathAndQuery = `${parsed.pathname}${parsed.search}`.toLowerCase();
+    const isAppTestPath =
+      pathAndQuery.includes("/apptest/") || pathAndQuery.includes("/link/invite-test");
+    if (kind === "appgallery" && isAppTestPath) return "";
+    if (
+      kind === "apptest" &&
+      !isAppTestPath &&
+      (host === "appgallery.huawei.com" || host === "appgallery.cloud.huawei.com") &&
+      pathAndQuery.includes("/app/detail")
+    ) {
+      return "";
+    }
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+export const safeHuaweiStoreUrl = safeOfficialStoreUrl;
+
+export function safeGitHubRepoUrl(repo?: string | null, hash = ""): string {
+  if (!repo) return "";
+  const cleaned = repo
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(cleaned) || cleaned.includes("..")) return "";
+  const suffix = hash ? (hash.startsWith("#") ? hash : `#${hash}`) : "";
+  return `https://github.com/${cleaned}${suffix}`;
+}
+
+export function safeGitHubUserUrl(username?: string | null): string {
+  if (!username) return "";
+  const cleaned = username.trim().replace(/^@/, "");
+  if (!/^[A-Za-z0-9-]+$/.test(cleaned)) return "";
+  return `https://github.com/${cleaned}`;
+}
+
 export function mediaUrl(path?: string | null): string {
   if (!path) return "";
-  if (path.startsWith("http://") || path.startsWith("https://")) return path;
-  return `${getApiBase()}${path}`;
+  const trimmed = path.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return "";
+  if (/^https?:\/\//i.test(trimmed)) {
+    return safeExternalUrl(trimmed);
+  }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    try {
+      const resolved = new URL(trimmed, "https://local.invalid");
+      if (resolved.origin !== "https://local.invalid" || resolved.pathname.startsWith("//")) return "";
+      return `${getApiBase()}${resolved.pathname}${resolved.search}${resolved.hash}`;
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+const REGION_TOKEN_RE = /^(GLOBAL|ALL|OVERSEAS|[A-Z]{2})$/;
+const RESERVED_REGION_CODES = new Set(["XX", "T1"]);
+
+/**
+ * Parse and strictly validate comma/whitespace-separated region tokens before submit,
+ * preventing typos (e.g. `CHINA`, `USA`, `XX`, `T1`) from silently collapsing to `GLOBAL`.
+ */
+export function parseAndValidateRegions(raw: string): { regions: string[]; invalid: string[] } {
+  const tokens = raw
+    .split(/[,\s;]+/)
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
+  const regions: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    if (!REGION_TOKEN_RE.test(tok) || RESERVED_REGION_CODES.has(tok)) {
+      invalid.push(tok);
+      continue;
+    }
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      regions.push(tok);
+    }
+  }
+  return { regions, invalid };
+}
+
+function formatApiErrorDetail(detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (!item || typeof item !== "object") return String(item ?? "");
+        const rec = item as { loc?: unknown[]; msg?: unknown };
+        const field = Array.isArray(rec.loc)
+          ? rec.loc
+              .filter((seg) => seg !== "body" && seg !== "query" && seg !== "path")
+              .map((seg) => String(seg))
+              .join(".")
+          : "";
+        const msg = typeof rec.msg === "string" ? rec.msg : "";
+        return field && msg ? `${field}: ${msg}` : msg;
+      })
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join("; ");
+  }
+  return JSON.stringify(detail);
+}
+
+function withEditionQuery(path: string): string {
+  if (
+    !path.startsWith("/api/v1/store/") &&
+    !path.startsWith("/api/v1/apps") &&
+    !path.startsWith("/api/v1/explore/") &&
+    !path.startsWith("/api/v1/qmart/") &&
+    !path.startsWith("/api/v1/region")
+  ) {
+    return path;
+  }
+  if (/(?:^|[?&])edition=/.test(path)) return path;
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}edition=${encodeURIComponent(getQmartEdition())}`;
 }
 
 export async function apiFetch<T>(
@@ -524,9 +744,10 @@ export async function apiFetch<T>(
   options: RequestInit = {},
   token?: string | null
 ): Promise<T> {
+  const edition = getQmartEdition();
   const headers = new Headers(options.headers || {});
   if (!headers.has("X-Qmart-Edition")) {
-    headers.set("X-Qmart-Edition", "open_core");
+    headers.set("X-Qmart-Edition", edition);
   }
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
@@ -534,22 +755,25 @@ export async function apiFetch<T>(
   if (!(options.body instanceof FormData) && options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const resp = await fetch(`${getApiBase()}${path}`, {
+  const requestPath = withEditionQuery(path);
+  const resp = await fetch(`${getApiBase()}${requestPath}`, {
     ...options,
     headers,
     cache: "no-store",
   });
   if (!resp.ok) {
     let message = `请求失败 (${resp.status})`;
+    let detail: unknown;
     try {
       const err = await resp.json();
-      if (err?.detail) {
-        message = typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail);
+      if (err?.detail !== undefined) {
+        detail = err.detail;
+        message = formatApiErrorDetail(err.detail);
       }
     } catch {
       // ignore non-json error body
     }
-    throw new Error(message);
+    throw new ApiError(message, resp.status, detail);
   }
   if (resp.status === 204) {
     return undefined as T;
@@ -655,6 +879,142 @@ export interface AdminEmailTestResult {
   detail: string;
 }
 
+export type TakedownReportType = "dmca" | "trademark" | "malware" | "illegal_content" | "privacy";
+export type TakedownResolutionStatus = "under_review" | "taken_down" | "rejected" | "counter_notice";
+
+export interface TakedownPublicOut {
+  reference_id: string;
+  app_slug: string;
+  report_type: string;
+  status: string;
+  reporter_email_masked: string;
+  resolution_note?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface TakedownAdminOut {
+  id: number;
+  reference_id: string;
+  app_id?: number | null;
+  app_slug: string;
+  report_type: string;
+  reporter_name: string;
+  reporter_email: string;
+  reporter_org: string;
+  copyrighted_work: string;
+  infringing_url: string;
+  description: string;
+  statement_good_faith: boolean;
+  statement_accuracy: boolean;
+  signature: string;
+  status: string;
+  resolution_note?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface AdminReviewQueuesSummary {
+  pending_apps_count: number;
+  pending_claims_count: number;
+  pending_moderation_count: number;
+  pending_reviews_count: number;
+  pending_takedowns_count: number;
+  total_pending_count: number;
+}
+
+export interface RegionInfo {
+  edition: QmartEdition;
+  country_code: string;
+  service_available: boolean;
+  mainland_china_restricted: boolean;
+  notice: string;
+}
+
+export interface PushWatchRequest {
+  client_id: string;
+  slug_or_bundle: string;
+  action: "watch" | "unwatch";
+  version_code?: number;
+  version_name?: string;
+}
+
+export interface PushWatchStatusOut {
+  configured: boolean;
+  client_id: string;
+  channel: string;
+  enabled: boolean;
+  endpoint_host: string;
+  meow_nickname: string;
+  meow_verified: boolean;
+  watched_count: number;
+  last_notified_at?: string | null;
+}
+
+export function listAdminTakedowns(
+  token: string,
+  statusFilter?: string
+): Promise<TakedownAdminOut[]> {
+  const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
+  return apiFetch<TakedownAdminOut[]>(`/api/v1/admin/takedowns${qs}`, {}, token);
+}
+
+export function resolveAdminTakedown(
+  token: string,
+  takedownId: number,
+  payload: {
+    decision: TakedownResolutionStatus;
+    resolution_note?: string;
+    app_id?: number | null;
+  }
+): Promise<TakedownAdminOut> {
+  return apiFetch<TakedownAdminOut>(
+    `/api/v1/admin/takedowns/${encodeURIComponent(String(takedownId))}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        decision: payload.decision,
+        resolution_note: payload.resolution_note ?? "",
+        ...(payload.app_id != null ? { app_id: payload.app_id } : {}),
+      }),
+    },
+    token
+  );
+}
+
+export function watchPushApp(
+  payload: PushWatchRequest,
+  osFamily?: "harmonyos" | "openharmony"
+): Promise<PushWatchStatusOut> {
+  const qs = osFamily === "openharmony" ? "?os_family=openharmony" : "";
+  return apiFetch<PushWatchStatusOut>(`/api/v1/push/watch${qs}`, {
+    method: "POST",
+    body: JSON.stringify({
+      client_id: payload.client_id,
+      slug_or_bundle: payload.slug_or_bundle,
+      action: payload.action,
+      version_code: payload.version_code ?? 0,
+      version_name: payload.version_name ?? "",
+    }),
+  });
+}
+
+const regionInfoCache = new Map<string, Promise<RegionInfo>>();
+
+export function fetchClientRegion(locale?: string, forceRefresh = false): Promise<RegionInfo> {
+  const cleanLocale = (locale || "").trim();
+  const cacheKey = cleanLocale || "default";
+  if (forceRefresh || !regionInfoCache.has(cacheKey)) {
+    const qs = cleanLocale ? `?lang=${encodeURIComponent(cleanLocale)}` : "";
+    const req = apiFetch<RegionInfo>(`/api/v1/region${qs}`).catch((err) => {
+      if (regionInfoCache.get(cacheKey) === req) regionInfoCache.delete(cacheKey);
+      throw err;
+    });
+    regionInfoCache.set(cacheKey, req);
+  }
+  return regionInfoCache.get(cacheKey)!;
+}
+
 export interface QmartLatestRelease {
   repo: string;
   tag_name: string;
@@ -674,9 +1034,14 @@ let qmartLatestCache: Promise<QmartLatestRelease> | null = null;
 
 export function fetchQmartLatest(forceRefresh = false): Promise<QmartLatestRelease> {
   if (forceRefresh || !qmartLatestCache) {
-    const path = forceRefresh ? "/api/v1/qmart/latest?refresh=true" : "/api/v1/qmart/latest";
+    const edition = encodeURIComponent(getQmartEdition());
+    const path = forceRefresh
+      ? `/api/v1/qmart/latest?edition=${edition}&refresh=true`
+      : `/api/v1/qmart/latest?edition=${edition}`;
     const req = apiFetch<QmartLatestRelease>(path).catch((err) => {
-      qmartLatestCache = null;
+      if (qmartLatestCache === req) {
+        qmartLatestCache = null;
+      }
       throw err;
     });
     qmartLatestCache = req;

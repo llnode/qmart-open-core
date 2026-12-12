@@ -1,9 +1,20 @@
+/**
+ * Qmart Open Core — Category Channel Hub Page.
+ *
+ * Renders a category's featured hero banners, fresh releases, download chart, and
+ * reputation chart, filtering every app and banner through `OpenCoreStoreActions`
+ * so only listings with regionally eligible official Huawei store channels appear.
+ */
 import { promptAction } from '@kit.ArkUI';
 import { QmartGlassButton } from '../components/QmartGlassButton';
+import { isQmartPc2in1Device, QMART_PC_DECOR_RIGHT_INSET, QmartPcShell, safeQmartBack } from '../components/QmartPcSidebar';
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
+import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
 import { QmartApi, QmartCategoryHubData } from '../data/QmartApi';
+import { QMART_DEFAULT_ACCENT } from '../data/QmartAppearance';
 import { QmartI18n } from '../data/QmartI18n';
 import { StoreHeroSwiper, TriadAppShelf } from '../components/StoreShelves';
+import { errorText } from '../jobs/ErrorText';
 
 interface CategoryRouteParams {
   category?: string;
@@ -14,6 +25,7 @@ interface CategoryRouteParams {
 struct QmartCategory {
   @StorageProp('darkMode') darkMode: boolean = false;
   @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
   @StorageProp('statusBarInset') statusBarInset: number = 38;
   @StorageProp('navigationBottomInset') navigationBottomInset: number = 20;
 
@@ -24,8 +36,11 @@ struct QmartCategory {
   @State viewportHeight: number = 820;
   @State installedTick: number = 0;
   @State errorText: string = '';
+  private loadToken: number = 0;
+  private disposed: boolean = false;
 
   aboutToAppear(): void {
+    this.disposed = false;
     const params = this.getUIContext().getRouter().getParams() as CategoryRouteParams | undefined;
     if (params?.category && params.category.length > 0) {
       this.categoryName = params.category;
@@ -33,16 +48,38 @@ struct QmartCategory {
     this.loadCategory();
   }
 
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.loadToken += 1;
+  }
+
+  onBackPress(): boolean {
+    safeQmartBack(this.getUIContext());
+    return true;
+  }
+
   private async loadCategory(): Promise<void> {
+    const token = ++this.loadToken;
     this.loading = true;
     this.errorText = '';
     try {
       const data = await QmartApi.getCategoryHub(this.categoryName, 'all');
+      if (this.disposed || token !== this.loadToken) {
+        return;
+      }
+      data.hero_banners = OpenCoreStoreActions.filterEligibleBanners(data.hero_banners);
+      data.fresh_apps = OpenCoreStoreActions.filterEligibleApps(data.fresh_apps);
+      data.top_downloads = OpenCoreStoreActions.filterEligibleApps(data.top_downloads);
+      data.top_rated = OpenCoreStoreActions.filterEligibleApps(data.top_rated);
       this.hub = data;
     } catch (err) {
-      this.errorText = QmartI18n.tf('cat_load_failed', { 'err': String(err) }, this.locale);
+      if (!this.disposed && token === this.loadToken) {
+        this.errorText = QmartI18n.tf('cat_load_failed', { 'err': errorText(err) }, this.locale);
+      }
     } finally {
-      this.loading = false;
+      if (!this.disposed && token === this.loadToken) {
+        this.loading = false;
+      }
     }
   }
 
@@ -50,8 +87,8 @@ struct QmartCategory {
     this.getUIContext().getRouter().pushUrl({
       url: 'pages/QmartDetail',
       params: { slug: slug }
-    }).catch((err: Error) => {
-      promptAction.showToast({ message: QmartI18n.tf('open_detail_failed', { 'err': err.message }, this.locale) });
+    }).catch((err: Object) => {
+      promptAction.showToast({ message: QmartI18n.tf('open_detail_failed', { 'err': errorText(err) }, this.locale) });
     });
   }
 
@@ -62,13 +99,15 @@ struct QmartCategory {
         category: this.categoryName,
         by: by
       }
-    }).catch((err: Error) => {
-      promptAction.showToast({ message: QmartI18n.tf('open_ranking_failed', { 'err': err.message }, this.locale) });
+    }).catch((err: Object) => {
+      promptAction.showToast({ message: QmartI18n.tf('open_ranking_failed', { 'err': errorText(err) }, this.locale) });
     });
   }
 
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
+    Column() {
+      QmartPcShell({ activePage: 'category', activeCategory: this.categoryName }) {
+        Stack({ alignContent: Alignment.TopStart }) {
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll() {
         Column({ space: 20 }) {
@@ -91,7 +130,7 @@ struct QmartCategory {
 
           if (this.loading && !this.hub) {
             Column({ space: 12 }) {
-              LoadingProgress().width(32).height(32).color('#0A59F7')
+              LoadingProgress().width(32).height(32).color(this.accentColor)
               Text(QmartI18n.tf('cat_loading', { 'cat': QmartI18n.tCategory(this.categoryName, this.locale) }, this.locale))
                 .fontSize(13)
                 .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
@@ -151,12 +190,15 @@ struct QmartCategory {
       .width('100%')
       .height('100%')
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       }
       .width('100%')
       .height('100%')
       .onRefreshing(async () => {
         await this.loadCategory();
-        this.refreshing = false;
+        if (!this.disposed) {
+          this.refreshing = false;
+        }
       })
 
       QmartStatusBarBlurOverlay({
@@ -168,11 +210,12 @@ struct QmartCategory {
       Row({ space: 12 }) {
         QmartGlassButton({
           symbol: $r('sys.symbol.chevron_left'),
+          liquidGlass: true,
           fixedWidth: 40,
           buttonHeight: 40,
           iconSize: 20,
           onTap: () => {
-            this.getUIContext().getRouter().back();
+            safeQmartBack(this.getUIContext());
           }
         })
 
@@ -193,6 +236,7 @@ struct QmartCategory {
 
         QmartGlassButton({
           symbol: $r('sys.symbol.arrow_clockwise'),
+          liquidGlass: true,
           fixedWidth: 40,
           buttonHeight: 40,
           iconSize: 18,
@@ -200,12 +244,21 @@ struct QmartCategory {
         })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.statusBarInset + 8, bottom: 10 })
+      .padding({
+        left: 16,
+        right: isQmartPc2in1Device() ? QMART_PC_DECOR_RIGHT_INSET : 16,
+        top: this.statusBarInset + 8,
+        bottom: 10
+      })
       .backgroundColor(Color.Transparent)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.darkMode ? '#000000' : '#F1F3F5')
+      }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkMode ? '#000000' : '#F1F3F5')
     .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
       const h = Number(size.height);
       if (h > 200 && Math.abs(h - this.viewportHeight) > 2) {

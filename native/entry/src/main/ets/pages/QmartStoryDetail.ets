@@ -1,13 +1,27 @@
+/**
+ * Qmart Open Core — Editorial Story Reader (Hardened ArkWeb Sandbox).
+ *
+ * Security invariants:
+ * - JavaScript, DOM storage, file access, and mixed HTTP/HTTPS content are all disabled.
+ * - Only the configured catalog server's `/api/v1/explore/cards/{id}/story.html` endpoint
+ *   is allowed to load inside the WebView; non-gesture redirects are dropped unconditionally.
+ * - User-tapped links support `qmart://` and `qmart-opencore://` in-app routes, safely
+ *   route `install/<slug>` deep links to the in-app detail page (zero sideloading),
+ *   and validate all external links through strict HTTPS checks.
+ */
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { promptAction } from '@kit.ArkUI';
+import { router } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { QmartGlassButton } from '../components/QmartGlassButton';
+import { isQmartPc2in1Device, QMART_PC_DECOR_RIGHT_INSET, QmartPcShell, safeQmartBack } from '../components/QmartPcSidebar';
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
 import { resolveEffectiveStoreDevice } from '../data/DisplayLayoutPolicy';
 import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
-import { QmartApi } from '../data/QmartApi';
+import { QmartApi, QmartAppSummary } from '../data/QmartApi';
+import { QMART_DEFAULT_ACCENT } from '../data/QmartAppearance';
 import { QmartI18n } from '../data/QmartI18n';
+import { errorText } from '../jobs/ErrorText';
 
 interface StoryRouteParams {
   cardId?: number;
@@ -20,6 +34,7 @@ interface StoryRouteParams {
 struct QmartStoryDetail {
   @StorageProp('darkMode') @Watch('onThemeChanged') darkMode: boolean = false;
   @StorageProp('qmartLocale') @Watch('onThemeChanged') locale: string = 'zh-Hans';
+  @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
   @StorageProp('statusBarInset') statusBarInset: number = 38;
   @StorageProp('navigationBottomInset') navigationBottomInset: number = 20;
   @StorageProp('windowWidth') windowWidth: number = 412;
@@ -31,11 +46,12 @@ struct QmartStoryDetail {
   @State loading: boolean = true;
   @State errorText: string = '';
   @State pageVisible: boolean = true;
-  @State openingSlug: string = '';
 
   private cardId: number = -101;
   private titleHint: string = '';
   private slugsHint: string = '';
+  private storyApps: QmartAppSummary[] = [];
+  private storyMetaLoading: boolean = false;
   private webController: webview.WebviewController = new webview.WebviewController();
   private webAttached: boolean = false;
   private pageStarted: boolean = false;
@@ -75,6 +91,24 @@ struct QmartStoryDetail {
       parts.push(`title=${encodeURIComponent(this.titleHint)}`);
     }
     return `${QmartApi.getBaseUrl()}/api/v1/explore/cards/${this.cardId}/story.html?${parts.join('&')}`;
+  }
+
+  private isAllowedStoryOriginUrl(rawUrl: string): boolean {
+    const base = QmartApi.getBaseUrl().replace(/\/+$/, '');
+    const prefix = `${base}/api/v1/explore/cards/`;
+    if (!rawUrl.toLowerCase().startsWith(prefix.toLowerCase())) {
+      return false;
+    }
+    const pathPart = rawUrl.substring(base.length).split('?')[0].split('#')[0];
+    return /^\/api\/v1\/explore\/cards\/-?\d+\/story\.html$/i.test(pathPart);
+  }
+
+  private safeDecode(raw: string): string {
+    try {
+      return decodeURIComponent(raw).trim();
+    } catch (_) {
+      return raw.trim();
+    }
   }
 
   private clearTimers(): void {
@@ -118,6 +152,46 @@ struct QmartStoryDetail {
     }, 3200);
   }
 
+  private rememberStoryMetadata(apps: QmartAppSummary[] | undefined, title?: string): void {
+    if (apps && apps.length > 0) {
+      this.storyApps = apps;
+      if (this.slugsHint.trim().length === 0) {
+        this.slugsHint = apps
+          .map((a: QmartAppSummary) => (a.slug ?? '').trim())
+          .filter((s: string) => s.length > 0)
+          .join(',');
+      }
+    }
+    if (this.titleHint.trim().length === 0 && title && title.trim().length > 0) {
+      this.titleHint = title.trim();
+    }
+  }
+
+  private async hydrateStoryMetadataIfNeeded(): Promise<void> {
+    if (this.disposed || this.storyMetaLoading || this.slugsHint.trim().length > 0) {
+      return;
+    }
+    this.storyMetaLoading = true;
+    try {
+      const data = await QmartApi.getExploreCardStory(
+        this.cardId,
+        this.effectiveStoryDevice(),
+        this.darkMode,
+        this.slugsHint,
+        this.titleHint,
+        this.locale || QmartI18n.currentLocale()
+      );
+      if (this.disposed) {
+        return;
+      }
+      this.rememberStoryMetadata(data.apps, data.title);
+    } catch (_) {
+      // Best-effort metadata hydration for deep-link entry (`qmart-opencore://story/{cardId}`)
+    } finally {
+      this.storyMetaLoading = false;
+    }
+  }
+
   private async loadStoryViaApiFallback(): Promise<void> {
     if (this.disposed) {
       return;
@@ -134,12 +208,13 @@ struct QmartStoryDetail {
       if (this.disposed) {
         return;
       }
+      this.rememberStoryMetadata(data.apps, data.title);
       if (this.webAttached && data.story_html && data.story_html.length > 0) {
         this.webController.loadData(
           data.story_html,
           'text/html',
           'UTF-8',
-          `${QmartApi.getBaseUrl()}/`,
+          `${QmartApi.getBaseUrl()}/api/v1/explore/cards/${this.cardId}/story.html`,
           ''
         );
         this.pageRendered = true;
@@ -149,7 +224,7 @@ struct QmartStoryDetail {
     } catch (err) {
       if (!this.disposed && !this.pageRendered) {
         this.loading = false;
-        this.errorText = QmartI18n.tf('story_load_failed', { 'err': String(err) }, this.locale);
+        this.errorText = QmartI18n.tf('story_load_failed', { 'err': errorText(err) }, this.locale);
       }
     }
   }
@@ -157,9 +232,12 @@ struct QmartStoryDetail {
   aboutToAppear(): void {
     this.disposed = false;
     const params = this.getUIContext().getRouter().getParams() as StoryRouteParams | undefined;
-    this.cardId = params?.cardId !== undefined ? Number(params.cardId) : -101;
+    const parsedId = params?.cardId !== undefined ? Number(params.cardId) : -101;
+    this.cardId = Number.isFinite(parsedId) ? Math.trunc(parsedId) : -101;
     this.titleHint = params?.title ?? '';
     this.slugsHint = params?.slugs ?? '';
+    this.storyApps = [];
+    this.storyMetaLoading = false;
     this.storyUrl = this.buildStoryPageUrl();
     this.pageStarted = false;
     this.pageRendered = false;
@@ -167,6 +245,9 @@ struct QmartStoryDetail {
     this.loading = true;
     this.errorText = '';
     this.startLoadWatchdog();
+    if (this.slugsHint.trim().length === 0) {
+      this.hydrateStoryMetadataIfNeeded();
+    }
   }
 
   aboutToDisappear(): void {
@@ -260,84 +341,103 @@ struct QmartStoryDetail {
     }).catch(() => {});
   }
 
-  private async openOfficialChannelForSlug(slug: string): Promise<void> {
-    if (this.openingSlug.length > 0) {
-      this.openAppDetail(slug);
-      return;
-    }
-    this.openingSlug = slug;
-    try {
-      const detail = await QmartApi.getAppDetail(slug);
-      const opened = await OpenCoreStoreActions.openAppOfficialChannel(this.abilityContext(), detail, this.locale);
-      if (!opened) {
-        this.openAppDetail(slug);
-      }
-    } catch (_) {
-      this.openAppDetail(slug);
-    } finally {
-      this.openingSlug = '';
-    }
+  private openStoryCard(cardId: number): void {
+    this.getUIContext().getRouter().pushUrl({
+      url: 'pages/QmartStoryDetail',
+      params: { cardId: cardId }
+    }).catch(() => {});
   }
 
-  private handleInterceptUrl(rawUrl: string): boolean {
-    if (!rawUrl || rawUrl.startsWith('about:') || rawUrl.startsWith('data:')) {
-      return false;
+  private handleGestureInterceptUrl(rawUrl: string): boolean {
+    const url = (rawUrl || '').trim();
+    if (url.length === 0) {
+      return true;
     }
-    if (rawUrl.startsWith('qmart://app/')) {
-      const slug = decodeURIComponent(rawUrl.substring('qmart://app/'.length).split('?')[0].split('#')[0]);
+
+    // Safely route `qmart://install/<slug>` and `qmart-opencore://install/<slug>` to the in-app detail page
+    // (zero sideloading; prevents dead clicks when editorial story HTML emits install deep links).
+    const installMatch = /^qmart(?:-opencore)?:\/\/install\/([^/?#]+)/i.exec(url);
+    if (installMatch && installMatch[1]) {
+      const slug = this.safeDecode(installMatch[1]);
       if (slug.length > 0) {
         this.openAppDetail(slug);
       }
       return true;
     }
-    if (rawUrl.startsWith('qmart://install/')) {
-      const slug = decodeURIComponent(rawUrl.substring('qmart://install/'.length).split('?')[0].split('#')[0]);
+    if (/^qmart(?:-opencore)?:\/\/install(?:[/?#].*)?$/i.test(url)) {
+      return true;
+    }
+
+    const appMatch = /^qmart(?:-opencore)?:\/\/(?:app|apps)\/([^/?#]+)/i.exec(url);
+    if (appMatch && appMatch[1]) {
+      const slug = this.safeDecode(appMatch[1]);
       if (slug.length > 0) {
-        this.openOfficialChannelForSlug(slug);
+        this.openAppDetail(slug);
       }
       return true;
     }
-    if (rawUrl.startsWith('qmart://upload')) {
+
+    const storyMatch = /^qmart(?:-opencore)?:\/\/story\/(-?\d+)(?:[/?#].*)?$/i.exec(url);
+    if (storyMatch && storyMatch[1]) {
+      const nextId = parseInt(storyMatch[1], 10);
+      if (Number.isFinite(nextId)) {
+        this.openStoryCard(nextId);
+      }
+      return true;
+    }
+
+    if (/^qmart(?:-opencore)?:\/\/upload(?:[/?#].*)?$/i.test(url)) {
       AppStorage.setOrCreate<number>('qmartSwitchTab', 2);
-      this.getUIContext().getRouter().back();
+      this.getUIContext().getRouter().pushUrl(
+        { url: 'pages/QmartHome' },
+        router.RouterMode.Single
+      ).catch(() => {});
       return true;
     }
-    if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-      // Allow the story page itself to load inside ArkWeb
-      if (rawUrl.indexOf('/api/v1/explore/cards/') >= 0 && rawUrl.indexOf('/story.html') >= 0) {
-        return false;
-      }
+
+    if (OpenCoreStoreActions.isOfficialAppGalleryUrl(url)) {
+      OpenCoreStoreActions.openOfficialStoreUrl(this.abilityContext(), url, this.locale, 'appgallery');
+      return true;
+    }
+    if (OpenCoreStoreActions.isOfficialAppTestUrl(url)) {
+      OpenCoreStoreActions.openOfficialStoreUrl(this.abilityContext(), url, this.locale, 'apptest');
+      return true;
+    }
+    if (OpenCoreStoreActions.isAllowedExternalUrl(url)) {
       this.abilityContext().startAbility({
         action: 'ohos.want.action.viewData',
         entities: ['entity.system.browsable'],
-        uri: rawUrl
+        uri: url
       }).catch(() => {});
       return true;
     }
-    return false;
+
+    // Block all unknown / unsafe schemes by default
+    return true;
+  }
+
+  onBackPress(): boolean {
+    safeQmartBack(this.getUIContext());
+    return true;
   }
 
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
+    Column() {
+      QmartPcShell({ activePage: 'story' }) {
+        Stack({ alignContent: Alignment.TopStart }) {
       if (this.storyUrl.length > 0) {
         Web({ src: this.storyUrl, controller: this.webController })
           .width('100%')
           .height('100%')
           .backgroundColor(this.darkMode ? '#000000' : '#FAFAF8')
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
+          .javaScriptAccess(false)
+          .domStorageAccess(false)
           .fileAccess(false)
-          .mixedMode(MixedMode.Compatible)
+          .mixedMode(MixedMode.None)
           .cacheMode(CacheMode.Default)
           .onControllerAttached(() => {
-            this.webAttached = true;
-            // Immediately ensure ArkWeb starts loading on fresh router push
-            if (!this.pageStarted && !this.pageRendered && this.storyUrl.length > 0) {
-              try {
-                this.webController.loadUrl(this.storyUrl);
-              } catch (_) {
-                // ignore
-              }
+            if (!this.disposed) {
+              this.webAttached = true;
             }
           })
           .onDisAppear(() => {
@@ -372,6 +472,9 @@ struct QmartStoryDetail {
           })
           .onErrorReceive((event) => {
             if (!this.disposed && event && event.request.isMainFrame()) {
+              if (event.error.getErrorCode() === -3) {
+                return;
+              }
               if (!this.fallbackAttempted) {
                 this.fallbackAttempted = true;
                 this.loadStoryViaApiFallback();
@@ -386,20 +489,36 @@ struct QmartStoryDetail {
             }
           })
           .onLoadIntercept((event) => {
-            const url = event.data.getRequestUrl();
-            if (url.startsWith('qmart://')) {
-              return this.handleInterceptUrl(url);
+            if (this.disposed) {
+              return true;
             }
-            if (!event.data.isRequestGesture()) {
+            const url = (event.data.getRequestUrl() || '').trim();
+            if (url.length === 0) {
+              return true;
+            }
+            if (url === 'about:blank' || this.isAllowedStoryOriginUrl(url)) {
               return false;
             }
-            return this.handleInterceptUrl(url);
+            const low = url.toLowerCase();
+            if (
+              low.startsWith('data:') ||
+              low.startsWith('javascript:') ||
+              low.startsWith('file:') ||
+              low.startsWith('vbscript:') ||
+              low.startsWith('blob:')
+            ) {
+              return true;
+            }
+            if (!event.data.isRequestGesture()) {
+              return true;
+            }
+            return this.handleGestureInterceptUrl(url);
           })
       }
 
       if (this.loading && this.errorText.length === 0) {
         Column({ space: 12 }) {
-          LoadingProgress().width(32).height(32).color('#0A59F7')
+          LoadingProgress().width(32).height(32).color(this.accentColor)
           Text(QmartI18n.t('story_loading', this.locale))
             .fontSize(13)
             .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
@@ -444,12 +563,13 @@ struct QmartStoryDetail {
       Row({ space: 10 }) {
         QmartGlassButton({
           symbol: $r('sys.symbol.chevron_left'),
+          liquidGlass: true,
           fixedWidth: 40,
           buttonHeight: 40,
           iconSize: 20,
           darkSurface: true,
           onTap: () => {
-            this.getUIContext().getRouter().back();
+            safeQmartBack(this.getUIContext());
           }
         })
 
@@ -457,6 +577,7 @@ struct QmartStoryDetail {
 
         QmartGlassButton({
           symbol: $r('sys.symbol.arrow_clockwise'),
+          liquidGlass: true,
           fixedWidth: 40,
           buttonHeight: 40,
           iconSize: 18,
@@ -466,11 +587,20 @@ struct QmartStoryDetail {
         })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.statusBarInset + 8, bottom: 8 })
+      .padding({
+        left: 16,
+        right: isQmartPc2in1Device() ? QMART_PC_DECOR_RIGHT_INSET : 16,
+        top: this.statusBarInset + 8,
+        bottom: 8
+      })
       .backgroundColor(Color.Transparent)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.darkMode ? '#000000' : '#FAFAF8')
+      }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkMode ? '#000000' : '#FAFAF8')
   }
 }

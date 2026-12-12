@@ -117,6 +117,8 @@ def test_explore_story_builder_all_24_locales_and_no_cjk_leak():
 
 
 def test_explore_feed_and_story_endpoints_multilingual(api_client):
+    from tests.test_api import seed_published_app
+
     login = api_client.post(
         "/api/v1/auth/login",
         json={"email_or_username": "admin@qmart.test", "password": "AdminPass123!"},
@@ -124,7 +126,17 @@ def test_explore_feed_and_story_endpoints_multilingual(api_client):
     assert login.status_code == 200
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-    # Create a curated explore card via admin API
+    seeded = seed_published_app(
+        bundle_name="org.qmart.qodex",
+        slug="qodex",
+        name="Qodex",
+        subtitle="Native multi-device workspace",
+        description="Clean native HarmonyOS productivity workspace.",
+        category="效率工具",
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=org.qmart.qodex",
+    )
+
+    # Create a curated explore card via admin API linked to a published Open Core app
     created = api_client.post(
         "/api/v1/admin/explore/cards",
         headers=headers,
@@ -135,9 +147,9 @@ def test_explore_feed_and_story_endpoints_multilingual(api_client):
             "subtitle": "原生鸿蒙三端协同办公推荐",
             "accent_color": "#0A59F7",
             "target_devices": ["phone", "tablet", "pc_2in1"],
-            "app_ids": [],
+            "app_ids": [seeded["id"]],
             "action_label": "查看专题",
-            "action_target": "explore",
+            "action_target": "qodex",
             "sort_order": 1,
             "is_published": True,
         },
@@ -338,6 +350,7 @@ def test_qflick_and_qwitter_explore_endpoints_multilingual(api_client):
             subtitle="开源纯血鸿蒙视频客户端",
             description="Qflick 1.0",
             category="影音娱乐",
+            appgallery_url="https://appgallery.huawei.com/app/detail?id=com.cex.qtube",
             supported_devices_csv="phone,tablet,pc_2in1",
             status="published",
             is_claimed=True,
@@ -352,6 +365,7 @@ def test_qflick_and_qwitter_explore_endpoints_multilingual(api_client):
             subtitle="开源纯血鸿蒙 X 客户端",
             description="Qwitter 1.0.1",
             category="社交通讯",
+            appgallery_url="https://appgallery.huawei.com/app/detail?id=com.cex.qwitter",
             supported_devices_csv="phone,tablet,pc_2in1",
             status="published",
             is_claimed=True,
@@ -579,16 +593,19 @@ def test_productivity_trio_stories_all_24_locales_and_endpoints(api_client):
             AppListing(
                 developer_id=user.id, slug="aira", bundle_name="org.aira.browser", name="Aira",
                 subtitle="Browser · 鸿蒙原生浏览器", description="Aira", category="效率工具",
+                appgallery_url="https://appgallery.huawei.com/app/detail?id=org.aira.browser",
                 supported_devices_csv="phone,tablet,pc_2in1", status="published", composite_rating=4.5, published_at=now,
             ),
             AppListing(
                 developer_id=user.id, slug="handysend", bundle_name="com.springtwr.handysend", name="HandySend",
                 subtitle="鸿蒙跨设备文件传输应用", description="HandySend", category="效率工具",
+                appgallery_url="https://appgallery.huawei.com/app/detail?id=com.springtwr.handysend",
                 supported_devices_csv="phone,tablet,pc_2in1", status="published", composite_rating=4.4, published_at=now,
             ),
             AppListing(
                 developer_id=user.id, slug="app-95", bundle_name="com.litemdreader.lzb", name="澄笺",
                 subtitle="HarmonyOS 原生 Markdown 阅读器与写作工具", description="澄笺", category="阅读资讯",
+                appgallery_url="https://appgallery.huawei.com/app/detail?id=com.litemdreader.lzb",
                 supported_devices_csv="phone,tablet,pc_2in1", status="published", composite_rating=4.4, published_at=now,
             ),
         ]
@@ -652,8 +669,20 @@ def test_productivity_trio_stories_all_24_locales_and_endpoints(api_client):
 
 
 def test_dsh_go_explore_card_and_story_all_24_locales(api_client):
-    """Verify Card 17 (dsh-go) card metadata, rich story HTML, posters, RTL, zh-Hant, and 0 CJK leaks across 24 locales."""
+    """Verify Card 17 (dsh-go) i18n metadata, neutral custom story HTML, RTL, zh-Hant, and 0 CJK leaks across 24 locales."""
     from qmart.database import SessionLocal
+
+    neutral_dsh_story_html = (
+        '<p class="lead-paragraph">把本机 Linux 沙盒环境与多主机 SSH 遥控工作台装进口袋，随时执行脚本、生成报表并安全分享链接。</p>'
+        "{{APP_CROP:dsh-go|tablet:0|ui-wide|平板本地环境与多主机工作台}}"
+        '<ul class="feature-list">'
+        '<li class="feature-item"><span class="feature-dot"></span><div class="feature-copy">'
+        "<strong>实时插话纠偏与多主机切换</strong> — 在开源项目执行过程中随时调整方向并切换远程主机。"
+        "</div></li>"
+        "</ul>"
+        '<p class="story-whisper">让随身终端像桌面工作站一样从容可靠。</p>'
+        "{{APP_CARD:dsh-go}}"
+    )
 
     now = datetime.now(timezone.utc)
     dev = User(id=99, email="cc@example.com", username="ccch1mneyyy", display_name="ccch1mneyyy", password_hash="x")
@@ -663,10 +692,11 @@ def test_dsh_go_explore_card_and_story_all_24_locales(api_client):
         slug="dsh-go",
         bundle_name="ccchimneyyy.dsh.go",
         name="DSH Go",
-        subtitle="把 DeepSeek Harness 装进口袋：内置本机 Linux 与多主机 SSH 遥控的开源 AI 助手",
+        subtitle="把本机 Linux 与多主机 SSH 遥控 AI 工作台装进口袋",
         description="Official upstream ccch1mneyyy/dsh-Go",
         category="效率工具",
         icon_url="/media/apps/691/icon/dsh.png",
+        appgallery_url="https://appgallery.huawei.com/app/detail?id=ccchimneyyy.dsh.go",
         supported_devices_csv="phone,tablet",
         github_repo="ccch1mneyyy/dsh-Go",
         developer_name_override="ccch1mneyyy",
@@ -756,7 +786,7 @@ def test_dsh_go_explore_card_and_story_all_24_locales(api_client):
         res = build_explore_story_html(
             card,
             [dsh_app],
-            custom_story_html=CARD_STORIES[17],
+            custom_story_html=neutral_dsh_story_html,
             theme="dark",
             mode="native",
             lang=lang,
@@ -778,12 +808,12 @@ def test_dsh_go_explore_card_and_story_all_24_locales(api_client):
     assert seen_distinct == len(SUPPORTED_LOCALES) - 2
 
     hant_html = build_explore_story_html(
-        card, [dsh_app], custom_story_html=CARD_STORIES[17], theme="dark", mode="web", lang="zh-Hant"
+        card, [dsh_app], custom_story_html=neutral_dsh_story_html, theme="dark", mode="web", lang="zh-Hant"
     )["story_html"]
     assert 'lang="zh-Hant"' in hant_html
-    for expected_trad in ("報表", "遙控", "鯨魚", "糾偏", "鏈接", "環境"):
+    for expected_trad in ("報表", "遙控", "糾偏", "鏈接", "環境", "項目"):
         assert expected_trad in hant_html, f"Missing expected zh-Hant term {expected_trad}"
-    for forbidden_simp in ("报表", "遥控", "鲸鱼", "纠偏", "链接", "环境", "项目"):
+    for forbidden_simp in ("报表", "遥控", "纠偏", "链接", "环境", "项目"):
         assert forbidden_simp not in hant_html, f"Stray simplified term {forbidden_simp} in zh-Hant"
 
     # End-to-end API verification via Admin card creation & public feed/story endpoints
@@ -794,9 +824,10 @@ def test_dsh_go_explore_card_and_story_all_24_locales(api_client):
             slug="dsh-go",
             bundle_name="ccchimneyyy.dsh.go",
             name="DSH Go",
-            subtitle="把 DeepSeek Harness 装进口袋",
+            subtitle="把本机 Linux 与多主机 SSH 遥控 AI 工作台装进口袋",
             description="DSH Go",
             category="效率工具",
+            appgallery_url="https://appgallery.huawei.com/app/detail?id=ccchimneyyy.dsh.go",
             github_repo="ccch1mneyyy/dsh-Go",
             developer_name_override="ccch1mneyyy",
             supported_devices_csv="phone,tablet",
@@ -829,7 +860,7 @@ def test_dsh_go_explore_card_and_story_all_24_locales(api_client):
             "app_ids": [db_app_id],
             "action_label": "安装",
             "action_target": "dsh-go",
-            "story_html": CARD_STORIES[17],
+            "story_html": neutral_dsh_story_html,
             "sort_order": 6,
             "is_published": True,
         },
@@ -855,3 +886,126 @@ def test_dsh_go_explore_card_and_story_all_24_locales(api_client):
             assert not CJK_RE.search(card_obj["title"]), f"CJK title leak dsh-go {lang}"
             assert not CJK_RE.search(card_obj["subtitle"]), f"CJK subtitle leak dsh-go {lang}"
             assert not CJK_RE.search(html_body), f"CJK story leak dsh-go {lang}"
+
+
+def test_open_core_app_i18n_and_video_spotlight_cards(api_client):
+    import json
+    from qmart.database import SessionLocal
+    from qmart.models import ExploreCard, StoreBanner
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        user = db.query(User).first()
+        app_row = AppListing(
+            developer_id=user.id,
+            slug="i18n-video-demo",
+            bundle_name="org.qmart.i18nvideo",
+            name="I18nVideo",
+            subtitle="中文副标题",
+            description="中文完整应用简介",
+            i18n_json=json.dumps({
+                "en-US": {"subtitle": "English subtitle", "description": "English full description"},
+                "ja-JP": {"subtitle": "日本語のサブタイトル", "description": "日本語の説明"},
+            }, ensure_ascii=False),
+            category="效率工具",
+            appgallery_url="https://appgallery.huawei.com/app/detail?id=org.qmart.i18nvideo",
+            appgallery_regions_csv="GLOBAL",
+            supported_devices_csv="phone,tablet,pc_2in1",
+            status="published",
+            is_featured=True,
+            composite_rating=4.9,
+            published_at=now,
+        )
+        db.add(app_row)
+        db.flush()
+        db.add(
+            AppRelease(
+                app_id=app_row.id,
+                tag_name="v1.0.0",
+                version_name="1.0.0",
+                version_code=10000,
+                release_notes="中文更新日志",
+                release_notes_i18n_json=json.dumps({"en-US": "English release notes"}, ensure_ascii=False),
+                asset_name="demo.hap",
+                asset_url="https://example.com/demo.hap",
+                asset_size=1234,
+                is_signed=False,
+            )
+        )
+        banner_row = StoreBanner(
+            scope="apps_top",
+            eyebrow="重磅精选",
+            title="中文横幅标题",
+            subtitle="中文横幅副标题",
+            i18n_json=json.dumps({
+                "en-US": {
+                    "eyebrow": "FEATURED",
+                    "title": "English Banner Title",
+                    "subtitle": "English Banner Subtitle",
+                }
+            }, ensure_ascii=False),
+            app_id=app_row.id,
+            sort_order=1,
+            is_published=True,
+        )
+        card_row = ExploreCard(
+            card_type="video_spotlight",
+            eyebrow="视频精选",
+            title="中文视频标题",
+            subtitle="中文视频副标题",
+            video_url="/media/demo/preview.mp4",
+            i18n_json=json.dumps({
+                "en-US": {
+                    "eyebrow": "VIDEO PICK",
+                    "title": "English Video Spotlight",
+                    "subtitle": "Watch in action",
+                    "action_label": "Install",
+                }
+            }, ensure_ascii=False),
+            accent_color="#0A59F7",
+            target_devices_csv="phone,tablet,pc_2in1",
+            app_ids_json=json.dumps([app_row.id]),
+            action_label="安装",
+            action_target="i18n-video-demo",
+            sort_order=1,
+            is_published=True,
+            published_at=now,
+        )
+        db.add_all([banner_row, card_row])
+        db.commit()
+        card_id = card_row.id
+
+    # 1. Explicit ?lang=en-US on /apps/{slug} localizes subtitle/description and STILL strips unsigned releases
+    detail_en = api_client.get("/api/v1/apps/i18n-video-demo?lang=en-US")
+    assert detail_en.status_code == 200
+    body_en = detail_en.json()
+    assert body_en["subtitle"] == "English subtitle"
+    assert body_en["description"] == "English full description"
+    assert body_en["releases"] == []  # commercial HarmonyOS Open Core strips unsigned releases
+
+    # 2. Accept-Language header on /apps resolves ja-JP when ?lang is omitted
+    list_ja = api_client.get("/api/v1/apps?q=i18n-video-demo", headers={"Accept-Language": "ja-JP,ja;q=0.9"})
+    assert list_ja.status_code == 200
+    items_ja = list_ja.json()
+    assert len(items_ja) == 1
+    assert items_ja[0]["subtitle"] == "日本語のサブタイトル"
+
+    # 3. Storefront apps-home localizes banner copy and app summaries
+    home_en = api_client.get("/api/v1/store/apps-home?lang=en-US")
+    assert home_en.status_code == 200
+    banners_en = home_en.json()["hero_banners"]
+    hit_banner = next((b for b in banners_en if b["title"] == "English Banner Title"), None)
+    assert hit_banner is not None
+    assert hit_banner["eyebrow"] == "FEATURED"
+    assert hit_banner["subtitle"] == "English Banner Subtitle"
+
+    # 4. Explore feed returns video_spotlight with video_url, DB i18n, and Open Core CTA sanitization ("Install" -> "View")
+    feed_en = api_client.get("/api/v1/explore/feed?device=phone&lang=en-US")
+    assert feed_en.status_code == 200
+    video_card = next((c for c in feed_en.json()["cards"] if c["id"] == card_id), None)
+    assert video_card is not None
+    assert video_card["card_type"] == "video_spotlight"
+    assert video_card["video_url"] == "/media/demo/preview.mp4"
+    assert video_card["title"] == "English Video Spotlight"
+    assert video_card["action_label"] == "View"
+

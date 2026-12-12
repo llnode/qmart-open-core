@@ -1,12 +1,29 @@
 "use client";
 
+/**
+ * Qmart Open Core — Application Ratings & Reviews Panel.
+ *
+ * Architecture & Compliance Notes:
+ * - Displays the blended composite rating (GitHub community score + verified user reviews),
+ *   star distribution histogram, anti-manipulation policy notice, and review submission form.
+ * - Propagates `osFamily` (`?os_family=openharmony`) to both `GET` and `POST` review endpoints
+ *   so OpenHarmony / Eclipse Oniro-only apps remain reviewable without hitting 404.
+ * - Tags newly submitted reviews with the catalog's resolved `latestVersion` (covering Open Core
+ *   entries where unsigned binary releases are omitted from `releases[]`).
+ */
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { apiFetch, AppReviewsSummary, DeviceType } from "@/lib/api";
+import { apiFetch, AppReviewsSummary, DeviceType, safeGetItem } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
 const DEV_TOKEN_KEY = "qmart_dev_token";
 const ADMIN_TOKEN_KEY = "qmart_admin_token";
+
+function clampStars(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(5, Math.round(value)));
+}
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return "-";
@@ -19,15 +36,18 @@ function formatDateTime(iso?: string | null): string {
 export default function AppReviewsPanel({
   appSlug,
   latestVersion,
+  osFamily = "harmonyos",
   onReviewed,
 }: {
   appSlug: string;
   latestVersion?: string | null;
+  osFamily?: "harmonyos" | "openharmony";
   onReviewed?: () => void;
 }) {
   const { t } = useI18n();
   const [summary, setSummary] = useState<AppReviewsSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
 
@@ -38,28 +58,36 @@ export default function AppReviewsPanel({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "error" | "success"; text: string } | null>(null);
 
-  const loadReviews = async () => {
+  const osQs = osFamily === "openharmony" ? "?os_family=openharmony" : "";
+
+  const loadReviews = async (isCancelled?: () => boolean) => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await apiFetch<AppReviewsSummary>(
-        `/api/v1/apps/${encodeURIComponent(appSlug)}/reviews`
+        `/api/v1/apps/${encodeURIComponent(appSlug)}/reviews${osQs}`
       );
+      if (isCancelled?.()) return;
       setSummary(data);
-    } catch {
+    } catch (err) {
+      if (isCancelled?.()) return;
       setSummary(null);
+      setLoadError(err instanceof Error ? err.message : "加载评分数据失败");
     } finally {
-      setLoading(false);
+      if (!isCancelled?.()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    const saved =
-      window.localStorage.getItem(DEV_TOKEN_KEY) ||
-      window.localStorage.getItem(ADMIN_TOKEN_KEY);
-    if (saved) setToken(saved);
-    loadReviews();
+    let active = true;
+    const saved = safeGetItem(DEV_TOKEN_KEY) || safeGetItem(ADMIN_TOKEN_KEY);
+    setToken(saved);
+    loadReviews(() => !active);
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appSlug]);
+  }, [appSlug, osFamily]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +99,7 @@ export default function AppReviewsPanel({
     setMsg(null);
     try {
       await apiFetch(
-        `/api/v1/apps/${encodeURIComponent(appSlug)}/reviews`,
+        `/api/v1/apps/${encodeURIComponent(appSlug)}/reviews${osQs}`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -118,9 +146,16 @@ export default function AppReviewsPanel({
       <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
         {msg && <div className={`alert alert-${msg.type}`} style={{ marginBottom: 0 }}>{msg.text}</div>}
 
-        {loading || !summary ? (
+        {loading ? (
           <div style={{ padding: 24, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
             正在加载评分数据...
+          </div>
+        ) : !summary ? (
+          <div style={{ padding: 20, textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+            <span style={{ color: "var(--muted)", fontSize: 13 }}>{loadError || "暂时无法加载评分数据"}</span>
+            <button type="button" className="button" style={{ height: 32, fontSize: 12 }} onClick={() => loadReviews()}>
+              重试加载
+            </button>
           </div>
         ) : (
           <>
@@ -130,8 +165,8 @@ export default function AppReviewsPanel({
                   {summary.composite_rating.toFixed(1)}
                 </div>
                 <div style={{ color: "#f59e0b", fontSize: 16, letterSpacing: 2 }}>
-                  {"★".repeat(Math.round(summary.composite_rating))}
-                  {"☆".repeat(Math.max(0, 5 - Math.round(summary.composite_rating)))}
+                  {"★".repeat(clampStars(summary.composite_rating))}
+                  {"☆".repeat(5 - clampStars(summary.composite_rating))}
                 </div>
                 <div style={{ fontSize: 12, color: "var(--muted)" }}>
                   满分 5.0 · {summary.user_rating_count} 条用户评价
@@ -296,8 +331,8 @@ export default function AppReviewsPanel({
                         </span>
                         <strong style={{ fontSize: 13 }}>{rv.author_name}</strong>
                         <span style={{ color: "#f59e0b", fontSize: 13 }}>
-                          {"★".repeat(rv.rating)}
-                          {"☆".repeat(5 - rv.rating)}
+                          {"★".repeat(clampStars(rv.rating))}
+                          {"☆".repeat(5 - clampStars(rv.rating))}
                         </span>
                         {rv.is_verified_download && (
                           <span className="ax-badge ax-badge-success">已验证体验</span>

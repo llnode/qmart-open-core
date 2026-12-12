@@ -1,5 +1,15 @@
 "use client";
 
+/**
+ * Qmart Open Core — Super-Admin Developer Account Directory & Management Panel.
+ *
+ * RBAC & Privacy Invariants:
+ * - Backed exclusively by `require_admin` endpoints (`GET/PATCH /api/v1/admin/developers*`)
+ *   because developer email addresses and account statuses are PII restricted to super admins.
+ * - Supports 14-day signup trends, multi-facet filtering, session revocation, account disable/enable,
+ *   and safe URL rendering (`mediaUrl`, `safeGitHubUserUrl`) for avatars and GitHub profile links.
+ */
+
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -8,6 +18,7 @@ import {
   AdminDevelopersOverview,
   apiFetch,
   mediaUrl,
+  safeGitHubUserUrl,
 } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
 import { AxIcon, AxSelect } from "./UiControls";
@@ -103,7 +114,7 @@ export default function AdminDevelopersPanel({
     return <span className="ax-badge"><i />{ct("草稿")}</span>;
   };
 
-  const loadData = async () => {
+  const loadData = async (isCancelled?: () => boolean) => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -117,17 +128,23 @@ export default function AdminDevelopersPanel({
         {},
         token
       );
+      if (isCancelled?.()) return;
       setData(res);
       if (onChanged && !qs) onChanged(res);
     } catch (err) {
+      if (isCancelled?.()) return;
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载开发者数据失败") });
     } finally {
-      setLoading(false);
+      if (!isCancelled?.()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    let cancelled = false;
+    loadData(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, roleFilter, providerFilter, statusFilter, hasAppsFilter]);
 
@@ -194,7 +211,7 @@ export default function AdminDevelopersPanel({
       <div className="panel">
         <div className="panel-body">
           {msg && <div className={`alert alert-${msg.type}`}>{msg.text}</div>}
-          <button type="button" className="button" onClick={loadData}>
+          <button type="button" className="button" onClick={() => loadData()}>
             {ct("重新加载")}
           </button>
         </div>
@@ -283,51 +300,57 @@ export default function AdminDevelopersPanel({
             <h2>{ct("近 14 天新增注册趋势")}</h2>
             <p>{ct("按北京时间自然日统计每日新增注册账号数（蓝色柱为开发者注册数）")}</p>
           </div>
-          <button type="button" className="button" disabled={loading} onClick={loadData}>
+          <button type="button" className="button" disabled={loading} onClick={() => loadData()}>
             <AxIcon name="refresh" size={14} />
             {loading ? ct("刷新中...") : ct("刷新数据")}
           </button>
         </div>
         <div className="panel-body">
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: `repeat(${data.daily_registrations_14d.length}, minmax(0, 1fr))`,
-              gap: 8,
-              alignItems: "end",
-              height: 148,
-              paddingTop: 10,
-            }}
-          >
-            {data.daily_registrations_14d.map((item) => {
-              const barH = item.count > 0 ? Math.max(8, Math.round((item.count / maxDaily) * 100)) : 3;
-              return (
-                <div
-                  key={item.date}
-                  title={ct("{date} · 总新增 {count}（其中开发者 {developers}）", {
-                    date: item.date,
-                    count: formatNumber(item.count),
-                    developers: formatNumber(item.developers),
-                  })}
-                  style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}
-                >
-                  <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 600 }}>
-                    {item.count > 0 ? formatNumber(item.count) : ""}
-                  </span>
+          {data.daily_registrations_14d.length === 0 ? (
+            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
+              {ct("暂无近 14 天注册趋势数据")}
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${Math.max(1, data.daily_registrations_14d.length)}, minmax(0, 1fr))`,
+                gap: 8,
+                alignItems: "end",
+                height: 148,
+                paddingTop: 10,
+              }}
+            >
+              {data.daily_registrations_14d.map((item) => {
+                const barH = item.count > 0 ? Math.max(8, Math.round((item.count / maxDaily) * 100)) : 3;
+                return (
                   <div
-                    style={{
-                      width: 14,
-                      height: barH,
-                      borderRadius: "4px 4px 2px 2px",
-                      background: "var(--blue)",
-                      opacity: item.count > 0 ? 0.92 : 0.14,
-                    }}
-                  />
-                  <span style={{ fontSize: 10, color: "var(--faint)" }}>{item.date.slice(5)}</span>
-                </div>
-              );
-            })}
-          </div>
+                    key={item.date}
+                    title={ct("{date} · 总新增 {count}（其中开发者 {developers}）", {
+                      date: item.date,
+                      count: formatNumber(item.count),
+                      developers: formatNumber(item.developers),
+                    })}
+                    style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}
+                  >
+                    <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 600 }}>
+                      {item.count > 0 ? formatNumber(item.count) : ""}
+                    </span>
+                    <div
+                      style={{
+                        width: 14,
+                        height: barH,
+                        borderRadius: "4px 4px 2px 2px",
+                        background: "var(--blue)",
+                        opacity: item.count > 0 ? 0.92 : 0.14,
+                      }}
+                    />
+                    <span style={{ fontSize: 10, color: "var(--faint)" }}>{item.date.slice(5)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -339,9 +362,7 @@ export default function AdminDevelopersPanel({
           <div>
             <h2>{ct("开发者账号列表 ({count})", { count: formatNumber(visibleDevelopers.length) })}</h2>
             <p>
-              {isSuperAdmin
-                ? ct("查看注册开发者信息、登录方式、提交与认领的应用数量；管理员可编辑资料、强制下线或停用异常账号")
-                : ct("查看注册开发者信息、登录方式、提交与认领的应用数量（社区志愿者为只读视图）")}
+              {ct("查看注册开发者信息、登录方式、提交与认领的应用数量；管理员可编辑资料、强制下线或停用异常账号")}
             </p>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -404,13 +425,15 @@ export default function AdminDevelopersPanel({
                   </td>
                 </tr>
               ) : (
-                visibleDevelopers.map((dev) => (
+                visibleDevelopers.map((dev) => {
+                  const safeAvatar = mediaUrl(dev.avatar_url);
+                  return (
                   <tr key={dev.id} style={selectedDetail?.developer.id === dev.id ? { background: "var(--surface-2)" } : undefined}>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                        {dev.avatar_url ? (
+                        {safeAvatar ? (
                           <img
-                            src={dev.avatar_url}
+                            src={safeAvatar}
                             alt={dev.display_name}
                             style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", flex: "none" }}
                           />
@@ -457,14 +480,18 @@ export default function AdminDevelopersPanel({
                       <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
                         {providerBadge(dev.auth_provider)}
                         {dev.github_username ? (
-                          <a
-                            href={`https://github.com/${dev.github_username}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            style={{ fontSize: 12, color: "var(--blue)", textDecoration: "none" }}
-                          >
-                            github.com/{dev.github_username}
-                          </a>
+                          safeGitHubUserUrl(dev.github_username) ? (
+                            <a
+                              href={safeGitHubUserUrl(dev.github_username)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ fontSize: 12, color: "var(--blue)", textDecoration: "none" }}
+                            >
+                              github.com/{dev.github_username}
+                            </a>
+                          ) : (
+                            <span style={{ fontSize: 12, color: "var(--muted)" }}>{dev.github_username}</span>
+                          )
                         ) : (
                           <span style={{ fontSize: 11.5, color: "var(--faint)" }}>{ct("未绑定 GitHub")}</span>
                         )}
@@ -506,7 +533,8 @@ export default function AdminDevelopersPanel({
                       </button>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

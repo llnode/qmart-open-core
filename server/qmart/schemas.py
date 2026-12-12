@@ -1,13 +1,42 @@
+"""Pydantic request/response schemas for Qmart Open Core API endpoints.
+
+Organized by domain:
+  - Auth & Users (`RegisterRequest`, `LoginRequest`, `UserOut`, Google OAuth)
+  - Apps, Releases & Media (`AppSummaryOut`, `AppDetailOut`, `GitHubImportRequest`)
+  - Explore & Storefront (`ExploreCardOut`, `StoreBanner*`, `AppReviews*`)
+  - Ownership Claims & GitHub Actions OIDC (`AppClaim*`, `GitHubOidcClaim*`)
+  - Push & Update Freshness (`WebPushSubscribeRequest`, `PushWatchAppRequest`, `AppUpdateHintRequest`)
+  - Moderation, Volunteers, Email & Telemetry (`ModerationEventOut`, `Volunteer*`, `Telemetry*`)
+  - Legal Compliance & Takedowns (`RegionInfoOut`, `Takedown*`)
+"""
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_SAFE_EMAIL_RE = re.compile(r"^[^\s@<>\"',;\x00-\x1f]+@[^\s@<>\"',;\x00-\x1f]+\.[^\s@<>\"',;\x00-\x1f]{2,}$")
+
+
+def _validate_email_syntax(v: str) -> str:
+    cleaned = v.strip()
+    if not _SAFE_EMAIL_RE.match(cleaned):
+        raise ValueError("Invalid email address format")
+    return cleaned
+
 
 DeviceType = Literal["phone", "tablet", "pc_2in1"]
 VideoDeviceType = Literal["phone", "tablet", "pc_2in1", "universal"]
 AppStatus = Literal["draft", "pending_review", "published", "rejected", "unpublished"]
+
+
+def _validate_non_blank(v: str, *, min_len: int = 1) -> str:
+    cleaned = v.strip()
+    if len(cleaned) < min_len:
+        raise ValueError(f"Must contain at least {min_len} non-whitespace character(s)")
+    return cleaned
 
 
 class RegisterRequest(BaseModel):
@@ -16,6 +45,16 @@ class RegisterRequest(BaseModel):
     display_name: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=8, max_length=128)
     github_username: str | None = Field(default=None, max_length=100)
+
+    @field_validator("email")
+    @classmethod
+    def _check_email(cls, v: str) -> str:
+        return _validate_email_syntax(v)
+
+    @field_validator("display_name")
+    @classmethod
+    def _check_display_name(cls, v: str) -> str:
+        return _validate_non_blank(v, min_len=1)
 
 
 class LoginRequest(BaseModel):
@@ -80,6 +119,11 @@ class AppCreateRequest(BaseModel):
     github_repo: str | None = Field(default=None, max_length=255)
     include_prerelease: bool = False
     supported_devices: list[DeviceType] = Field(default_factory=lambda: ["phone", "tablet", "pc_2in1"])
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, v: str) -> str:
+        return _validate_non_blank(v, min_len=1)
 
 
 class GitHubImportRequest(BaseModel):
@@ -215,6 +259,10 @@ class AppDetailOut(AppSummaryOut):
     include_prerelease: bool
     is_recommended: bool = False
     featured_cover_url: str | None = None
+    # Read-only release freshness metadata (always safe to expose without binary URLs
+    # so crowdsourced GitHub release probes recognize already-indexed tags in Open Core).
+    latest_release_tag: str | None = None
+    latest_release_version: str | None = None
     permissions: list[PermissionItemOut]
     releases: list[AppReleaseOut]
     screenshots: dict[str, list[AppMediaOut]]
@@ -240,6 +288,10 @@ class AdminRejectRequest(BaseModel):
     review_note: str = Field(..., min_length=2, max_length=2000)
 
 
+class AdminUnpublishRequest(BaseModel):
+    review_note: str | None = Field(default=None, max_length=2000)
+
+
 class GitHubSyncResponse(BaseModel):
     repo: str
     synced_count: int
@@ -250,6 +302,8 @@ class GitHubSyncResponse(BaseModel):
 ExploreCardType = Literal[
     "hero_story",
     "hero_multi_dock",
+    "video_spotlight",
+    "compact_app_card",
     "spotlight_app",
     "screenshot_showcase",
     "app_list_shelf",
@@ -267,6 +321,7 @@ class ExploreCardCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=160)
     subtitle: str = Field(default="", max_length=300)
     cover_url: str | None = Field(default=None, max_length=500)
+    video_url: str | None = Field(default=None, max_length=500)
     accent_color: str = Field(default="#0A59F7", max_length=32)
     target_devices: list[DeviceType] = Field(default_factory=lambda: ["phone", "tablet", "pc_2in1"])
     app_ids: list[int] = Field(default_factory=list)
@@ -289,6 +344,7 @@ class ExploreCardUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=160)
     subtitle: str | None = Field(default=None, max_length=300)
     cover_url: str | None = Field(default=None, max_length=500)
+    video_url: str | None = Field(default=None, max_length=500)
     accent_color: str | None = Field(default=None, max_length=32)
     target_devices: list[DeviceType] | None = None
     app_ids: list[int] | None = None
@@ -312,6 +368,7 @@ class ExploreCardOut(BaseModel):
     title: str
     subtitle: str
     cover_url: str | None = None
+    video_url: str | None = None
     accent_color: str
     target_devices: list[str]
     app_ids: list[int]
@@ -421,6 +478,7 @@ class StoreBannerCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=160)
     subtitle: str = Field(default="", max_length=300)
     cover_url: str | None = Field(default=None, max_length=500)
+    video_url: str | None = Field(default=None, max_length=500)
     accent_color: str = Field(default="#0A59F7", max_length=32)
     app_id: int | None = None
     sort_order: int = Field(default=10, ge=0, le=9999)
@@ -434,6 +492,7 @@ class StoreBannerUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=160)
     subtitle: str | None = Field(default=None, max_length=300)
     cover_url: str | None = Field(default=None, max_length=500)
+    video_url: str | None = Field(default=None, max_length=500)
     accent_color: str | None = Field(default=None, max_length=32)
     app_id: int | None = None
     sort_order: int | None = Field(default=None, ge=0, le=9999)
@@ -448,6 +507,7 @@ class StoreBannerOut(BaseModel):
     title: str
     subtitle: str
     cover_url: str | None = None
+    video_url: str | None = None
     accent_color: str
     app_id: int | None = None
     app: AppSummaryOut | None = None
@@ -625,7 +685,7 @@ class WebPushSubscribeRequest(BaseModel):
     meow_nickname: str | None = Field(default=None, max_length=128)
     device_name: str = Field(default="", max_length=120)
     enabled: bool = True
-    installed: list[InstalledBundleItem] | None = None
+    installed: list[InstalledBundleItem] | None = Field(default=None, max_length=200)
 
 
 class MeowChallengeRequest(BaseModel):
@@ -647,7 +707,7 @@ class MeowConfirmRequest(BaseModel):
     code: str = Field(..., min_length=4, max_length=12)
     device_name: str = Field(default="", max_length=120)
     enabled: bool = True
-    installed: list[InstalledBundleItem] | None = None
+    installed: list[InstalledBundleItem] | None = Field(default=None, max_length=200)
 
 
 class PushUnsubscribeRequest(BaseModel):
@@ -669,7 +729,17 @@ class PushStatusOut(BaseModel):
 class SyncInstalledRequest(BaseModel):
     client_id: str = Field(..., min_length=4, max_length=128)
     device_name: str = Field(default="", max_length=120)
-    installed: list[InstalledBundleItem] = Field(default_factory=list)
+    installed: list[InstalledBundleItem] = Field(default_factory=list, max_length=200)
+
+
+class PushWatchAppRequest(BaseModel):
+    """Explicit opt-in per-app update watch for Open Core (replaces local package scanning)."""
+
+    client_id: str = Field(..., min_length=4, max_length=128)
+    slug_or_bundle: str = Field(..., min_length=1, max_length=200)
+    action: Literal["watch", "unwatch"] = "watch"
+    version_code: int = Field(default=0, ge=0)
+    version_name: str = Field(default="", max_length=64)
 
 
 class AvailableUpdateItem(BaseModel):
@@ -733,6 +803,7 @@ class ExploreCardStoryOut(BaseModel):
     title: str
     subtitle: str = ""
     cover_url: str | None = None
+    video_url: str | None = None
     accent_color: str = "#0A59F7"
     published_at: datetime | None = None
     reading_minutes: int = 2
@@ -794,6 +865,7 @@ class AdminReviewQueuesSummaryOut(BaseModel):
     pending_claims_count: int = 0
     pending_moderation_count: int = 0
     pending_reviews_count: int = 0
+    pending_takedowns_count: int = 0
     total_pending_count: int = 0
 
 
@@ -915,6 +987,11 @@ class VolunteerRegisterAcceptRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     display_name: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def _check_email(cls, v: str) -> str:
+        return _validate_email_syntax(v)
 
 
 class VolunteerOffboardRequest(BaseModel):
@@ -1100,10 +1177,10 @@ class AdminEmailSettingsOut(BaseModel):
     cloudflare_account_id: str = ""
     api_token_configured: bool = False
     api_token_preview: str = ""
-    sending_domain: str = "mart.qabc.net"
-    from_email: str = "support@mart.qabc.net"
-    from_name: str = "Qmart"
-    reply_to_email: str = "support@mart.qabc.net"
+    sending_domain: str = "example.com"
+    from_email: str = "noreply@example.com"
+    from_name: str = "Qmart Open Core"
+    reply_to_email: str = "noreply@example.com"
     default_locale: str = "auto"
     auto_send_on_publish: bool = False
     auto_send_on_claim: bool = False
@@ -1175,6 +1252,7 @@ class TelemetryOptOutRequest(BaseModel):
 class TelemetryOptOutResponse(BaseModel):
     ok: bool = True
     scrubbed: bool = False
+    detail: str = ""
 
 
 class RegionInfoOut(BaseModel):
@@ -1201,6 +1279,21 @@ class TakedownCreateRequest(BaseModel):
     statement_good_faith: bool = False
     statement_accuracy: bool = False
     signature: str = Field(default="", max_length=160)
+
+    @field_validator("reporter_email")
+    @classmethod
+    def _check_reporter_email(cls, v: str) -> str:
+        return _validate_email_syntax(v)
+
+    @field_validator("reporter_name")
+    @classmethod
+    def _check_reporter_name(cls, v: str) -> str:
+        return _validate_non_blank(v, min_len=2)
+
+    @field_validator("description")
+    @classmethod
+    def _check_description(cls, v: str) -> str:
+        return _validate_non_blank(v, min_len=10)
 
 
 class TakedownPublicOut(BaseModel):
@@ -1238,6 +1331,8 @@ class TakedownAdminOut(BaseModel):
 class TakedownResolveRequest(BaseModel):
     decision: TakedownResolutionStatus
     resolution_note: str = Field(default="", max_length=4000)
+    # Optional explicit app linkage when a reporter submitted only an infringing_url.
+    app_id: int | None = None
 
 
 class GitHubOidcClaimRequest(BaseModel):

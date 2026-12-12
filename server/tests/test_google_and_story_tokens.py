@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 
-from qmart import qly_google_auth
+from qmart import config, qly_google_auth
 from qmart.models import AppListing, AppMedia, AppRelease, User
 from qmart.schemas import ExploreCardOut
 from qmart.story_builder import build_explore_story_html
@@ -12,8 +12,15 @@ from scripts.backfill_explore_stories import CARD_STORIES
 
 
 def test_google_login_tx_persists_across_workers(tmp_path, monkeypatch):
-    monkeypatch.setattr(qly_google_auth, "STORAGE_DIR", tmp_path)
+    state_dir = tmp_path / "state"
+    media_dir = tmp_path / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(qly_google_auth, "STATE_DIR", state_dir)
+    monkeypatch.setattr(config, "STORAGE_DIR", media_dir)
+    monkeypatch.setattr(config, "QLY_IDENTITY_URL", "https://account.example.test")
     qly_google_auth._pending.clear()
+
+    assert qly_google_auth._get_identity_url() == "https://account.example.test"
 
     tx = qly_google_auth.PendingGoogleLogin(
         transaction_id="tx_cross_worker_12345678",
@@ -22,6 +29,12 @@ def test_google_login_tx_persists_across_workers(tmp_path, monkeypatch):
     )
     qly_google_auth._pending[tx.transaction_id] = tx
     qly_google_auth._persist_tx(tx)
+
+    # Security invariant: OAuth state files live strictly under STATE_DIR, NEVER inside STORAGE_DIR (/media)
+    tx_file = state_dir / "google_auth" / f"{tx.transaction_id}.json"
+    assert tx_file.is_file()
+    assert list(media_dir.rglob("*")) == []
+    assert not str(tx_file.resolve()).startswith(str(media_dir.resolve()))
 
     # Simulate a second uvicorn worker with empty process memory
     qly_google_auth._pending.clear()
@@ -33,6 +46,7 @@ def test_google_login_tx_persists_across_workers(tmp_path, monkeypatch):
     # Cleanup removes both memory and disk file
     qly_google_auth._delete_tx(tx.transaction_id)
     qly_google_auth._pending.clear()
+    assert not tx_file.exists()
     assert qly_google_auth._load_tx(tx.transaction_id) is None
 
 

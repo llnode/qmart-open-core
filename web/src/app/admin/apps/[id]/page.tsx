@@ -1,5 +1,19 @@
 "use client";
 
+/**
+ * Qmart Open Core — Dedicated Single-App Review, Edit & Wizard Workspace (`/admin/apps/[id]`).
+ *
+ * RBAC & Queue Invariants:
+ * - Supports stepping through the active review queue (`prev`/`next`/`nextPending`) while
+ *   switching between Review, Metadata Edit (`AdminAppEditPanel`), and Package/Media Wizard (`AppListingWizard`).
+ * - Strictly respects super-admin vs Community Volunteer boundaries:
+ *   - `auto_publish_github` in `publishApp()` and the `trusted-source` toggle button are super-admin only.
+ *   - Passes `isAdmin={isSuperAdmin}` + `currentUserId={user.id}` to `AdminAppEditPanel`, and
+ *     `isAdmin={isSuperAdmin}` + `isStaff={true}` to `AppListingWizard`.
+ *   - Hides the super-admin-only `developers` navigation item and skips `/api/v1/admin/developers`
+ *     fetches for volunteers; displays live queue badge counts for both `claims` and `takedowns`.
+ */
+
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -10,12 +24,19 @@ import { AxIcon, formatMinApi } from "@/components/UiControls";
 import {
   AdminDevelopersOverview,
   AdminInstallStats,
+  AdminReviewQueuesSummary,
+  ApiError,
   apiFetch,
   AppDetail,
   AppSummary,
   DeviceType,
   formatBytes,
   mediaUrl,
+  safeGitHubRepoUrl,
+  safeGetItem,
+  safeOfficialStoreUrl,
+  safeRemoveItem,
+  TakedownAdminOut,
   UserInfo,
   VideoDeviceType,
 } from "@/lib/api";
@@ -25,21 +46,27 @@ const ADMIN_TOKEN_KEY = "qmart_admin_token";
 
 type WorkspaceTab = "review" | "edit" | "wizard";
 
-const VALID_NAV_KEYS = new Set([
+const SHARED_STAFF_NAV_KEYS = new Set([
   "installs",
   "pending",
   "curate",
   "banners",
   "explore",
   "claims",
+  "takedowns",
   "published",
   "featured",
   "all",
-  "developers",
-  "volunteers",
-  "email",
-  "volunteer_me",
 ]);
+
+const ADMIN_ALLOWED_NAV_KEYS = new Set([...SHARED_STAFF_NAV_KEYS, "developers", "volunteers", "email"]);
+const VOLUNTEER_ALLOWED_NAV_KEYS = new Set([...SHARED_STAFF_NAV_KEYS, "volunteer_me"]);
+
+function clampNavForRole(raw: string, role?: string | null): string {
+  if (role === "admin") return ADMIN_ALLOWED_NAV_KEYS.has(raw) ? raw : "pending";
+  if (role === "volunteer") return VOLUNTEER_ALLOWED_NAV_KEYS.has(raw) ? raw : "pending";
+  return SHARED_STAFF_NAV_KEYS.has(raw) ? raw : "pending";
+}
 
 function normalizeTab(raw: string | null): WorkspaceTab {
   if (raw === "edit" || raw === "wizard") return raw;
@@ -55,7 +82,6 @@ function AdminAppWorkspaceInner() {
   const rawId = params?.id || "";
   const appId = Number(rawId);
   const fromParam = searchParams.get("from") || "pending";
-  const activeNavKey = VALID_NAV_KEYS.has(fromParam) ? fromParam : "pending";
   const subParam = searchParams.get("sub") || "";
   const modeParam = searchParams.get("mode");
 
@@ -63,10 +89,14 @@ function AdminAppWorkspaceInner() {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
 
+  const activeNavKey = clampNavForRole(fromParam, user?.role);
+
   const [app, setApp] = useState<AppDetail | null>(null);
   const [allApps, setAllApps] = useState<AppSummary[]>([]);
   const [installStats, setInstallStats] = useState<AdminInstallStats | null>(null);
   const [devOverview, setDevOverview] = useState<AdminDevelopersOverview | null>(null);
+  const [openClaimsCount, setOpenClaimsCount] = useState(0);
+  const [openTakedownsCount, setOpenTakedownsCount] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -80,27 +110,35 @@ function AdminAppWorkspaceInner() {
   }, [modeParam, rawId]);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(ADMIN_TOKEN_KEY);
+    const saved = safeGetItem(ADMIN_TOKEN_KEY);
     if (!saved) {
       setAuthChecked(true);
       return;
     }
+    let active = true;
     setToken(saved);
     apiFetch<UserInfo>("/api/v1/auth/me", {}, saved)
       .then((u) => {
+        if (!active) return;
         if (u.role !== "admin" && u.role !== "volunteer") throw new Error("not staff");
         setUser(u);
       })
       .catch(() => {
-        window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+        if (!active) return;
+        safeRemoveItem(ADMIN_TOKEN_KEY);
         setToken(null);
         setUser(null);
       })
-      .finally(() => setAuthChecked(true));
+      .finally(() => {
+        if (active) setAuthChecked(true);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const loadWorkspace = useCallback(
-    async (tk = token, showSpinner = true) => {
+    async (tk = token, showSpinner = true, signal?: AbortSignal, role = user?.role) => {
       if (!tk || !Number.isFinite(appId) || appId <= 0) {
         if (!Number.isFinite(appId) || appId <= 0) {
           setLoadError(ct("无效的应用 ID"));
@@ -111,38 +149,53 @@ function AdminAppWorkspaceInner() {
       if (showSpinner) setLoading(true);
       setLoadError(null);
       try {
-        const [detail, list, statsRes, devsRes] = await Promise.all([
-          apiFetch<AppDetail>(`/api/v1/admin/apps/${appId}`, {}, tk),
-          apiFetch<AppSummary[]>("/api/v1/admin/apps", {}, tk).catch(() => null),
-          apiFetch<AdminInstallStats>("/api/v1/admin/stats/installs", {}, tk).catch(() => null),
-          apiFetch<AdminDevelopersOverview>("/api/v1/admin/developers", {}, tk).catch(() => null),
+        const opts = signal ? { signal } : {};
+        const [detail, list, statsRes, devsRes, tdRes, queuesRes] = await Promise.all([
+          apiFetch<AppDetail>(`/api/v1/admin/apps/${appId}`, opts, tk),
+          apiFetch<AppSummary[]>("/api/v1/admin/apps", opts, tk).catch(() => null),
+          apiFetch<AdminInstallStats>("/api/v1/admin/stats/installs", opts, tk).catch(() => null),
+          role === "admin"
+            ? apiFetch<AdminDevelopersOverview>("/api/v1/admin/developers", opts, tk).catch(() => null)
+            : Promise.resolve(null),
+          apiFetch<TakedownAdminOut[]>("/api/v1/admin/takedowns", opts, tk).catch(() => null),
+          apiFetch<AdminReviewQueuesSummary>("/api/v1/admin/queues/summary", opts, tk).catch(() => null),
         ]);
+        if (signal?.aborted) return;
         setApp(detail);
         if (list) setAllApps(list);
         if (statsRes) setInstallStats(statsRes);
         if (devsRes) setDevOverview(devsRes);
+        if (queuesRes) {
+          setOpenClaimsCount(queuesRes.pending_claims_count);
+          setOpenTakedownsCount(queuesRes.pending_takedowns_count);
+        } else if (tdRes) {
+          setOpenTakedownsCount(tdRes.filter((t) => t.status === "submitted" || t.status === "under_review").length);
+        }
       } catch (err) {
-        const m = err instanceof Error ? err.message : "";
-        if (m.includes("401") || m.includes("失效") || m.includes("权限")) {
-          window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+        if (signal?.aborted) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          safeRemoveItem(ADMIN_TOKEN_KEY);
           setToken(null);
           setUser(null);
           return;
         }
-        setLoadError(m || ct("加载应用详情失败"));
+        setLoadError(err instanceof Error ? err.message : ct("加载应用详情失败"));
       } finally {
-        if (showSpinner) setLoading(false);
+        if (showSpinner && !signal?.aborted) setLoading(false);
       }
     },
-    [appId, token, ct]
+    [appId, token, user?.role, ct]
   );
 
   useEffect(() => {
-    if (token && user && (user.role === "admin" || user.role === "volunteer")) {
-      setMsg(null);
-      setRejectReason("");
-      loadWorkspace(token, true);
-    }
+    if (!token || !user || (user.role !== "admin" && user.role !== "volunteer")) return;
+    const ctrl = new AbortController();
+    setMsg(null);
+    setRejectReason("");
+    loadWorkspace(token, true, ctrl.signal, user.role);
+    return () => {
+      ctrl.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, user, appId]);
 
@@ -211,7 +264,7 @@ function AdminAppWorkspaceInner() {
   };
 
   const handleLogout = () => {
-    window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+    safeRemoveItem(ADMIN_TOKEN_KEY);
     setToken(null);
     setUser(null);
     router.push("/admin");
@@ -228,15 +281,19 @@ function AdminAppWorkspaceInner() {
     setMsg(null);
     setBusy(true);
     try {
+      const publishBody: Record<string, unknown> = {
+        is_featured: featured,
+        featured_rank: featured ? 10 : 100,
+      };
+      // Only super admins may toggle `auto_publish_github`; volunteers omit it to avoid HTTP 403.
+      if (user?.role === "admin" && trusted !== undefined) {
+        publishBody.auto_publish_github = trusted;
+      }
       const updated = await apiFetch<AppDetail>(
         `/api/v1/admin/apps/${app.id}/publish`,
         {
           method: "POST",
-          body: JSON.stringify({
-            is_featured: featured,
-            featured_rank: featured ? 10 : 100,
-            auto_publish_github: trusted,
-          }),
+          body: JSON.stringify(publishBody),
         },
         token
       );
@@ -282,8 +339,8 @@ function AdminAppWorkspaceInner() {
 
   const rejectApp = async () => {
     if (!token || !app) return;
-    if (!rejectReason.trim()) {
-      setMsg({ type: "error", text: ct("请先填写驳回原因") });
+    if (rejectReason.trim().length < 2) {
+      setMsg({ type: "error", text: ct("请先填写至少 2 个字的驳回原因") });
       return;
     }
     setMsg(null);
@@ -310,12 +367,12 @@ function AdminAppWorkspaceInner() {
     setMsg(null);
     setBusy(true);
     try {
-      const bodyPayload = rejectReason.trim() ? { review_note: rejectReason.trim() } : undefined;
+      const trimmedNote = rejectReason.trim();
       const updated = await apiFetch<AppDetail>(
         `/api/v1/admin/apps/${app.id}/unpublish`,
         {
           method: "POST",
-          ...(bodyPayload ? { body: JSON.stringify(bodyPayload) } : {}),
+          body: JSON.stringify({ review_note: trimmedNote || null }),
         },
         token
       );
@@ -403,7 +460,8 @@ function AdminAppWorkspaceInner() {
         { key: "curate", label: ct("GitHub 一键收录"), icon: "plus" },
         { key: "banners", label: ct("重磅推荐横幅"), icon: "image" },
         { key: "explore", label: ct("探索页推荐编排"), icon: "overview" },
-        { key: "claims", label: ct("应用认领审核"), icon: "check" },
+        { key: "claims", label: ct("应用认领审核"), icon: "check", badge: openClaimsCount || undefined },
+        { key: "takedowns", label: ct("DMCA / 下架工单"), icon: "shield", badge: openTakedownsCount || undefined },
         { key: "published", label: ct("已发布应用"), icon: "check", badge: publishedApps.length },
         { key: "featured", label: ct("精选推荐位"), icon: "star", badge: featuredApps.length },
         { key: "all", label: ct("全部应用"), icon: "list", badge: allApps.length },
@@ -418,7 +476,6 @@ function AdminAppWorkspaceInner() {
             { key: "email", label: ct("邮件通知设置"), icon: "bell" },
           ]
         : [
-            { key: "developers", label: ct("开发者管理"), icon: "users", badge: devOverview?.total_developers },
             { key: "volunteer_me", label: ct("志愿者身份与离职"), icon: "shield" },
           ],
     },
@@ -511,7 +568,7 @@ function AdminAppWorkspaceInner() {
             {ct("刷新数据")}
           </button>
           {app?.status === "published" && (
-            <a href={`/apps/${app.slug}`} target="_blank" rel="noreferrer" className="button">
+            <a href={`/apps/${encodeURIComponent(app.slug)}`} target="_blank" rel="noreferrer" className="button">
               <AxIcon name="external" size={14} />
               {ct("查看商店公开页")}
             </a>
@@ -607,15 +664,22 @@ function AdminAppWorkspaceInner() {
                     {app.github_repo && (
                       <>
                         <span>·</span>
-                        <a
-                          href={`https://github.com/${app.github_repo}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: "var(--blue)" }}
-                        >
-                          GitHub: {app.github_repo}
-                          {app.github_stars ? ` (★${formatNumber(app.github_stars)})` : ""}
-                        </a>
+                        {safeGitHubRepoUrl(app.github_repo) ? (
+                          <a
+                            href={safeGitHubRepoUrl(app.github_repo)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ color: "var(--blue)" }}
+                          >
+                            GitHub: {app.github_repo}
+                            {app.github_stars ? ` (★${formatNumber(app.github_stars)})` : ""}
+                          </a>
+                        ) : (
+                          <span>
+                            GitHub: {app.github_repo}
+                            {app.github_stars ? ` (★${formatNumber(app.github_stars)})` : ""}
+                          </span>
+                        )}
                       </>
                     )}
                   </div>
@@ -630,9 +694,11 @@ function AdminAppWorkspaceInner() {
                       <AxIcon name="refresh" size={14} />
                       {ct("同步 GitHub")}
                     </button>
-                    <button type="button" className="button" disabled={busy} onClick={toggleTrusted}>
-                      {app.auto_publish_github ? ct("关闭可信源自动发版") : ct("设为可信 GitHub 源")}
-                    </button>
+                    {isSuperAdmin && (
+                      <button type="button" className="button" disabled={busy} onClick={toggleTrusted}>
+                        {app.auto_publish_github ? ct("关闭可信源自动发版") : ct("设为可信 GitHub 源")}
+                      </button>
+                    )}
                   </>
                 )}
                 <button type="button" className="button button-success" disabled={busy} onClick={() => publishApp(false)}>
@@ -643,7 +709,7 @@ function AdminAppWorkspaceInner() {
                   type="button"
                   className="button button-primary"
                   disabled={busy}
-                  onClick={() => publishApp(true, Boolean(app.github_repo))}
+                  onClick={() => publishApp(true, isSuperAdmin ? Boolean(app.github_repo) : undefined)}
                 >
                   <AxIcon name="star" size={14} />
                   {ct("发布并设为精选")}
@@ -779,15 +845,15 @@ function AdminAppWorkspaceInner() {
                     )}
                   </div>
 
-                  {(app.appgallery_url || app.apptest_url) && (
+                  {(safeOfficialStoreUrl(app.appgallery_url, "appgallery") || safeOfficialStoreUrl(app.apptest_url, "apptest")) && (
                     <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12.5 }}>
-                      {app.appgallery_url && (
-                        <a href={app.appgallery_url} target="_blank" rel="noreferrer" style={{ color: "var(--blue)" }}>
+                      {safeOfficialStoreUrl(app.appgallery_url, "appgallery") && (
+                        <a href={safeOfficialStoreUrl(app.appgallery_url, "appgallery")} target="_blank" rel="noopener noreferrer" style={{ color: "var(--blue)" }}>
                           AppGallery ↗
                         </a>
                       )}
-                      {app.apptest_url && (
-                        <a href={app.apptest_url} target="_blank" rel="noreferrer" style={{ color: "var(--blue)" }}>
+                      {safeOfficialStoreUrl(app.apptest_url, "apptest") && (
+                        <a href={safeOfficialStoreUrl(app.apptest_url, "apptest")} target="_blank" rel="noopener noreferrer" style={{ color: "var(--blue)" }}>
                           AppTest ↗
                         </a>
                       )}
@@ -834,7 +900,7 @@ function AdminAppWorkspaceInner() {
                   </div>
                 </div>
                 <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-                  {app.hero_cover_url && (
+                  {mediaUrl(app.hero_cover_url) && (
                     <div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                         <strong>{ct("详情页顶部背景图")}</strong>
@@ -850,7 +916,7 @@ function AdminAppWorkspaceInner() {
                             : ct("系统自动生成")}
                         </span>
                       </div>
-                      <a href={mediaUrl(app.hero_cover_url)} target="_blank" rel="noreferrer" style={{ display: "inline-block" }}>
+                      <a href={mediaUrl(app.hero_cover_url)} target="_blank" rel="noopener noreferrer" style={{ display: "inline-block" }}>
                         <img
                           src={mediaUrl(app.hero_cover_url)}
                           alt="hero cover"
@@ -881,32 +947,36 @@ function AdminAppWorkspaceInner() {
                           <div style={{ fontSize: 12.5, color: "var(--muted)" }}>{ct("暂未上传该形态截图")}</div>
                         ) : (
                           <div className="media-strip">
-                            {list.map((img) => (
-                              <a
-                                key={img.id}
-                                href={mediaUrl(img.url)}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="media-thumb"
-                                title={`${img.width}×${img.height}`}
-                                style={{ textDecoration: "none", color: "inherit" }}
-                              >
-                                <img src={mediaUrl(img.url)} alt="review" style={{ height: 180, display: "block" }} />
-                                {img.width > 0 && img.height > 0 && (
-                                  <div
-                                    style={{
-                                      fontSize: 11,
-                                      color: "var(--muted)",
-                                      padding: "4px 6px",
-                                      textAlign: "center",
-                                      background: "var(--surface-2)",
-                                    }}
-                                  >
-                                    {img.width}×{img.height}
-                                  </div>
-                                )}
-                              </a>
-                            ))}
+                            {list.map((img) => {
+                              const safeImgUrl = mediaUrl(img.url);
+                              if (!safeImgUrl) return null;
+                              return (
+                                <a
+                                  key={img.id}
+                                  href={safeImgUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="media-thumb"
+                                  title={`${img.width}×${img.height}`}
+                                  style={{ textDecoration: "none", color: "inherit" }}
+                                >
+                                  <img src={safeImgUrl} alt="review" style={{ height: 180, display: "block" }} />
+                                  {img.width > 0 && img.height > 0 && (
+                                    <div
+                                      style={{
+                                        fontSize: 11,
+                                        color: "var(--muted)",
+                                        padding: "4px 6px",
+                                        textAlign: "center",
+                                        background: "var(--surface-2)",
+                                      }}
+                                    >
+                                      {img.width}×{img.height}
+                                    </div>
+                                  )}
+                                </a>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -1005,7 +1075,7 @@ function AdminAppWorkspaceInner() {
                         >
                           <span>
                             <strong>{r.tag_name}</strong> · {r.asset_name} ({r.package_kind || "hap"} ·{" "}
-                            {r.is_signed ? ct("已签名") : ct("未签名待端侧签装")})
+                            {r.is_signed ? ct("已签名") : ct("未签名")})
                           </span>
                           <span style={{ color: "var(--muted)", fontSize: 12 }}>
                             {formatBytes(r.asset_size)} {r.sha256 ? `· SHA256 ${r.sha256.slice(0, 12)}...` : ""}
@@ -1040,6 +1110,8 @@ function AdminAppWorkspaceInner() {
               token={token}
               app={app}
               standalone={true}
+              isAdmin={isSuperAdmin}
+              currentUserId={user.id}
               onSaved={async (updated) => {
                 setApp(updated);
                 await refreshAllLists();
@@ -1051,7 +1123,8 @@ function AdminAppWorkspaceInner() {
           {tab === "wizard" && (
             <AppListingWizard
               token={token}
-              isAdmin={true}
+              isAdmin={isSuperAdmin}
+              isStaff={true}
               initialApp={app}
               onChanged={async (updated) => {
                 setApp(updated);

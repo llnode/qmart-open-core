@@ -1,8 +1,13 @@
 "use client";
 
+/**
+ * Horizontal 3-row paged app shelf used across Home, Category, and Detail pages.
+ * Displays regionally valid official store channel pills (`AppGallery` / `AppTest`)
+ * or neutral Open Core `查看 / View` labels, and flips horizontal scroll direction for RTL locales.
+ */
 import React, { useMemo, useRef } from "react";
 import Link from "next/link";
-import { AppSummary, mediaUrl } from "@/lib/api";
+import { AppSummary, mediaUrl, safeOfficialStoreUrl } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
 interface PagedAppShelfProps {
@@ -12,6 +17,7 @@ interface PagedAppShelfProps {
   showRank?: boolean;
   moreHref?: string;
   moreLabel?: string;
+  osFamily?: "harmonyos" | "openharmony";
 }
 
 export default function PagedAppShelf({
@@ -21,9 +27,12 @@ export default function PagedAppShelf({
   showRank = false,
   moreHref,
   moreLabel,
+  osFamily,
 }: PagedAppShelfProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const { t, tCategory } = useI18n();
+  const { locale, rtl, t, tCategory } = useI18n();
+  const isZh = locale.startsWith("zh");
+  const osQs = osFamily === "openharmony" ? "?os_family=openharmony" : "";
 
   const blocks = useMemo(() => {
     const out: AppSummary[][] = [];
@@ -39,7 +48,8 @@ export default function PagedAppShelf({
     const el = trackRef.current;
     if (!el) return;
     const step = Math.max(320, el.clientWidth * 0.72);
-    el.scrollBy({ left: dir * step, behavior: "smooth" });
+    const directionFactor = rtl ? -1 : 1;
+    el.scrollBy({ left: dir * directionFactor * step, behavior: "smooth" });
   };
 
   return (
@@ -79,7 +89,7 @@ export default function PagedAppShelf({
               return (
                 <Link
                   key={app.id}
-                  href={`/apps/${encodeURIComponent(app.slug)}`}
+                  href={`/apps/${encodeURIComponent(app.slug)}${osQs}`}
                   className="shelf-row"
                 >
                   {showRank && <span className={`rank-num ${rankCls}`}>{rank}</span>}
@@ -151,7 +161,13 @@ export default function PagedAppShelf({
                     </div>
                   </div>
                   <span className="ag-pill-btn">
-                    {t("getPackage")}
+                    {safeOfficialStoreUrl(app.appgallery_url, "appgallery")
+                      ? "AppGallery"
+                      : safeOfficialStoreUrl(app.apptest_url, "apptest")
+                        ? "AppTest"
+                        : isZh
+                          ? "查看"
+                          : "View"}
                   </span>
                 </Link>
               );

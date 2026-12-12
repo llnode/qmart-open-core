@@ -1,19 +1,30 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+/**
+ * Qmart Open Core — Client Distribution & Build-From-Source Guide (`/download`).
+ *
+ * Open Core Compliance Boundary:
+ * - Points strictly to the Apache-2.0 repository `https://github.com/llnode/qmart-open-core`.
+ * - Contains ZERO unsigned HAP download links, personal debug-certificate signing copy,
+ *   or `hdc` wireless sideloading instructions.
+ * - Explains official Huawei AppGallery / AppTest routing on commercial HarmonyOS and
+ *   natively signed releases / build-from-source workflows on OpenHarmony & Eclipse Oniro.
+ */
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   apiFetch,
   AppsHomeData,
   fetchQmartLatest,
-  formatBytes,
   QmartLatestRelease,
+  safeExternalUrl,
 } from "@/lib/api";
 import StoreShell from "@/components/StoreShell";
 import { AxIcon } from "@/components/UiControls";
 import { useI18n } from "@/lib/i18n";
 
-const FALLBACK_RELEASES_URL = "https://github.com/llnode/qmart/releases/latest";
+const OPEN_CORE_REPO_URL = "https://github.com/llnode/qmart-open-core";
+const FALLBACK_RELEASES_URL = "https://github.com/llnode/qmart-open-core/releases/latest";
 
 function formatPublishDate(iso?: string | null): string {
   if (!iso) return "";
@@ -48,7 +59,7 @@ function cleanReleaseNotes(raw: string): string[] {
   return lines;
 }
 
-export default function QmartDownloadPage() {
+export default function QmartOpenCoreReleasePage() {
   const { locale, t } = useI18n();
   const isZh = locale.startsWith("zh");
 
@@ -58,13 +69,28 @@ export default function QmartDownloadPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [copiedSha, setCopiedSha] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
     Promise.all([
       fetchQmartLatest().catch((err) => {
         if (active) {
-          setErrorText(err instanceof Error ? err.message : isZh ? "获取最新版本信息失败，可前往 GitHub Releases 下载。" : "Unable to load latest release metadata; use GitHub Releases below.");
+          setErrorText(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? "获取最新版本信息失败，可前往 GitHub Releases 查看发布记录。"
+                : "Unable to load latest release metadata; view releases on GitHub below."
+          );
         }
         return null;
       }),
@@ -99,22 +125,25 @@ export default function QmartDownloadPage() {
     try {
       await navigator.clipboard.writeText(latest.sha256);
       setCopiedSha(true);
-      setTimeout(() => setCopiedSha(false), 2000);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedSha(false);
+        copyTimerRef.current = null;
+      }, 2000);
     } catch {
       // ignore clipboard errors
     }
   };
 
   const noteLines = useMemo(() => cleanReleaseNotes(latest?.release_notes || ""), [latest?.release_notes]);
-  const directDownloadUrl = latest?.asset_url || FALLBACK_RELEASES_URL;
-  const releasesPageUrl = latest?.html_url || FALLBACK_RELEASES_URL;
+  const releasesPageUrl = safeExternalUrl(latest?.html_url) || FALLBACK_RELEASES_URL;
 
   return (
     <StoreShell activeNav="download" categories={categories}>
       {errorText && <div className="alert alert-error">{errorText}</div>}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-        {/* Unified Official Qmart Download Hero Container */}
+        {/* Unified Qmart Open Core Hero Container */}
         <section className="panel detail-hero-card detail-featured-hero qmart-dl-hero">
           <div className="qmart-dl-hero-glow" aria-hidden="true" />
           <div className="panel-body detail-featured-body" style={{ color: "#ffffff" }}>
@@ -124,7 +153,7 @@ export default function QmartDownloadPage() {
                 <span>{t("backToStore")}</span>
               </Link>
               <span className="hero-glass-pill" style={{ cursor: "default" }}>
-                HarmonyOS NEXT · Phone / Tablet / PC 2in1
+                HarmonyOS · OpenHarmony / Oniro · Apache-2.0
               </span>
             </div>
 
@@ -136,7 +165,7 @@ export default function QmartDownloadPage() {
                     boxShadow: "0 12px 32px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.22)",
                   }}
                 >
-                  <img src="/qmart-logo.png" alt="Qmart" />
+                  <img src="/qmart-logo.png" alt="Qmart Open Core" />
                 </div>
 
                 <div style={{ minWidth: 0, flex: 1 }}>
@@ -145,11 +174,11 @@ export default function QmartDownloadPage() {
                       className="detail-hero-title"
                       style={{ color: "#ffffff", textShadow: "0 2px 12px rgba(0, 0, 0, 0.3)" }}
                     >
-                      Qmart
+                      Qmart Open Core
                     </h1>
                     <span className="badge-platinum">
                       <AxIcon name="shield" size={13} />
-                      {isZh ? "官方鸿蒙客户端" : "Official Client"}
+                      {isZh ? "全球开源目录版" : "Open-Source Catalog"}
                     </span>
                     {latest?.version_name && (
                       <span
@@ -168,21 +197,19 @@ export default function QmartDownloadPage() {
 
                   <p style={{ margin: "8px 0 12px", color: "rgba(255, 255, 255, 0.9)", fontSize: 14, lineHeight: 1.55 }}>
                     {isZh
-                      ? "原生鸿蒙应用商店客户端 — 发现优质开源与独立鸿蒙应用、一键获取更新与端侧签装体验。"
-                      : "Native HarmonyOS NEXT app store client — discover indie & open-source HarmonyOS apps, track updates, and sideload seamlessly."}
+                      ? "独立开源的鸿蒙生态应用目录（Apache-2.0）— 商用 HarmonyOS 按当前区域匹配华为官方 AppGallery 与 AppTest 渠道，OpenHarmony / Oniro 支持官方原生发行版与源码构建。"
+                      : "Independent Apache-2.0 open-source catalog client — connects commercial HarmonyOS users to regionally available Huawei AppGallery and AppTest listings, and supports OpenHarmony / Oniro native builds."}
                   </p>
 
                   <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12.5, color: "rgba(255, 255, 255, 0.84)", alignItems: "center" }}>
                     <span>
-                      {isZh ? "包格式：" : "Package: "}
-                      <strong style={{ color: "#ffffff" }}>HAP ({isZh ? "未签名" : "Unsigned"})</strong>
+                      {isZh ? "包名：" : "Bundle ID: "}
+                      <strong style={{ color: "#ffffff", fontFamily: "monospace" }}>org.qmart.opencore</strong>
                     </span>
-                    {latest && latest.asset_size > 0 && (
-                      <span>
-                        {isZh ? "大小：" : "Size: "}
-                        <strong style={{ color: "#ffffff" }}>{formatBytes(latest.asset_size)}</strong>
-                      </span>
-                    )}
+                    <span>
+                      {isZh ? "开源协议：" : "License: "}
+                      <strong style={{ color: "#ffffff" }}>Apache-2.0</strong>
+                    </span>
                     {latest?.published_at && (
                       <span>
                         {isZh ? "发布时间：" : "Released: "}
@@ -190,13 +217,13 @@ export default function QmartDownloadPage() {
                       </span>
                     )}
                     <a
-                      href="https://github.com/llnode/qmart"
+                      href={OPEN_CORE_REPO_URL}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       style={{ color: "#ffffff", display: "inline-flex", alignItems: "center", gap: 4, textDecoration: "underline" }}
                     >
                       <AxIcon name="github" size={13} />
-                      llnode/qmart
+                      llnode/qmart-open-core
                     </a>
                   </div>
                 </div>
@@ -204,30 +231,30 @@ export default function QmartDownloadPage() {
 
               <div className="detail-hero-actions">
                 <a
-                  href={directDownloadUrl}
+                  href={releasesPageUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="button button-primary detail-hero-cta-primary"
                   style={{ height: 44, padding: "0 20px", borderRadius: 11, justifyContent: "center" }}
                 >
-                  <AxIcon name="download" size={16} />
+                  <AxIcon name="github" size={16} />
                   <span>
                     {loading
                       ? isZh
-                        ? "正在获取最新版本..."
+                        ? "正在同步最新 Release..."
                         : "Fetching latest..."
                       : latest?.version_name
-                        ? `${isZh ? "下载 Qmart" : "Download Qmart"} · v${latest.version_name}`
+                        ? `${isZh ? "查看 Open Core 发布版" : "Open Core Releases"} · v${latest.version_name}`
                         : isZh
-                          ? "前往下载 Qmart"
-                          : "Download Qmart"}
+                          ? "前往 GitHub Releases"
+                          : "View GitHub Releases"}
                   </span>
                 </a>
 
                 <a
-                  href={releasesPageUrl}
+                  href={OPEN_CORE_REPO_URL}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="button"
                   style={{
                     height: 36,
@@ -239,40 +266,38 @@ export default function QmartDownloadPage() {
                     backdropFilter: "blur(10px)",
                   }}
                 >
-                  <AxIcon name="github" size={14} />
-                  <span>{isZh ? "查看 GitHub Releases" : "View GitHub Releases"}</span>
+                  <AxIcon name="external" size={14} />
+                  <span>{isZh ? "浏览开源仓库与文档" : "Browse Source & Docs"}</span>
                 </a>
 
                 <span style={{ fontSize: 11, color: "rgba(255, 255, 255, 0.8)", textAlign: "center" }}>
-                  {latest?.asset_name
-                    ? `${latest.asset_name}${latest.asset_size ? ` · ${formatBytes(latest.asset_size)}` : ""}`
-                    : isZh
-                      ? "同步自 GitHub llnode/qmart 官方发布"
-                      : "Synced from GitHub llnode/qmart releases"}
+                  {isZh
+                    ? "同步自 GitHub llnode/qmart-open-core 官方仓库"
+                    : "Synced from GitHub llnode/qmart-open-core"}
                 </span>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Two-column Guide + Checksum / Changelog */}
+        {/* Two-column Guide + Release Notes */}
         <div className="qmart-dl-grid">
           <section className="panel">
             <div className="panel-header">
               <div>
-                <h2>{isZh ? "如何安装 Qmart（HarmonyOS NEXT）" : "How to Install Qmart"}</h2>
-                <p>{isZh ? "支持手机、平板与 PC / 2in1 原生自适应界面" : "Native adaptive UI for Phone, Tablet, and PC / 2in1"}</p>
+                <h2>{isZh ? "获取与分发指引" : "Official Distribution & Build Guide"}</h2>
+                <p>{isZh ? "面向商用 HarmonyOS 官方渠道与 OpenHarmony / Oniro 开源系统" : "Official AppGallery / AppTest routing and OpenHarmony / Oniro builds"}</p>
               </div>
             </div>
             <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div className="qmart-dl-step">
                 <span className="qmart-dl-step-num">1</span>
                 <div>
-                  <strong>{isZh ? "下载最新 HAP 安装包" : "Download the latest .hap package"}</strong>
+                  <strong>{isZh ? "商用 HarmonyOS：官方 AppGallery / AppTest 渠道" : "Commercial HarmonyOS: AppGallery & AppTest"}</strong>
                   <p>
                     {isZh
-                      ? "点击上方主按钮直接下载最新未签名 HAP 安装包（同步自 GitHub llnode/qmart 官方 Release）。"
-                      : "Click the download button above to get the latest unsigned .hap package synced from llnode/qmart releases."}
+                      ? "在网页目录或 Qmart Open Core 客户端中浏览精选开源应用，系统将根据当前所在国家/地区自动展示可用的华为官方 AppGallery 或 AppTest 链接，点击直达官方渠道获取。"
+                      : "Browse open-source apps via the web catalog or Qmart Open Core client. Listings are matched to your IP region and redirect directly to official Huawei AppGallery or AppTest pages."}
                   </p>
                 </div>
               </div>
@@ -280,11 +305,11 @@ export default function QmartDownloadPage() {
               <div className="qmart-dl-step">
                 <span className="qmart-dl-step-num">2</span>
                 <div>
-                  <strong>{isZh ? "端侧签装或 HDC 签名安装" : "Sign & sideload on your HarmonyOS device"}</strong>
+                  <strong>{isZh ? "OpenHarmony / Oniro：官方开源发布与源码构建" : "OpenHarmony / Oniro: Releases & Source Builds"}</strong>
                   <p>
                     {isZh
-                      ? "在鸿蒙设备上使用端侧自签安装工具，或在电脑端通过 DevEco Studio / 签名工具签名后使用 hdc 安装。"
-                      : "Sign and install on-device with a HarmonyOS sideloading tool, or sign via DevEco Studio and install via hdc."}
+                      ? "OpenHarmony 与 Oniro 用户可前往 GitHub llnode/qmart-open-core Releases 查看官方发布说明，或参考仓库 README 与构建文档从源码自行编译运行。"
+                      : "OpenHarmony and Oniro users can obtain official releases from GitHub llnode/qmart-open-core Releases or build directly from source following the repository README."}
                   </p>
                 </div>
               </div>
@@ -292,11 +317,11 @@ export default function QmartDownloadPage() {
               <div className="qmart-dl-step">
                 <span className="qmart-dl-step-num">3</span>
                 <div>
-                  <strong>{isZh ? "应用内自动检测后续更新" : "Stay updated right inside Qmart"}</strong>
+                  <strong>{isZh ? "开放治理与开发者收录" : "Open Governance & Developer Submissions"}</strong>
                   <p>
                     {isZh
-                      ? "安装完成后，可在 Qmart 客户端「设置」中随时检查新版本、同步已装应用更新提醒并浏览精选专题。"
-                      : "Once installed, Qmart automatically checks for client & app updates and lets you browse curated HarmonyOS picks."}
+                      ? "Qmart Open Core 采用独立 Apache-2.0 开源许可。开发者可通过开发者控制台或 GitHub Actions OIDC 工作流维护应用资料与官方商店区域分发链接。"
+                      : "Qmart Open Core is independently maintained under the Apache-2.0 license. Maintainers can manage catalog entries and regional AppGallery / AppTest URLs via the Developer Console or GitHub Actions OIDC."}
                   </p>
                 </div>
               </div>
@@ -309,7 +334,7 @@ export default function QmartDownloadPage() {
                 <h2>{isZh ? "版本信息与更新日志" : "Release Notes & Verification"}</h2>
                 <p>
                   {latest
-                    ? `v${latest.version_name} (code ${latest.version_code})`
+                    ? `v${latest.version_name}${latest.version_code ? ` (code ${latest.version_code})` : ""}`
                     : isZh
                       ? "正在同步 GitHub 最新发布..."
                       : "Syncing latest GitHub release..."}
@@ -360,8 +385,8 @@ export default function QmartDownloadPage() {
                       ? "正在加载最新更新说明..."
                       : "Loading release notes..."
                     : isZh
-                      ? "暂无更新说明，可前往 GitHub Releases 查看完整历史版本。"
-                      : "No release notes available. Visit GitHub Releases for full version history."}
+                      ? "暂无更新说明，可前往 GitHub llnode/qmart-open-core Releases 查看完整历史版本。"
+                      : "No release notes available. Visit GitHub llnode/qmart-open-core Releases for full version history."}
                 </p>
               )}
             </div>

@@ -27,9 +27,11 @@ export class Palette {
 
   /** Apply opacity to a container's paint without fading the content drawn on it. */
   static containerPaint(color: string, percent: number): string {
-    if (percent >= 100 || !Number.isFinite(percent) || !/^#[A-Fa-f0-9]{6}([A-Fa-f0-9]{2})?$/.test(color)) return color;
+    if (!Number.isFinite(percent) || !/^#[A-Fa-f0-9]{6}([A-Fa-f0-9]{2})?$/.test(color)) return color;
+    const clamped = Math.max(0, Math.min(100, percent));
+    if (clamped >= 100) return color;
     const alpha = color.length === 9 ? parseInt(color.slice(1, 3), 16) : 255;
-    return '#' + Math.round(alpha * percent / 100).toString(16).padStart(2, '0') + color.slice(-6);
+    return '#' + Math.round(alpha * clamped / 100).toString(16).padStart(2, '0') + color.slice(-6);
   }
 
   private pick(light: string, dark: string): string { return this.dark ? dark : light; }
@@ -82,7 +84,7 @@ export class Palette {
   /** 危险 / 破坏性 */
   get danger(): string { return this.pick('#B14848', '#FF8A80'); }
   get dangerSoft(): string { return this.pick('#FFF0F0', '#3A1F22'); }
-  /** Signing authorization expires within seven days. */
+  /** Highlight surface for upcoming renewal or expiration notices. */
   get renewalWarning(): string { return this.pick('#FFF0F5', '#30232E'); }
   /** User-paused updates are a neutral choice, separate from expiry warnings. */
   get updatePaused(): string { return this.pick('#286D60', '#B7D6CA'); }

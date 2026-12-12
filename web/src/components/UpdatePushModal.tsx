@@ -1,5 +1,17 @@
 "use client";
 
+/**
+ * Qmart Open Core — Opt-In App Update Push Settings Modal.
+ *
+ * Privacy & Architecture Notes:
+ * - Supports linking either MeoW (6-digit nickname challenge verification) or standard
+ *   RFC 8291 VAPID browser WebPush without ever scanning locally installed packages.
+ * - Lazily queries `/api/v1/push/status` only when a `qmart_webpush_client_id` already exists;
+ *   unsubscribing clears both server subscription and local `qmart_watched_app_slugs` cache.
+ * - Reports server-authoritative `configured` / `enabled` / `meow_verified` state back to
+ *   `StoreShell` so the topbar push badge never drifts out of sync with this modal.
+ */
+
 import React, { useEffect, useState } from "react";
 import { AxIcon } from "./UiControls";
 import { useI18n } from "@/lib/i18n";
@@ -44,7 +56,7 @@ export default function UpdatePushModal({
     let active = true;
     setLoading(true);
     setFeedback(null);
-    fetchPushStatus()
+    fetchPushStatus(false)
       .then((st) => {
         if (!active) return;
         setStatus(st);
@@ -99,7 +111,10 @@ export default function UpdatePushModal({
         text: isZh ? "验证码已发送到 MeoW，10 分钟内有效" : "Verification code sent to MeoW (valid for 10 min)",
       });
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "发送验证码失败" });
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : isZh ? "发送验证码失败" : "Failed to send verification code",
+      });
     } finally {
       setBusy(false);
     }
@@ -126,7 +141,10 @@ export default function UpdatePushModal({
         text: isZh ? `MeoW 推送已开启（${st.meow_nickname}）` : `MeoW push enabled (${st.meow_nickname})`,
       });
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "验证失败" });
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : isZh ? "验证失败" : "Verification failed",
+      });
     } finally {
       setBusy(false);
     }
@@ -147,7 +165,10 @@ export default function UpdatePushModal({
           : isZh ? "已暂停 MeoW 更新提醒" : "MeoW notifications paused",
       });
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "操作失败" });
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : isZh ? "操作失败" : "Operation failed",
+      });
     } finally {
       setBusy(false);
     }
@@ -167,7 +188,10 @@ export default function UpdatePushModal({
             : isZh ? "测试通知已发送，请查看接收端" : "Test notification sent.",
       });
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "测试推送失败" });
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : isZh ? "测试推送失败" : "Failed to send test push",
+      });
     } finally {
       setBusy(false);
     }
@@ -187,7 +211,10 @@ export default function UpdatePushModal({
         setFeedback({ kind: "err", text: res.message });
       }
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "WebPush 订阅失败" });
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : isZh ? "WebPush 订阅失败" : "WebPush subscription failed",
+      });
     } finally {
       setBusy(false);
     }
@@ -208,7 +235,10 @@ export default function UpdatePushModal({
         text: isZh ? "已解除更新推送订阅" : "Update push subscription removed",
       });
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "解绑失败" });
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : isZh ? "解绑失败" : "Failed to unlink subscription",
+      });
     } finally {
       setBusy(false);
     }
@@ -300,8 +330,8 @@ export default function UpdatePushModal({
                 </div>
                 <p style={{ margin: "5px 0 0", fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>
                   {isZh
-                    ? "应用更新推送仅提醒已安装的应用。建议在鸿蒙 Qmart 客户端「设置 → 推送配置」内绑定 MeoW，自动同步本机已装应用清单。"
-                    : "Update alerts are sent only for apps you have installed. Link MeoW inside the HarmonyOS Qmart app to auto-sync your installed app list."}
+                    ? "Qmart Open Core 不扫描本机已安装应用列表。此处仅用于绑定并验证 MeoW 推送通道；应用更新推送仅对已订阅关注的应用生效。"
+                    : "Qmart Open Core does not scan local installed apps. This dialog links and verifies your MeoW push channel; update alerts apply only to explicitly followed apps."}
                 </p>
               </div>
 
@@ -407,8 +437,8 @@ export default function UpdatePushModal({
                 </strong>
                 <p style={{ margin: "5px 0 0", fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>
                   {isZh
-                    ? "通过浏览器标准 RFC 8291 WebPush 在桌面或移动浏览器接收 Qmart 应用更新通知。"
-                    : "Receive Qmart app update alerts directly in supported desktop and mobile browsers via WebPush."}
+                    ? "通过浏览器标准 RFC 8291 WebPush 测试并接收浏览器推送；Open Core 网页端不扫描本机已装应用。"
+                    : "Verify and receive browser push notifications via standard RFC 8291 WebPush. Open Core web does not scan locally installed apps."}
                 </p>
               </div>
 

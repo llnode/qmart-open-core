@@ -1,4 +1,5 @@
 import { router, UIContext } from '@kit.ArkUI';
+import { isQmartPc2in1Device } from '../components/QmartPcSidebar';
 import { ForegroundIdle } from '../jobs/ForegroundIdle';
 
 /** Opaque native cover. Floating material is hidden before either page starts moving. */
@@ -17,11 +18,11 @@ export class StorePageMotion {
   }
 
   static options(type: RouteType): PageTransitionOptions {
-    return { type: type, duration: StorePageMotion.duration, curve: Curve.EaseOut };
+    return { type: type, duration: isQmartPc2in1Device() ? 0 : StorePageMotion.duration, curve: Curve.EaseOut };
   }
 
   static stationary(type: RouteType): PageTransitionOptions {
-    return { type: type, duration: StorePageMotion.duration, curve: Curve.Linear };
+    return { type: type, duration: isQmartPc2in1Device() ? 0 : StorePageMotion.duration, curve: Curve.Linear };
   }
 
   static routeRevision(): number {
@@ -58,6 +59,9 @@ export class StorePageMotion {
 
   static pushUrl(options: router.RouterOptions, mode: router.RouterMode = router.RouterMode.Standard,
     ui?: UIContext): Promise<void> {
+    if (!ui) {
+      return Promise.reject(new Error('UIContext is required for page navigation'));
+    }
     const target = JSON.stringify([options, mode]);
     if (StorePageMotion.pushFlight !== undefined) {
       if (target === StorePageMotion.pushTarget) return StorePageMotion.pushFlight;
@@ -70,14 +74,13 @@ export class StorePageMotion {
     return flight;
   }
 
-  private static async push(options: router.RouterOptions, mode: router.RouterMode, ui?: UIContext): Promise<void> {
+  private static async push(options: router.RouterOptions, mode: router.RouterMode, ui: UIContext): Promise<void> {
     StorePageMotion.pushPending = true;
     StorePageMotion.prepare();
     const revision = StorePageMotion.revision;
     try {
       await StorePageMotion.dismissFrame();
-      if (ui) await ui.getRouter().pushUrl(options, mode);
-      else await router.pushUrl(options, mode);
+      await ui.getRouter().pushUrl(options, mode);
       StorePageMotion.pushPending = false;
       if (StorePageMotion.revealReady) StorePageMotion.settle();
     } catch (error) {

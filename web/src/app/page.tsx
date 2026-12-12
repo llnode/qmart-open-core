@@ -1,5 +1,16 @@
 "use client";
 
+/**
+ * Qmart Open Core — Public Storefront Home & Explore Feed (`/`).
+ *
+ * Open Core Compliance & Architecture:
+ * - Renders the dual-view storefront (`?view=apps` catalog home vs `?view=explore` editorial feed)
+ *   plus live catalog search (`?q=...`) and device form-factor filtering (`phone` / `tablet` / `pc_2in1`).
+ * - Consumes `edition=open_core` region-filtered storefront endpoints (`/api/v1/store/apps-home`,
+ *   `/api/v1/apps`, `/api/v1/explore/feed`) so commercial HarmonyOS visitors only see apps with
+ *   official Huawei AppGallery / AppTest availability in their detected country/region.
+ */
+
 import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -16,6 +27,7 @@ import StoreShell from "@/components/StoreShell";
 import HeroBannerCarousel from "@/components/HeroBannerCarousel";
 import PagedAppShelf from "@/components/PagedAppShelf";
 import { useI18n } from "@/lib/i18n";
+import { useTheme } from "@/lib/theme";
 
 interface ExploreFeedResp {
   device: string;
@@ -31,6 +43,8 @@ function StoreHomeInner() {
   const urlQuery = searchParams.get("q") || "";
 
   const { locale, t, tCategory } = useI18n();
+  const isZh = locale.startsWith("zh");
+  const openCoreCardLabel = isZh ? "查看" : "View";
   const [deviceFilter, setDeviceFilter] = useState<"" | DeviceType>("");
   const [query, setQuery] = useState(urlQuery);
 
@@ -51,14 +65,16 @@ function StoreHomeInner() {
       setErrorText(null);
       try {
         const dev = deviceFilter || "all";
+        const langQs = `&lang=${encodeURIComponent(locale)}`;
         const homePromise = apiFetch<AppsHomeData>(
-          `/api/v1/store/apps-home?device=${encodeURIComponent(dev)}`
+          `/api/v1/store/apps-home?device=${encodeURIComponent(dev)}${langQs}`
         );
 
         if (query.trim()) {
           const params = new URLSearchParams();
           params.set("q", query.trim());
           params.set("limit", "120");
+          params.set("lang", locale);
           if (deviceFilter) params.set("device", deviceFilter);
           const [homeRes, appsRes] = await Promise.all([
             homePromise,
@@ -100,7 +116,10 @@ function StoreHomeInner() {
   const handleSearch = (q: string) => {
     setQuery(q);
     if (q) {
-      router.push(`/?q=${encodeURIComponent(q)}`);
+      const qs = new URLSearchParams();
+      if (viewMode === "explore") qs.set("view", "explore");
+      qs.set("q", q);
+      router.push(`/?${qs.toString()}`);
     } else if (viewMode === "explore") {
       router.push("/?view=explore");
     } else {
@@ -198,7 +217,7 @@ function StoreHomeInner() {
                   </div>
                   <div className="explore-grid">
                     {exploreData!.today_cards.map((card) => (
-                      <ExploreEditorialCard key={card.id} card={card} installLabel={t("install")} />
+                      <ExploreEditorialCard key={card.id} card={card} installLabel={openCoreCardLabel} />
                     ))}
                   </div>
                 </section>
@@ -211,7 +230,7 @@ function StoreHomeInner() {
                   </div>
                   <div className="explore-grid">
                     {exploreData!.history_cards.map((card) => (
-                      <ExploreEditorialCard key={card.id} card={card} installLabel={t("install")} />
+                      <ExploreEditorialCard key={card.id} card={card} installLabel={openCoreCardLabel} />
                     ))}
                   </div>
                 </section>
@@ -258,12 +277,35 @@ function StoreHomeInner() {
   );
 }
 
+function resolveCardTonalRgb(raw: string | undefined | null, dark: boolean, fallback = "#1E3A5F"): string {
+  const clean = ((raw || "").trim().match(/^#[0-9a-fA-F]{6}$/) ? (raw || "").trim() : fallback).slice(1);
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  const maxLuma = dark ? 44 : 60;
+  const minLuma = dark ? 20 : 34;
+  let nr = r, ng = g, nb = b;
+  if (luma > maxLuma && luma > 0) {
+    const scale = maxLuma / luma;
+    nr = Math.round(r * scale);
+    ng = Math.round(g * scale);
+    nb = Math.round(b * scale);
+  } else if (luma < minLuma) {
+    const lift = minLuma - luma;
+    nr = Math.round(r + lift * 0.72);
+    ng = Math.round(g + lift * 0.88);
+    nb = Math.round(b + lift * 1.15);
+  }
+  const clamp = (v: number) => Math.max(0, Math.min(255, v));
+  return `${clamp(nr)}, ${clamp(ng)}, ${clamp(nb)}`;
+}
+
 function ExploreEditorialCard({ card, installLabel }: { card: ExploreCardFeedItem; installLabel: string }) {
+  const { dark } = useTheme();
   const slugsParam = card.apps.map((a) => a.slug).join(",");
   const storyHref = `/explore/${encodeURIComponent(String(card.id))}?slugs=${encodeURIComponent(slugsParam)}&title=${encodeURIComponent(card.title)}`;
 
-  // Full-bleed continuous artwork filling 100% of card height, with title + frosted glass app tray strictly anchored at BOTTOM!
-  // Zero card-in-card nesting across every card_type; prefers card.cover_url (story hero cover) -> app.hero_cover_url -> icon fallback.
   const firstHero = card.apps.find((a) => a.hero_cover_url && !a.hero_cover_url.includes("/icon/"))?.hero_cover_url;
   const resolvedCover =
     card.cover_url && !card.cover_url.includes("/icon/")
@@ -273,6 +315,8 @@ function ExploreEditorialCard({ card, installLabel }: { card: ExploreCardFeedIte
   const fallbackIcon = card.apps[0]?.icon_url || (card.cover_url?.includes("/icon/") ? card.cover_url : null);
   const isRank = card.card_type === "rank_chart";
   const maxApps = card.card_type === "two_column_pair" ? 2 : 3;
+  const accent = card.accent_color || "#0A59F7";
+  const tonalRgb = resolveCardTonalRgb(accent, dark, "#1E3A5F");
 
   return (
     <div
@@ -285,23 +329,41 @@ function ExploreEditorialCard({ card, installLabel }: { card: ExploreCardFeedIte
         flexDirection: "column",
         justifyContent: "flex-end",
         overflow: "hidden",
-        background: "#0a1224",
+        background: `rgb(${tonalRgb})`,
         backgroundClip: "padding-box",
         color: "#fff",
       }}
     >
-      {/* Accent gradient layer inside padding-box so crimson/accent never bleeds under the border corners */}
+      {/* Accent gradient layer inside padding-box */}
       <div
         aria-hidden="true"
         style={{
           position: "absolute",
           inset: 0,
-          background: `linear-gradient(145deg, ${card.accent_color || "#0A59F7"} 0%, #0a1224 72%, #0a1224 100%)`,
+          background: `linear-gradient(145deg, ${accent} 0%, rgb(${tonalRgb}) 100%)`,
           pointerEvents: "none",
         }}
       />
-      {/* Full-bleed adaptive background artwork spanning 100% width x 100% height */}
-      {isRealCover && resolvedCover ? (
+
+      {/* Full-bleed continuous artwork or video spotlight spanning 100% of card */}
+      {card.card_type === "video_spotlight" && card.video_url ? (
+        <video
+          src={mediaUrl(card.video_url)}
+          poster={isRealCover && resolvedCover ? mediaUrl(resolvedCover) : undefined}
+          autoPlay
+          muted
+          loop
+          playsInline
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            objectPosition: "center",
+          }}
+        />
+      ) : isRealCover && resolvedCover ? (
         <img
           src={mediaUrl(resolvedCover)}
           alt={card.title}
@@ -311,7 +373,7 @@ function ExploreEditorialCard({ card, installLabel }: { card: ExploreCardFeedIte
             width: "100%",
             height: "100%",
             objectFit: "cover",
-            objectPosition: "center 32%",
+            objectPosition: "center 34%",
           }}
         />
       ) : fallbackIcon ? (
@@ -331,99 +393,143 @@ function ExploreEditorialCard({ card, installLabel }: { card: ExploreCardFeedIte
             }}
           />
           <div style={{ position: "absolute", top: 46, left: "50%", transform: "translateX(-50%)", zIndex: 1 }}>
-            <div className="squircle has-img" style={{ width: 88, height: 88, borderRadius: 22, boxShadow: "0 16px 36px rgba(0,0,0,0.38)" }}>
+            <div className="squircle has-img" style={{ width: 88, height: 88, borderRadius: 22, boxShadow: "0 16px 36px rgba(0,0,0,0.34)" }}>
               <img src={mediaUrl(fallbackIcon)} alt={card.title} />
             </div>
           </div>
         </>
       ) : null}
 
-      {/* Seamless full-card gradient scrim melting into solid dock base at bottom corners */}
-      <div
-        style={{
-          position: "absolute",
-          inset: 0,
-          background:
-            "linear-gradient(180deg, rgba(6,10,20,0.04) 0%, rgba(6,10,20,0.16) 34%, rgba(10,18,36,0.78) 66%, rgba(10,18,36,1) 86%, rgba(10,18,36,1) 100%)",
-          pointerEvents: "none",
-        }}
-      />
-
-      {/* Full upper clickable hit area opening the Explore Story */}
+      {/* Upper clickable cover spacer so full-bleed artwork breathes above the unified overlay */}
       <Link
         href={storyHref}
+        aria-label={card.title}
         style={{
           position: "relative",
           zIndex: 2,
           flex: 1,
-          minHeight: 168,
-          padding: "20px 18px 14px",
+          minHeight: 112,
+          display: "block",
+        }}
+      />
+
+      {/* Single seamless bottom overlay wrapping title + app list (zero divider, zero horizontal seam) */}
+      <div
+        style={{
+          position: "relative",
+          zIndex: 2,
           display: "flex",
           flexDirection: "column",
-          justifyContent: "flex-end",
-          color: "#fff",
         }}
       >
-        <h3 style={{ margin: 0, fontSize: 20, fontWeight: 700, lineHeight: 1.3, textShadow: "0 2px 12px rgba(0,0,0,0.35)" }}>
-          {card.title}
-        </h3>
-      </Link>
-
-      {/* Bottom-anchored frosted glass app tray with matching bottom corner radii */}
-      {card.apps.length > 0 && (
         <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            backdropFilter: "blur(18px) saturate(1.3)",
+            WebkitBackdropFilter: "blur(18px) saturate(1.3)",
+            maskImage: "linear-gradient(180deg, transparent 0%, transparent 16%, rgba(0,0,0,0.85) 46%, black 100%)",
+            WebkitMaskImage: "linear-gradient(180deg, transparent 0%, transparent 16%, rgba(0,0,0,0.85) 46%, black 100%)",
+          }}
+        />
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            background: `linear-gradient(180deg, rgba(${tonalRgb},0) 0%, rgba(${tonalRgb},${dark ? 0.28 : 0.22}) 18%, rgba(${tonalRgb},${dark ? 0.68 : 0.60}) 42%, rgba(${tonalRgb},${dark ? 0.82 : 0.74}) 64%, rgba(${tonalRgb},${dark ? 0.90 : 0.84}) 100%)`,
+          }}
+        />
+
+        <Link
+          href={storyHref}
           style={{
             position: "relative",
-            zIndex: 2,
-            padding: "6px 14px 8px",
-            background: "rgba(10, 18, 36, 0.94)",
-            borderBottomLeftRadius: 15,
-            borderBottomRightRadius: 15,
-            borderTop: "1px solid rgba(255,255,255,0.14)",
+            zIndex: 1,
+            padding: "52px 18px 10px",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "flex-end",
+            color: "#fff",
           }}
         >
-          {card.apps.slice(0, maxApps).map((app, idx) => (
-            <Link
-              key={app.id}
-              href={`/apps/${encodeURIComponent(app.slug)}`}
-              className="shelf-row"
-              style={{
-                color: "#fff",
-                borderTop: idx > 0 ? "1px solid rgba(255,255,255,0.1)" : "none",
-              }}
-            >
-              {isRank && (
-                <span
+          <h3 style={{ margin: 0, fontSize: 20, fontWeight: 700, lineHeight: 1.3, textShadow: "0 2px 12px rgba(0,0,0,0.32)" }}>
+            {card.title}
+          </h3>
+        </Link>
+
+        {card.apps.length > 0 && (
+          <div
+            style={{
+              position: "relative",
+              zIndex: 1,
+              padding: "4px 14px 10px",
+            }}
+          >
+            {card.apps.slice(0, maxApps).map((app, idx) => (
+              <Link
+                key={app.id}
+                href={`/apps/${encodeURIComponent(app.slug)}`}
+                className="shelf-row"
+                style={{
+                  color: "#fff",
+                  borderTop: "none",
+                  borderBottom: "none",
+                }}
+              >
+                {isRank && (
+                  <span
+                    style={{
+                      width: 18,
+                      textAlign: "center",
+                      fontSize: 14,
+                      fontWeight: 800,
+                      color: idx === 0 ? "#FBBF24" : idx === 1 ? "#F1F5F9" : "#F59E0B",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {idx + 1}
+                  </span>
+                )}
+                <div
+                  className={`squircle ${app.icon_url ? "has-img" : ""}`}
                   style={{
-                    width: 18,
-                    textAlign: "center",
-                    fontSize: 14,
-                    fontWeight: 800,
-                    color: idx === 0 ? "#FBBF24" : idx === 1 ? "#E2E8F0" : "#F59E0B",
+                    width: 42,
+                    height: 42,
+                    borderRadius: 11,
+                    fontSize: 15,
                     flexShrink: 0,
+                    borderColor: "rgba(255,255,255,0.16)",
                   }}
                 >
-                  {idx + 1}
+                  {app.icon_url ? <img src={mediaUrl(app.icon_url)} alt={app.name} /> : app.name.slice(0, 1)}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <strong style={{ display: "block", fontSize: 13.5, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {app.name}
+                  </strong>
+                  <span style={{ display: "block", fontSize: 12, color: "rgba(255,255,255,0.88)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {app.subtitle || app.developer_name}
+                  </span>
+                </div>
+                <span
+                  className="ag-pill-btn"
+                  style={{
+                    background: "rgba(255,255,255,0.22)",
+                    border: "1px solid rgba(255,255,255,0.34)",
+                    color: "#fff",
+                  }}
+                >
+                  {installLabel}
                 </span>
-              )}
-              <div className={`squircle ${app.icon_url ? "has-img" : ""}`} style={{ width: 42, height: 42, borderRadius: 11, fontSize: 15, flexShrink: 0 }}>
-                {app.icon_url ? <img src={mediaUrl(app.icon_url)} alt={app.name} /> : app.name.slice(0, 1)}
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <strong style={{ display: "block", fontSize: 13.5, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {app.name}
-                </strong>
-                <span style={{ display: "block", fontSize: 12, color: "rgba(255,255,255,0.74)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {app.subtitle || app.developer_name}
-                </span>
-              </div>
-              <span className="ag-pill-btn" style={{ background: "rgba(255,255,255,0.18)", color: "#fff" }}>
-                {installLabel}
-              </span>
-            </Link>
-          ))}
-        </div>
-      )}
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

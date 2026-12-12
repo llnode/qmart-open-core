@@ -1672,12 +1672,15 @@ CHENGJIAN_STORY_I18N: dict[str, LocalizedStoryBundle] = {
 
 
 def resolve_productivity_slug_for_card(card_id: int | None, app_slugs: list[str] | None = None) -> str | None:
+    # Prefer verified app_slugs so unrelated self-hosted cards with IDs 14..16 are never hijacked.
+    if app_slugs is not None and len(app_slugs) > 0:
+        if len(app_slugs) == 1:
+            slug = app_slugs[0].strip().lower()
+            if slug in PRODUCTIVITY_SLUGS:
+                return slug
+        return None
     if card_id in PRODUCTIVITY_CARD_ID_TO_SLUG:
         return PRODUCTIVITY_CARD_ID_TO_SLUG[card_id]
-    if app_slugs and len(app_slugs) == 1:
-        slug = app_slugs[0].strip().lower()
-        if slug in PRODUCTIVITY_SLUGS:
-            return slug
     return None
 
 

@@ -18,16 +18,24 @@ export default function OfficialClaimConfirmPage() {
 
   useEffect(() => {
     if (!token) return;
+    let active = true;
     setLoading(true);
     apiFetch<AppClaimOfficialPublicInfo>(`/api/v1/claims/official-confirm/${encodeURIComponent(token)}`)
       .then((res) => {
+        if (!active) return;
         setInfo(res);
         setError(null);
       })
       .catch((err) => {
+        if (!active) return;
         setError(err instanceof Error ? err.message : "无法加载认领确认信息，链接可能无效或已过期。");
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [token]);
 
   const submitDecision = async (decision: "confirm" | "deny") => {
@@ -140,7 +148,16 @@ export default function OfficialClaimConfirmPage() {
                   </div>
                 </>
               ) : (
-                <div className="alert alert-success" style={{ marginBottom: 0 }}>
+                <div
+                  className={
+                    info.official_confirm_status === "confirmed"
+                      ? "alert alert-success"
+                      : info.official_confirm_status === "denied" || info.official_confirm_status === "expired"
+                        ? "alert alert-error"
+                        : "alert"
+                  }
+                  style={{ marginBottom: 0 }}
+                >
                   {info.official_confirm_status === "confirmed"
                     ? "您已完成确认（官方邮箱已核验通过）。"
                     : info.official_confirm_status === "denied"

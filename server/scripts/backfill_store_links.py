@@ -1,6 +1,22 @@
-"""Scan all app descriptions and backfill verified Huawei AppGallery & AppTest URLs."""
+"""Scan app descriptions and optional JSON overrides to backfill verified Huawei AppGallery & AppTest URLs.
+
+Usage:
+    python3 scripts/backfill_store_links.py
+    python3 scripts/backfill_store_links.py --links-json ./data/verified_store_links.json
+
+Optional JSON file schema (or set `QMART_VERIFIED_LINKS_JSON`):
+    {
+      "my-app-slug": {
+        "appgallery_url": "https://appgallery.huawei.com/app/detail?id=com.example.app",
+        "apptest_url": "https://appgallery.huawei.com/apptest/..."
+      }
+    }
+"""
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,25 +26,61 @@ if str(ROOT) not in sys.path:
 
 from sqlalchemy import select
 
-from qmart.database import SessionLocal, ensure_schema_columns
+from qmart.database import Base, SessionLocal, engine, ensure_schema_columns
 from qmart.models import AppListing
-from qmart.serializers import extract_huawei_store_links
+from qmart.serializers import extract_huawei_store_links, normalize_huawei_store_url
 
-# Explicitly verified store / AppTest links for first-party apps
-KNOWN_VERIFIED_LINKS: dict[str, tuple[str | None, str | None]] = {
-    "qly": (None, "https://appgallery.huawei.com/apptest/join/af6890c9b87e86b81b95e25669651875"),
-}
+
+def _load_verified_links(json_path: str | None) -> dict[str, tuple[str | None, str | None]]:
+    """Load optional operator-supplied official store URL overrides from a local JSON file."""
+    path_str = (json_path or os.getenv("QMART_VERIFIED_LINKS_JSON", "")).strip()
+    if not path_str:
+        return {}
+    p = Path(path_str).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Verified store links JSON file not found: {p}")
+
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Verified store links JSON root must be an object mapping slug -> link entry")
+
+    out: dict[str, tuple[str | None, str | None]] = {}
+    for slug, entry in raw.items():
+        slug_key = str(slug).strip().lower()
+        if not slug_key:
+            continue
+        if isinstance(entry, dict):
+            ag = normalize_huawei_store_url(entry.get("appgallery_url"), reject_placeholders=True)
+            at = normalize_huawei_store_url(entry.get("apptest_url"), reject_placeholders=True)
+            out[slug_key] = (ag, at)
+        elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+            ag = normalize_huawei_store_url(str(entry[0]) if entry[0] else None, reject_placeholders=True)
+            at = normalize_huawei_store_url(str(entry[1]) if entry[1] else None, reject_placeholders=True)
+            out[slug_key] = (ag, at)
+    return out
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Backfill verified Huawei AppGallery & AppTest links.")
+    parser.add_argument(
+        "--links-json",
+        default=None,
+        help="Optional JSON file mapping app slugs to verified AppGallery / AppTest URLs (or set QMART_VERIFIED_LINKS_JSON).",
+    )
+    args = parser.parse_args()
+
+    Base.metadata.create_all(bind=engine, checkfirst=True)
     ensure_schema_columns()
+
+    verified_overrides = _load_verified_links(args.links_json)
     ag_count = 0
     at_count = 0
+
     with SessionLocal() as db:
         apps = db.scalars(select(AppListing).order_by(AppListing.id.asc())).all()
         for app in apps:
             ag, at = extract_huawei_store_links(app.description)
-            known = KNOWN_VERIFIED_LINKS.get((app.slug or "").lower())
+            known = verified_overrides.get((app.slug or "").lower())
             if known:
                 ag = known[0] or ag
                 at = known[1] or at
@@ -44,7 +96,10 @@ def main() -> None:
             if app.apptest_url:
                 at_count += 1
             if changed:
-                print(f"[LINKED] #{app.id:03d} {app.slug}: appgallery={app.appgallery_url!r} apptest={app.apptest_url!r}")
+                print(
+                    f"[LINKED] #{app.id:03d} {app.slug}: "
+                    f"appgallery={app.appgallery_url!r} apptest={app.apptest_url!r}"
+                )
         db.commit()
     print(f"Done: total apps with appgallery_url={ag_count}, apptest_url={at_count}")
 

@@ -1,3 +1,18 @@
+"""Explore discovery feed, HTML5 editorial stories, and admin curation endpoints.
+
+Security & Open Core invariants:
+  - Draft & disabled card isolation (`A2-14`): unpublished curated cards and
+    disabled algorithmic slots (`ExploreAlgoCardConfig.is_enabled == False`) always
+    return HTTP 404 on `/story` and `/story.html`, never falling back to raw algo
+    cards or client-supplied `slugs`.
+  - Strict CSP on `/story.html` (`A2-04`): served with `default-src 'none'`,
+    `base-uri 'none'`, `form-action 'none'`, and `X-Content-Type-Options: nosniff`.
+  - Regional URL filtering (`A2-10`): passes regionally evaluated `(ag_url, at_url)`
+    maps and `strip_unsigned_releases` to `build_explore_story_html()` so restricted
+    links and unsigned sideload metadata never leak in Open Core stories.
+  - Bounded moderated cover uploads (`A2-15`): streaming 5 MB ceiling + image safety
+    moderation + scoped cleanup under `STORAGE_DIR/explore/<card_id>/`.
+"""
 from __future__ import annotations
 
 import json
@@ -7,14 +22,16 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import HTMLResponse
-from sqlalchemy import asc, desc, func, select
+from sqlalchemy import asc, desc, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..audit import record_staff_audit
 from ..auth import require_staff
 from ..config import STORAGE_DIR, SUPPORTED_CATEGORIES
+from ..content_safety import moderate_image_bytes, record_moderation_event
 from ..database import get_db
 from ..explore_engine import ALGO_DEFAULT_SORT_ORDERS, build_algorithmic_explore_cards
+from ..i18n_apps import localize_explore_card_i18n, resolve_request_lang
 from ..i18n_explore import localize_curated_card_fields, localize_eyebrow, normalize_lang, ui_t
 from ..media_validator import MediaValidationError, parse_image_bytes
 from ..models import AppListing, ExploreAlgoCardConfig, ExploreCard, StoreBanner, User, utcnow
@@ -37,12 +54,52 @@ router = APIRouter(tags=["explore"])
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 HISTORY_WINDOW_DAYS = 7
+EXPLORE_COVER_MAX_BYTES = 5 * 1024 * 1024
 
 MIME_TO_EXT = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
 }
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int, error_detail: str) -> bytes:
+    buf = bytearray()
+    chunk_size = min(256 * 1024, max(4096, max_bytes))
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        if len(buf) + len(chunk) > max_bytes:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_detail)
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _remove_explore_cover_file(cover_url: str | None, card_id: int) -> None:
+    """Safely remove a stored Explore cover strictly inside STORAGE_DIR/explore/<card_id>/."""
+    if not cover_url or not cover_url.startswith("/media/explore/"):
+        return
+    rel = cover_url.removeprefix("/media/").lstrip("/")
+    if not rel or ".." in rel:
+        return
+    storage_root = STORAGE_DIR.resolve()
+    card_dir = (storage_root / "explore" / str(int(card_id))).resolve()
+    target = (storage_root / rel).resolve()
+    try:
+        rel_inside = target.relative_to(card_dir)
+    except ValueError:
+        return
+    if rel_inside.parts and target.is_file():
+        target.unlink(missing_ok=True)
+
+
+def _sanitize_open_core_action_label(label: str, loc: str) -> str:
+    """Rewrite commercial sideload 'Install' CTAs to localized 'View' in Open Core."""
+    raw = (label or "").strip()
+    if raw in {"安装", "安裝", "Install", ui_t("install", loc)}:
+        return ui_t("view", loc)
+    return raw
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -92,6 +149,7 @@ def _to_app_preview(
     is_open_core: bool = False,
     user_country: str = "",
     os_family: str = "harmonyos",
+    lang: str | None = None,
 ) -> ExploreCardAppPreview:
     if is_open_core:
         _, ag_url, at_url = evaluate_open_core_app(app, user_country, os_family=os_family)
@@ -102,9 +160,10 @@ def _to_app_preview(
             apptest_url_override=at_url,
             use_url_overrides=True,
             strip_unsigned_releases=strip_unsigned,
+            lang=lang,
         )
     else:
-        summary = to_app_summary(app)
+        summary = to_app_summary(app, lang=lang)
     images = [m for m in app.media_items if m.media_kind == "image"]
     device_shots = [m for m in images if m.device_type == preferred_device]
     if not device_shots:
@@ -118,6 +177,8 @@ def _to_app_preview(
 APP_REQUIRED_CARD_TYPES = {
     "hero_story",
     "hero_multi_dock",
+    "video_spotlight",
+    "compact_app_card",
     "spotlight_app",
     "screenshot_showcase",
     "app_list_shelf",
@@ -160,9 +221,11 @@ def _serialize_card(
     is_open_core: bool = False,
     user_country: str = "",
     os_family: str = "harmonyos",
+    include_story_html: bool = True,
 ) -> ExploreCardOut:
     loc = normalize_lang(lang)
-    app_ids = _parse_app_ids(card.app_ids_json)
+    raw_app_ids = _parse_app_ids(card.app_ids_json)
+    app_ids = list(raw_app_ids)
     resolved_apps = [
         _to_app_preview(
             apps_by_id[aid],
@@ -170,26 +233,39 @@ def _serialize_card(
             is_open_core=is_open_core,
             user_country=user_country,
             os_family=os_family,
+            lang=loc,
         )
         for aid in app_ids
         if aid in apps_by_id
     ]
     if is_open_core:
         app_ids = [a.id for a in resolved_apps]
-    if not resolved_apps and card.card_type in APP_REQUIRED_CARD_TYPES and fallback_apps and not is_open_core:
-        if card.card_type in {"spotlight_app", "screenshot_showcase"}:
+    # Only substitute fallback_apps when the curated card has NO explicit app_ids;
+    # if explicit app_ids were set and all of them were unpublished/taken down, never
+    # silently substitute unrelated apps (A2-21).
+    if not raw_app_ids and not resolved_apps and card.card_type in APP_REQUIRED_CARD_TYPES and fallback_apps and not is_open_core:
+        if card.card_type in {"video_spotlight", "compact_app_card", "spotlight_app", "screenshot_showcase"}:
             limit = 1
         elif card.card_type == "two_column_pair":
             limit = 2
         else:
             limit = 5
-        resolved_apps = [_to_app_preview(a, preferred_device) for a in fallback_apps[:limit]]
+        resolved_apps = [_to_app_preview(a, preferred_device, lang=loc) for a in fallback_apps[:limit]]
         app_ids = [a.id for a in fallback_apps[:limit]]
 
     cover_url = card.cover_url
-    if not cover_url and resolved_apps and card.card_type in {"hero_story", "hero_multi_dock", "spotlight_app"}:
+    if not cover_url and resolved_apps and card.card_type in {"hero_story", "hero_multi_dock", "video_spotlight", "compact_app_card", "spotlight_app"}:
         first_shots = resolved_apps[0].preview_screenshots
         cover_url = first_shots[0].url if first_shots else resolved_apps[0].icon_url
+
+    video_url = getattr(card, "video_url", None)
+    if not video_url and card.card_type == "video_spotlight" and app_ids:
+        primary_listing = apps_by_id.get(app_ids[0])
+        if primary_listing is not None:
+            vids = [m for m in (primary_listing.media_items or []) if m.media_kind == "video"]
+            vids.sort(key=lambda m: (0 if m.device_type in (preferred_device, "universal") else 1, m.sort_order, m.id))
+            if vids:
+                video_url = vids[0].url
 
     action_target = card.action_target
     if is_open_core:
@@ -201,14 +277,21 @@ def _serialize_card(
 
     age_days, feed_bucket, effective_pub = _card_lifecycle(card, now_utc=now_utc)
     resolved_slugs = [a.slug for a in resolved_apps]
-    loc_title, loc_subtitle, loc_action, _ = localize_curated_card_fields(
-        card.id,
-        card.title,
-        card.subtitle,
-        card.action_label,
-        loc,
-        app_slugs=resolved_slugs,
-    )
+    db_i18n = localize_explore_card_i18n(card, loc)
+    if db_i18n is not None:
+        loc_eyebrow, loc_title, loc_subtitle, loc_action = db_i18n
+    else:
+        loc_title, loc_subtitle, loc_action, _ = localize_curated_card_fields(
+            card.id,
+            card.title,
+            card.subtitle,
+            card.action_label,
+            loc,
+            app_slugs=resolved_slugs,
+        )
+        loc_eyebrow = localize_eyebrow(card.eyebrow, loc, card_id=card.id, app_slugs=resolved_slugs)
+    if is_open_core:
+        loc_action = _sanitize_open_core_action_label(loc_action, loc)
 
     eff_sort_order = (
         card.history_sort_order
@@ -218,17 +301,18 @@ def _serialize_card(
     return ExploreCardOut(
         id=card.id,
         card_type=card.card_type,
-        eyebrow=localize_eyebrow(card.eyebrow, loc, card_id=card.id, app_slugs=resolved_slugs),
+        eyebrow=loc_eyebrow,
         title=loc_title,
         subtitle=loc_subtitle,
         cover_url=cover_url,
+        video_url=video_url,
         accent_color=card.accent_color,
         target_devices=split_devices(card.target_devices_csv),
         app_ids=app_ids,
         apps=resolved_apps,
         action_label=loc_action,
         action_target=action_target,
-        story_html=card.story_html,
+        story_html=card.story_html if include_story_html else None,
         sort_order=eff_sort_order,
         is_published=card.is_published,
         published_at=effective_pub,
@@ -241,135 +325,12 @@ def _serialize_card(
     )
 
 
-def _build_default_explore_cards(
-    published_apps: list[AppListing],
-    device: str,
-) -> list[ExploreCardOut]:
-    """Fallback editorial cards generated automatically from live published apps."""
-    now = datetime.now(timezone.utc)
-    if not published_apps:
-        return []
-
-    cards: list[ExploreCardOut] = []
-    featured = [a for a in published_apps if a.is_featured] or published_apps
-    hero_app = featured[0]
-    hero_preview = _to_app_preview(hero_app, device)
-    hero_cover = hero_preview.preview_screenshots[0].url if hero_preview.preview_screenshots else hero_app.icon_url
-
-    cards.append(
-        ExploreCardOut(
-            id=-1,
-            card_type="hero_story",
-            eyebrow="今日编辑精选",
-            title=f"{hero_app.name} · 原生鸿蒙三端体验",
-            subtitle=hero_app.subtitle or "从 GitHub Release 同步，一键本机签名侧载安装",
-            cover_url=hero_cover,
-            accent_color="#111827",
-            target_devices=["phone", "tablet", "pc_2in1"],
-            app_ids=[hero_app.id],
-            apps=[hero_preview],
-            action_label="查看详情",
-            action_target=hero_app.slug,
-            sort_order=10,
-            is_published=True,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-    cards.append(
-        ExploreCardOut(
-            id=-2,
-            card_type="spotlight_app",
-            eyebrow="重磅推荐 · APP OF THE DAY",
-            title=hero_app.name,
-            subtitle=hero_app.subtitle or "深度适配手机、平板与鸿蒙 PC / 2in1",
-            cover_url=None,
-            accent_color="#0A59F7",
-            target_devices=["phone", "tablet", "pc_2in1"],
-            app_ids=[hero_app.id],
-            apps=[hero_preview],
-            action_label="获取",
-            action_target=hero_app.slug,
-            sort_order=20,
-            is_published=True,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-    by_downloads = sorted(published_apps, key=lambda a: (a.download_count, a.id), reverse=True)[:5]
-    cards.append(
-        ExploreCardOut(
-            id=-5,
-            card_type="app_list_shelf",
-            eyebrow="推荐",
-            title="本周新鲜应用",
-            subtitle="原生鸿蒙近期上架与更新精选",
-            cover_url=None,
-            accent_color="#0A59F7",
-            target_devices=["phone", "tablet", "pc_2in1"],
-            app_ids=[a.id for a in published_apps[:5]],
-            apps=[_to_app_preview(a, device) for a in published_apps[:5]],
-            action_label="安装",
-            action_target="downloads",
-            sort_order=25,
-            is_published=True,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-    cards.append(
-        ExploreCardOut(
-            id=-3,
-            card_type="rank_chart",
-            eyebrow="热门排行",
-            title="鸿蒙原生装机热榜",
-            subtitle="按实时下载量与社区关注度排序",
-            cover_url=None,
-            accent_color="#182431",
-            target_devices=["phone", "tablet", "pc_2in1"],
-            app_ids=[a.id for a in by_downloads],
-            apps=[_to_app_preview(a, device) for a in by_downloads],
-            action_label="全部排行",
-            action_target="downloads",
-            sort_order=30,
-            is_published=True,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-    cards.append(
-        ExploreCardOut(
-            id=-4,
-            card_type="editorial_banner",
-            eyebrow="开发者生态",
-            title="开源鸿蒙应用 · GitHub Release 一键上架",
-            subtitle="自动解析 HAP/APP 图标、包名、权限与三端截图，新版本自动同步",
-            cover_url=None,
-            accent_color="#111111",
-            target_devices=["phone", "tablet", "pc_2in1"],
-            app_ids=[],
-            apps=[],
-            action_label="前往上传",
-            action_target="developer_upload",
-            sort_order=40,
-            is_published=True,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-    return cards
-
-
 def _fallback_app_ids_for_card(card: ExploreCard, published_apps: list[AppListing]) -> list[int]:
     app_ids = _parse_app_ids(card.app_ids_json)
     if app_ids:
         return app_ids
     if card.card_type in APP_REQUIRED_CARD_TYPES and published_apps:
-        if card.card_type in {"spotlight_app", "screenshot_showcase"}:
+        if card.card_type in {"video_spotlight", "compact_app_card", "spotlight_app", "screenshot_showcase"}:
             limit = 1
         elif card.card_type == "two_column_pair":
             limit = 2
@@ -453,6 +414,11 @@ def _assemble_explore_sections(
         stmt = stmt.where(ExploreCard.target_devices_csv.ilike(f"%{device}%"))
     db_cards = db.scalars(stmt).all()
 
+    # Sort-key tuple legends (ascending sort; smaller keys appear earlier):
+    # - today_entries:       (tier[0=curated/manual-algo, 1=default-algo], sort_order, source[0=curated, 1=algo], id_tiebreak)
+    # - history_entries:     (tier[0=pinned-history/manual-algo, 1=by-date/default-algo], primary[sort_order|-day_ord], secondary[0|1|sort_order], id_tiebreak)
+    # - archived_entries:    (-day_ord, sort_order, card_id)
+    # - unpublished_entries: (source[0=curated, 1=disabled-algo], sort_order, id_tiebreak)
     today_entries: list[tuple[tuple[int, int, int, int], ExploreCardOut]] = []
     history_entries: list[tuple[tuple[int, int, int, int], ExploreCardOut]] = []
     archived_entries: list[tuple[tuple[int, int, int], ExploreCardOut]] = []
@@ -464,6 +430,7 @@ def _assemble_explore_sections(
     for card in db_cards:
         if is_open_core and not is_explore_card_eligible_for_open_core(card, apps_by_id):
             continue
+        raw_card_app_ids = _parse_app_ids(card.app_ids_json)
         serialized = _serialize_card(
             card,
             apps_by_id,
@@ -474,7 +441,11 @@ def _assemble_explore_sections(
             is_open_core=is_open_core,
             user_country=user_country,
             os_family=os_family,
+            include_story_html=include_non_live,
         )
+        if not include_non_live and raw_card_app_ids and not serialized.apps:
+            # Hide curated cards whose explicitly linked apps are all unpublished/taken down.
+            continue
         if is_open_core and not serialized.apps:
             continue
         pub_ts = _as_utc(serialized.published_at) or now
@@ -517,6 +488,7 @@ def _assemble_explore_sections(
                                 is_open_core=True,
                                 user_country=user_country,
                                 os_family=os_family,
+                                lang=loc,
                             )
                         )
                 if not sanitized_apps or (ac.card_type == "two_column_pair" and len(sanitized_apps) < 2):
@@ -525,10 +497,12 @@ def _assemble_explore_sections(
                 allowed_slugs = {a.slug for a in sanitized_apps}
                 if action_target and action_target not in ("apps", "downloads") and action_target not in allowed_slugs:
                     action_target = sanitized_apps[0].slug
+                sanitized_action_label = _sanitize_open_core_action_label(ac.action_label, loc)
                 ac = ac.model_copy(
                     update={
                         "apps": sanitized_apps,
                         "app_ids": [a.id for a in sanitized_apps],
+                        "action_label": sanitized_action_label,
                         "action_target": action_target,
                     }
                 )
@@ -608,7 +582,7 @@ def _assemble_explore_sections(
 def get_explore_feed(
     request: Request,
     device: str = Query(default="phone", pattern="^(phone|tablet|pc_2in1)$"),
-    lang: str = Query(default="zh-Hans", max_length=24),
+    lang: str | None = Query(default=None, max_length=24),
     edition: str | None = Query(default=None, max_length=24),
     region: str | None = Query(default=None, max_length=8),
     os_family: str = Query(default="harmonyos", pattern="^(harmonyos|openharmony|oniro)$"),
@@ -616,10 +590,11 @@ def get_explore_feed(
 ) -> ExploreFeedResponse:
     is_open_core = resolve_request_edition(request, edition) == "open_core"
     user_country = resolve_country_code(request, explicit_region=region) if is_open_core else ""
+    loc = resolve_request_lang(request, lang)
     today_cards, history_cards, _, _, _ = _assemble_explore_sections(
         db,
         device=device,
-        lang=lang,
+        lang=loc,
         now_utc=utcnow(),
         include_non_live=False,
         include_algorithmic=True,
@@ -646,7 +621,7 @@ def get_explore_card_story(
     device: str = Query(default="phone", pattern="^(phone|tablet|pc_2in1)$"),
     theme: str = Query(default="light", pattern="^(light|dark)$"),
     mode: str = Query(default="native", pattern="^(native|web)$"),
-    lang: str = Query(default="zh-Hans", max_length=24),
+    lang: str | None = Query(default=None, max_length=24),
     slugs: str | None = Query(default=None, max_length=600),
     title: str | None = Query(default=None, max_length=160),
     edition: str | None = Query(default=None, max_length=24),
@@ -655,7 +630,7 @@ def get_explore_card_story(
     db: Session = Depends(get_db),
 ) -> ExploreCardStoryOut:
     """Return a rich editorial HTML story for an Explore card (DB card or algorithmic card)."""
-    loc = normalize_lang(lang)
+    loc = resolve_request_lang(request, lang)
     now_utc = utcnow()
     is_open_core = resolve_request_edition(request, edition) == "open_core"
     user_country = resolve_country_code(request, explicit_region=region) if is_open_core else ""
@@ -683,14 +658,18 @@ def get_explore_card_story(
     if card_id > 0:
         db_card = db.get(ExploreCard, card_id)
         if db_card is not None:
-            if is_open_core and (
-                not db_card.is_published
-                or not is_explore_card_eligible_for_open_core(db_card, apps_by_id)
-            ):
+            # Unconditionally refuse unpublished draft stories (A2-14).
+            if not db_card.is_published:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Explore story not found",
+                )
+            if is_open_core and not is_explore_card_eligible_for_open_core(db_card, apps_by_id):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Explore story not available in Open Core for this region",
                 )
+            raw_card_app_ids = _parse_app_ids(db_card.app_ids_json)
             target_card = _serialize_card(
                 db_card,
                 apps_by_id,
@@ -702,9 +681,19 @@ def get_explore_card_story(
                 user_country=user_country,
                 os_family=os_family,
             )
+            if raw_card_app_ids and not target_card.apps:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Explore story not found",
+                )
             custom_story_html = db_card.story_html
     else:
-        today_cards, history_cards, _, _, raw_algo_cards = _assemble_explore_sections(
+        # Honor admin-disabled algorithmic slots strictly: never fall back to raw_algo_cards
+        # or client-supplied slugs when the slot is explicitly disabled (A2-14).
+        algo_cfg = db.get(ExploreAlgoCardConfig, card_id)
+        if algo_cfg is not None and not algo_cfg.is_enabled:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Explore story not found")
+        today_cards, history_cards, _, _, _ = _assemble_explore_sections(
             db,
             device=device,
             lang=loc,
@@ -717,21 +706,24 @@ def get_explore_card_story(
             os_family=os_family,
         )
         target_card = next((c for c in (today_cards + history_cards) if c.id == card_id), None)
-        if target_card is None:
-            target_card = next((c for c in raw_algo_cards if c.id == card_id), None)
 
-    # Graceful fallback if algorithmic ID rotated or client passed slugs directly
-    if target_card is None and slugs:
+    # Graceful fallback ONLY for negative algorithmic card IDs when an algorithmic slot rotated;
+    # never synthesize a story for nonexistent positive curated IDs (prevents client title spoofing).
+    if target_card is None and card_id < 0 and slugs:
         slug_list = [s.strip() for s in slugs.split(",") if s.strip()]
         matched_apps = [apps_by_slug[s] for s in slug_list if s in apps_by_slug]
         if matched_apps and (not is_open_core or len(matched_apps) == len(slug_list)):
+            first_img_url = next(
+                (m.url for m in matched_apps[0].media_items if m.media_kind == "image"),
+                None,
+            )
             target_card = ExploreCardOut(
                 id=card_id,
                 card_type="hero_story" if len(matched_apps) == 1 else "app_list_shelf",
                 eyebrow="",
                 title=(title or matched_apps[0].name).strip(),
                 subtitle=matched_apps[0].subtitle or ui_t("qmart_story", loc),
-                cover_url=matched_apps[0].hero_cover_url or (matched_apps[0].media_items[0].url if matched_apps[0].media_items else matched_apps[0].icon_url),
+                cover_url=matched_apps[0].hero_cover_url or first_img_url or matched_apps[0].icon_url,
                 accent_color=matched_apps[0].theme_color or "#0A59F7",
                 target_devices=["phone", "tablet", "pc_2in1"],
                 app_ids=[a.id for a in matched_apps],
@@ -742,6 +734,7 @@ def get_explore_card_story(
                         is_open_core=is_open_core,
                         user_country=user_country,
                         os_family=os_family,
+                        lang=loc,
                     )
                     for a in matched_apps
                 ],
@@ -763,6 +756,15 @@ def get_explore_card_story(
     if is_open_core and not ordered_apps:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Explore story not found")
 
+    app_store_links: dict[int, tuple[str | None, str | None]] | None = None
+    strip_unsigned = False
+    if is_open_core:
+        app_store_links = {}
+        for app_item in ordered_apps:
+            _, vis_ag, vis_at = evaluate_open_core_app(app_item, user_country, os_family=os_family)
+            app_store_links[app_item.id] = (vis_ag, vis_at)
+        strip_unsigned = os_family.strip().lower() not in ("openharmony", "oniro")
+
     payload = build_explore_story_html(
         target_card,
         ordered_apps,
@@ -771,6 +773,8 @@ def get_explore_card_story(
         mode=mode,
         lang=loc,
         open_core=is_open_core,
+        app_store_links=app_store_links,
+        strip_unsigned_releases=strip_unsigned,
     )
     return ExploreCardStoryOut(**payload)
 
@@ -782,7 +786,7 @@ def get_explore_card_story_html(
     device: str = Query(default="phone", pattern="^(phone|tablet|pc_2in1)$"),
     theme: str = Query(default="light", pattern="^(light|dark)$"),
     mode: str = Query(default="native", pattern="^(native|web)$"),
-    lang: str = Query(default="zh-Hans", max_length=24),
+    lang: str | None = Query(default=None, max_length=24),
     slugs: str | None = Query(default=None, max_length=600),
     title: str | None = Query(default=None, max_length=160),
     edition: str | None = Query(default=None, max_length=24),
@@ -808,7 +812,15 @@ def get_explore_card_story_html(
     return HTMLResponse(
         content=story.story_html,
         media_type="text/html; charset=utf-8",
-        headers={"Cache-Control": "no-store"},
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": (
+                "default-src 'none'; img-src 'self' https:; "
+                "style-src 'self' 'unsafe-inline'; font-src 'self'; "
+                "base-uri 'none'; form-action 'none';"
+            ),
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -1029,6 +1041,7 @@ def admin_create_explore_card(
         title=payload.title.strip(),
         subtitle=payload.subtitle.strip(),
         cover_url=payload.cover_url.strip() if payload.cover_url else None,
+        video_url=payload.video_url.strip() if payload.video_url else None,
         accent_color=payload.accent_color.strip() or "#0A59F7",
         target_devices_csv=",".join(dict.fromkeys(payload.target_devices)),
         app_ids_json=json.dumps(payload.app_ids),
@@ -1082,7 +1095,9 @@ def admin_update_explore_card(
             cfg.has_custom_order = True
         if "feed_section" in data and data["feed_section"] is not None:
             cfg.feed_section = data["feed_section"]
-            cfg.is_enabled = True
+            # Honor explicit is_published=False even when feed_section is also supplied.
+            if "is_published" not in data or data["is_published"] is None:
+                cfg.is_enabled = True
         cfg.updated_at = now_utc
         record_staff_audit(
             db,
@@ -1129,6 +1144,7 @@ def admin_update_explore_card(
     if card is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="探索推荐卡片不存在")
 
+    old_cover_url = card.cover_url
     was_published = card.is_published
     _, prev_bucket, _ = _card_lifecycle(card, now_utc=now_utc)
 
@@ -1136,7 +1152,7 @@ def admin_update_explore_card(
         card.target_devices_csv = ",".join(dict.fromkeys(data["target_devices"]))
     if "app_ids" in data and data["app_ids"] is not None:
         card.app_ids_json = json.dumps(data["app_ids"])
-    for f in ("card_type", "eyebrow", "title", "subtitle", "cover_url", "accent_color", "action_label", "action_target", "story_html", "sort_order", "is_published"):
+    for f in ("card_type", "eyebrow", "title", "subtitle", "cover_url", "video_url", "accent_color", "action_label", "action_target", "story_html", "sort_order", "is_published"):
         if f in data:
             v = data[f]
             setattr(card, f, v.strip() if isinstance(v, str) else v)
@@ -1144,7 +1160,9 @@ def admin_update_explore_card(
     if "published_at" in data:
         card.published_at = _as_utc(data["published_at"])
     elif "feed_section" in data and data["feed_section"] is not None:
-        card.is_published = True
+        # Honor explicit is_published=False even when feed_section is also supplied.
+        if "is_published" not in data or data["is_published"] is None:
+            card.is_published = True
         if data["feed_section"] == "today":
             card.history_sort_order = None
             if prev_bucket != "today":
@@ -1174,6 +1192,8 @@ def admin_update_explore_card(
     )
     db.commit()
     db.refresh(card)
+    if old_cover_url and old_cover_url != card.cover_url:
+        _remove_explore_cover_file(old_cover_url, card.id)
 
     app_ids = _parse_app_ids(card.app_ids_json)
     apps = db.scalars(
@@ -1260,13 +1280,28 @@ async def admin_upload_explore_cover(
     if card is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="探索推荐卡片不存在")
 
-    raw = await file.read()
-    if len(raw) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="封面图不能超过 5 MB")
+    raw = await _read_upload_bounded(file, EXPLORE_COVER_MAX_BYTES, "封面图不能超过 5 MB")
     try:
         info = parse_image_bytes(raw)
     except MediaValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    img_safety = moderate_image_bytes(raw, filename=file.filename or "explore_cover.jpg", is_icon=False)
+    if not img_safety.allowed:
+        record_moderation_event(
+            db,
+            app_id=None,
+            app_slug=f"explore-card-{card.id}",
+            app_name=card.title,
+            github_repo=None,
+            verdict=img_safety,
+            trigger_source="explore_cover_upload",
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"探索封面图未通过图片安全审核：{img_safety.reason}",
+        )
 
     ext = MIME_TO_EXT[info.mime_type]
     rel_path = Path("explore") / str(card.id) / f"{uuid.uuid4().hex}{ext}"
@@ -1274,6 +1309,7 @@ async def admin_upload_explore_cover(
     abs_path.parent.mkdir(parents=True, exist_ok=True)
     abs_path.write_bytes(raw)
 
+    old_cover_url = card.cover_url
     card.cover_url = f"/media/{rel_path.as_posix()}"
     card.updated_at = utcnow()
     record_staff_audit(
@@ -1286,6 +1322,8 @@ async def admin_upload_explore_cover(
     )
     db.commit()
     db.refresh(card)
+    if old_cover_url and old_cover_url != card.cover_url:
+        _remove_explore_cover_file(old_cover_url, card.id)
     app_ids = _parse_app_ids(card.app_ids_json)
     apps = db.scalars(
         select(AppListing)
@@ -1305,6 +1343,7 @@ def admin_delete_explore_card(
     if card is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="探索推荐卡片不存在")
     title = card.title
+    old_cover_url = card.cover_url
     db.delete(card)
     record_staff_audit(
         db,
@@ -1315,3 +1354,4 @@ def admin_delete_explore_card(
         summary=f"删除探索卡片「{title}」",
     )
     db.commit()
+    _remove_explore_cover_file(old_cover_url, card_id)

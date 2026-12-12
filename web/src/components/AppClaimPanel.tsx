@@ -1,26 +1,45 @@
 "use client";
 
+/**
+ * AppClaimPanel — Developer Ownership Claim Drawer (Open Core).
+ *
+ * Lets original authors claim platform-curated catalog entries via GitHub repo
+ * challenge files, GitHub Release notes, GitHub Actions OIDC, DNS TXT records,
+ * signed-certificate SHA-256 verification, or manual ownership review.
+ */
+
 import React, { useEffect, useState } from "react";
-import { apiFetch, AppClaimItem, AppClaimStatus, ClaimMethod } from "@/lib/api";
+import Link from "next/link";
+import {
+  apiFetch,
+  AppClaimItem,
+  AppClaimStatus,
+  ClaimMethod,
+  safeGetItem,
+} from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
 import { AxIcon } from "./UiControls";
 
 const DEV_TOKEN_KEY = "qmart_dev_token";
+const ADMIN_TOKEN_KEY = "qmart_admin_token";
 
 export default function AppClaimPanel({
   appId,
   appSlug,
+  osFamily = "harmonyos",
   externalOpen,
   onOpenChange,
   onClaimed,
 }: {
   appId: number;
   appSlug: string;
+  osFamily?: "harmonyos" | "openharmony";
   externalOpen?: boolean;
   onOpenChange?: (v: boolean) => void;
   onClaimed?: () => void;
 }) {
   const { ct } = useConsoleI18n();
+  const osQs = osFamily === "openharmony" ? "?os_family=openharmony" : "";
 
   const methodMeta: Record<ClaimMethod, { title: string; desc: string; auto: boolean }> = {
     github_file: {
@@ -33,22 +52,35 @@ export default function AppClaimPanel({
       desc: ct("在仓库最近 3 个已发布 Release 正文中加入挑战码"),
       auto: true,
     },
+    github_oidc: {
+      title: ct("GitHub Actions OIDC 自动化验证（推荐 · 自动签发验证）"),
+      desc: ct("通过仓库 GitHub Actions 工作流签发 OIDC 令牌自动完成权属核验与发布同步"),
+      auto: true,
+    },
     dns_txt: {
       title: ct("域名 DNS TXT 解析验证（自动核验后管理员快审）"),
       desc: ct("在包名对应域名下添加 _qmart-claim TXT 记录"),
       auto: true,
     },
     hap_cert: {
-      title: ct("HAP 签名证书指纹核验（超级管理员终审）"),
-      desc: ct("适用于闭源应用，提交证书 SHA-256、公开主页链接及 AGC 开发者证明"),
+      title: ct("签名证书指纹核验（管理员终审）"),
+      desc: ct("提交已签名发布包证书 SHA-256 指纹与公开项目主页链接，由管理员核验权属"),
       auto: false,
     },
     manual: {
-      title: ct("人工权属申诉（超级管理员终审 · 支持官方邮箱二次确认）"),
+      title: ct("人工权属申诉（管理员终审 · 支持官方邮箱二次确认）"),
       desc: ct("提供官网、GitHub 或 AppGallery 开发者页等公开证明，审核人员可能向官方公示邮箱发确认信"),
       auto: false,
     },
   };
+
+  /** Guard against newly introduced server ClaimMethod values to prevent runtime crashes. */
+  const getMethodMeta = (m: string): { title: string; desc: string; auto: boolean } =>
+    (methodMeta as Record<string, { title: string; desc: string; auto: boolean }>)[m] ?? {
+      title: m,
+      desc: ct("请按页面指引提交权属证明"),
+      auto: false,
+    };
 
   const claimStatusLabel = (status: AppClaimItem["status"]): string => {
     if (status === "pending_proof") return ct("待提交证明");
@@ -78,10 +110,20 @@ export default function AppClaimPanel({
   const [msg, setMsg] = useState<{ type: "error" | "success"; text: string } | null>(null);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(DEV_TOKEN_KEY);
-    if (saved) setDevToken(saved);
-    apiFetch<AppClaimStatus>(`/api/v1/apps/${encodeURIComponent(appSlug)}/claim-status`)
+    let active = true;
+    // Reset claim state when switching between apps
+    setClaim(null);
+    setProofDetail("");
+    setProofUrl("");
+    setMsg(null);
+    setStatusInfo(null);
+
+    const saved = safeGetItem(DEV_TOKEN_KEY) || safeGetItem(ADMIN_TOKEN_KEY);
+    setDevToken(saved);
+
+    apiFetch<AppClaimStatus>(`/api/v1/apps/${encodeURIComponent(appSlug)}/claim-status${osQs}`)
       .then((res) => {
+        if (!active) return;
         setStatusInfo(res);
         if (res.supported_methods.length > 0) {
           setMethod(res.supported_methods[0]);
@@ -92,24 +134,28 @@ export default function AppClaimPanel({
     if (saved) {
       apiFetch<AppClaimItem[]>("/api/v1/developer/claims", {}, saved)
         .then((rows) => {
-          const active = rows.find(
+          if (!active) return;
+          const activeClaim = rows.find(
             (r) =>
               r.app_id === appId &&
               (r.status === "needs_more_info" || r.status === "pending_admin" || r.status === "pending_proof")
           );
-          if (active) {
-            setClaim(active);
-            setMethod(active.method);
-            setProofDetail(active.proof_detail || "");
-            setProofUrl(active.proof_url || "");
-            if (active.status === "needs_more_info") {
+          if (activeClaim) {
+            setClaim(activeClaim);
+            setMethod(activeClaim.method);
+            setProofDetail(activeClaim.proof_detail || "");
+            setProofUrl(activeClaim.proof_url || "");
+            if (activeClaim.status === "needs_more_info") {
               setInternalOpen(true);
             }
           }
         })
         .catch(() => undefined);
     }
-  }, [appId, appSlug]);
+    return () => {
+      active = false;
+    };
+  }, [appId, appSlug, osQs]);
 
   const handleStartClaim = async () => {
     if (!devToken) {
@@ -120,7 +166,7 @@ export default function AppClaimPanel({
     setMsg(null);
     try {
       const created = await apiFetch<AppClaimItem>(
-        `/api/v1/apps/${appId}/claims`,
+        `/api/v1/apps/${appId}/claims${osQs}`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -232,9 +278,9 @@ export default function AppClaimPanel({
               <span style={{ fontSize: 13, color: "var(--muted)" }}>
                 {ct("认领应用需先登录 Qmart 开发者账号（支持 Google 登录或邮箱注册）。登录返回后即可完成权属验证并提交审核。")}
               </span>
-              <a href="/developer" className="button button-primary" style={{ height: 34 }}>
+              <Link href="/developer" className="button button-primary" style={{ height: 34 }}>
                 {ct("前往开发者控制台登录")}
-              </a>
+              </Link>
             </div>
           ) : (
             <>
@@ -244,7 +290,7 @@ export default function AppClaimPanel({
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 8 }}>
                   {statusInfo.supported_methods.map((m) => {
-                    const meta = methodMeta[m];
+                    const meta = getMethodMeta(m);
                     const active = method === m;
                     return (
                       <button
@@ -270,6 +316,23 @@ export default function AppClaimPanel({
                     );
                   })}
                 </div>
+                {statusInfo.github_repo && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: "8px 10px",
+                      borderRadius: 8,
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border)",
+                      fontSize: 11.5,
+                      color: "var(--muted)",
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    <strong>GitHub Actions OIDC:</strong>{" "}
+                    {ct("开源维护者也可直接在仓库 GitHub Actions 工作流中请求 OIDC 令牌并调用 POST /api/v1/claims/oidc 零密钥自动认领并同步 AppGallery / AppTest 区域链接。")}
+                  </div>
+                )}
               </div>
 
               {!claim ? (
@@ -324,7 +387,7 @@ export default function AppClaimPanel({
                     {claim.verification_instructions}
                   </div>
 
-                  {!methodMeta[claim.method].auto && (
+                  {!getMethodMeta(claim.method).auto && (
                     <>
                       <div className="field" style={{ marginBottom: 0 }}>
                         <label>{ct("官方公开证明链接（官网 / GitHub 主页 / AppGallery 页面）")}</label>
@@ -362,7 +425,7 @@ export default function AppClaimPanel({
                         ? ct("已提交等待审核")
                         : claim.status === "needs_more_info"
                         ? ct("重新提交补充材料")
-                        : methodMeta[claim.method].auto
+                        : getMethodMeta(claim.method).auto
                         ? ct("我已添加，核验并提交审核")
                         : ct("提交权属证明待审核")}
                     </button>

@@ -43,20 +43,26 @@ export default function StoreBannersPanel({
   const [sortOrder, setSortOrder] = useState(10);
   const [isPublished, setIsPublished] = useState(true);
 
-  const loadBanners = async () => {
+  const loadBanners = async (isCancelled?: () => boolean) => {
     setLoading(true);
     try {
       const list = await apiFetch<StoreBannerItem[]>("/api/v1/admin/banners", {}, token);
+      if (isCancelled?.()) return;
       setBanners(list);
     } catch (err) {
+      if (isCancelled?.()) return;
       setMsg({ type: "error", text: err instanceof Error ? err.message : ct("加载推荐横幅失败") });
     } finally {
-      setLoading(false);
+      if (!isCancelled?.()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadBanners();
+    let cancelled = false;
+    loadBanners(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -96,6 +102,7 @@ export default function StoreBannersPanel({
     setBusy(true);
     setMsg(null);
     try {
+      const parsedSort = Number(sortOrder);
       const payload = {
         scope,
         category: scope === "category_top" ? category : null,
@@ -104,7 +111,7 @@ export default function StoreBannersPanel({
         subtitle: subtitle.trim(),
         accent_color: accentColor,
         app_id: appId ? Number(appId) : null,
-        sort_order: Number(sortOrder) || 100,
+        sort_order: Number.isFinite(parsedSort) && parsedSort >= 0 ? Math.min(9999, Math.round(parsedSort)) : 100,
         is_published: isPublished,
       };
       if (editingId) {
@@ -133,6 +140,7 @@ export default function StoreBannersPanel({
 
   const handleTogglePublish = async (b: StoreBannerItem) => {
     setBusy(true);
+    setMsg(null);
     try {
       await apiFetch(
         `/api/v1/admin/banners/${b.id}`,
@@ -140,6 +148,8 @@ export default function StoreBannersPanel({
         token
       );
       await loadBanners();
+    } catch (err) {
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("更新展示状态失败") });
     } finally {
       setBusy(false);
     }
@@ -148,10 +158,14 @@ export default function StoreBannersPanel({
   const handleDelete = async (b: StoreBannerItem) => {
     if (!window.confirm(ct("确认删除重磅推荐「{title}」吗？", { title: b.title }))) return;
     setBusy(true);
+    setMsg(null);
     try {
       await apiFetch(`/api/v1/admin/banners/${b.id}`, { method: "DELETE" }, token);
+      if (editingId === b.id) resetForm();
       await loadBanners();
       setMsg({ type: "success", text: ct("已删除横幅「{title}」。", { title: b.title }) });
+    } catch (err) {
+      setMsg({ type: "error", text: err instanceof Error ? err.message : ct("删除横幅失败") });
     } finally {
       setBusy(false);
     }

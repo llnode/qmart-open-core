@@ -1,7 +1,21 @@
 "use client";
 
+/**
+ * Qmart Open Core — Staff App Metadata & Artwork Editor (`AdminAppEditPanel`).
+ *
+ * RBAC & Compliance Invariants:
+ * - Both super admins and Community Volunteers can edit catalog text, icons, hero covers,
+ *   device form factors, and regional Huawei AppGallery / AppTest availability without ever
+ *   altering developer ownership or claim state.
+ * - Matches server RBAC (`_ADMIN_ONLY_APP_FIELDS`): `github_repo` is read-only for volunteers
+ *   editing another user's app and is ONLY included in `PATCH /api/v1/admin/apps/{id}` when
+ *   actually changed; admin-only trust/metric fields (`auto_publish_github`, `github_stars`,
+ *   `github_forks`) are never sent by non-admins so volunteers never trigger HTTP 403.
+ * - Validates regional availability tokens before submission so typos are never promoted to `GLOBAL`.
+ */
+
 import React, { useState } from "react";
-import { apiFetch, AppDetail, DeviceType, mediaUrl } from "@/lib/api";
+import { apiFetch, AppDetail, DeviceType, mediaUrl, parseAndValidateRegions } from "@/lib/api";
 import { useConsoleI18n } from "@/lib/consoleI18n";
 import { OFFICIAL_CATEGORIES } from "./StoreShell";
 import { AxIcon } from "./UiControls";
@@ -14,16 +28,23 @@ export default function AdminAppEditPanel({
   onSaved,
   onClose,
   standalone = false,
+  isAdmin = false,
+  currentUserId,
 }: {
   token: string;
   app: AppDetail;
   onSaved: (updated: AppDetail) => void;
   onClose?: () => void;
   standalone?: boolean;
+  isAdmin?: boolean;
+  currentUserId?: number;
 }) {
   const { ct, tCategory, tDevice } = useConsoleI18n();
   const isDeveloperOwned = Boolean(app.is_claimed || (!app.is_curated && app.owner_role === "developer"));
+  const isOwnApp = Boolean(currentUserId != null && app.developer_id === currentUserId);
+  const canEditGitHubRepo = Boolean(isAdmin || isOwnApp);
   const initialDeveloperOverride = (app.developer_name_override || "").trim();
+  const initialGithubRepo = (app.github_repo || "").trim();
   const ownerDisplayLabel = app.owner_display_name || app.developer_name;
   const [name, setName] = useState(app.name);
   const [subtitle, setSubtitle] = useState(app.subtitle || "");
@@ -125,33 +146,44 @@ export default function AdminAppEditPanel({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setErrorText(null);
     setInfoText(null);
+    const agCheck = parseAndValidateRegions(appgalleryRegions);
+    const atCheck = parseAndValidateRegions(apptestRegions);
+    const invalidTokens = Array.from(new Set([...agCheck.invalid, ...atCheck.invalid]));
+    if (invalidTokens.length > 0) {
+      setErrorText(
+        ct("区域代码无效：{tokens}（仅支持 GLOBAL / ALL / OVERSEAS 或 2 位 ISO 国家码，不含 XX/T1）", {
+          tokens: invalidTokens.join(", "),
+        })
+      );
+      return;
+    }
+    setBusy(true);
     try {
+      const parsedRank = Number(featuredRank);
       const payloadBody: Record<string, unknown> = {
         name: name.trim(),
         subtitle: subtitle.trim(),
         description: description.trim(),
         category,
         supported_devices: devices,
-        github_repo: githubRepo.trim() || null,
         icon_url: iconUrl.trim() || null,
         hero_cover_url: heroCoverUrl.trim() || null,
         appgallery_url: appgalleryUrl.trim() || null,
         apptest_url: apptestUrl.trim() || null,
-        appgallery_regions: appgalleryRegions
-          .split(/[,\s;]+/)
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean),
-        apptest_regions: apptestRegions
-          .split(/[,\s;]+/)
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean),
+        appgallery_regions: agCheck.regions,
+        apptest_regions: atCheck.regions,
         is_featured: isFeatured,
-        featured_rank: Number(featuredRank) || 100,
+        featured_rank: Number.isFinite(parsedRank) && parsedRank >= 1 ? Math.min(9999, Math.round(parsedRank)) : 100,
         status,
       };
+      // Only include `github_repo` when actually changed and permitted by RBAC so volunteers
+      // editing metadata on another developer's app never trigger HTTP 403.
+      const trimmedRepo = githubRepo.trim();
+      if (canEditGitHubRepo && trimmedRepo !== initialGithubRepo) {
+        payloadBody.github_repo = trimmedRepo || null;
+      }
       // Only send developer_name_override for unclaimed platform-curated apps when explicitly modified
       if (!isDeveloperOwned && developerNameOverride.trim() !== initialDeveloperOverride) {
         payloadBody.developer_name_override = developerNameOverride.trim();
@@ -243,7 +275,7 @@ export default function AdminAppEditPanel({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "minmax(200px, 260px) minmax(280px, 1fr)",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))",
           gap: 14,
           padding: 12,
           borderRadius: 10,
@@ -389,7 +421,7 @@ export default function AdminAppEditPanel({
 
       <div className="field" style={{ marginBottom: 0 }}>
         <label>{ct("一句话功能简介（简洁说明应用做什么）")}</label>
-        <input className="input" value={subtitle} onChange={(e) => setSubtitle(e.target.value)} maxLength={240} />
+        <input className="input" value={subtitle} onChange={(e) => setSubtitle(e.target.value)} maxLength={200} />
       </div>
 
       <div className="field" style={{ marginBottom: 0 }}>
@@ -404,8 +436,19 @@ export default function AdminAppEditPanel({
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
         <div className="field" style={{ marginBottom: 0 }}>
-          <label>{ct("GitHub 仓库 (owner/repo)")}</label>
-          <input className="input" value={githubRepo} onChange={(e) => setGithubRepo(e.target.value)} placeholder="owner/repo" />
+          <label>
+            {canEditGitHubRepo
+              ? ct("GitHub 仓库 (owner/repo)")
+              : ct("GitHub 仓库（仅管理员或原作者可修改）")}
+          </label>
+          <input
+            className="input"
+            value={githubRepo}
+            onChange={(e) => setGithubRepo(e.target.value)}
+            placeholder="owner/repo"
+            disabled={!canEditGitHubRepo}
+            readOnly={!canEditGitHubRepo}
+          />
         </div>
         <div className="field" style={{ marginBottom: 0 }}>
           <label>{ct("图标 URL")}</label>
@@ -430,21 +473,21 @@ export default function AdminAppEditPanel({
           />
         </div>
         <div className="field" style={{ marginBottom: 0 }}>
-          <label>AppGallery 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）</label>
+          <label>{ct("AppGallery 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
           <input
             className="input"
             value={appgalleryRegions}
             onChange={(e) => setAppgalleryRegions(e.target.value)}
-            placeholder="GLOBAL 或 CN 或 CN,HK,SG 或 OVERSEAS"
+            placeholder={ct("GLOBAL 或 CN 或 CN,HK,SG 或 OVERSEAS")}
           />
         </div>
         <div className="field" style={{ marginBottom: 0 }}>
-          <label>AppTest 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）</label>
+          <label>{ct("AppTest 可用区域（留空=全球，支持 CN / OVERSEAS / ISO 国家码）")}</label>
           <input
             className="input"
             value={apptestRegions}
             onChange={(e) => setApptestRegions(e.target.value)}
-            placeholder="GLOBAL 或 CN 或 OVERSEAS"
+            placeholder={ct("GLOBAL 或 CN 或 OVERSEAS")}
           />
         </div>
         <div className="field" style={{ marginBottom: 0 }}>
@@ -452,6 +495,8 @@ export default function AdminAppEditPanel({
           <input
             className="input"
             type="number"
+            min={1}
+            max={9999}
             value={featuredRank}
             onChange={(e) => setFeaturedRank(Number(e.target.value))}
           />

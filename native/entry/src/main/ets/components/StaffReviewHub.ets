@@ -1,8 +1,20 @@
+/**
+ * Qmart Open Core — Volunteer & Admin Review Hub.
+ *
+ * Aggregates all community moderation queues in one tabbed workspace:
+ *   1. Pending app listings (`apps`)
+ *   2. Developer ownership claims (`claims`), enforcing server `requires_admin_only` rules
+ *   3. DMCA / IP takedown notices (`takedowns`)
+ *   4. Automated safety & anti-poisoning moderation alerts (`moderation`)
+ *   5. Flagged user reviews (`reviews`)
+ *   6. Immutable moderation audit history (`history`)
+ */
 import { promptAction } from '@kit.ArkUI';
 import {
   formatQmartDateTime,
   QmartAdminClaimItem,
   QmartAdminFlaggedReviewItem,
+  QmartAdminTakedownItem,
   QmartApi,
   QmartAppSummary,
   QmartModerationEventItem,
@@ -11,14 +23,16 @@ import {
 } from '../data/QmartApi';
 import { I18n } from '../data/I18n';
 import { QmartI18n } from '../data/QmartI18n';
+import { errorText } from '../jobs/ErrorText';
 import { QmartAppIcon } from './ExploreComponents';
 import { QmartGlassButton } from './QmartGlassButton';
 
 @Component
 export struct StaffReviewHub {
   @StorageProp('darkMode') darkMode: boolean = false;
-  @StorageProp('accentColor') accentColor: string = '#0A59F7';
+  @StorageProp('qmartAccent') accentColor: string = '#0A59F7';
   @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @StorageProp('appLanguage') appLanguage: string = 'zh';
 
   @Prop @Watch('onRefreshTriggerChanged') refreshTrigger: number = 0;
   onOpenAppDetail: (slug: string) => void = () => {};
@@ -28,7 +42,7 @@ export struct StaffReviewHub {
     this.loadAllQueues();
   }
 
-  @State activeQueue: string = 'apps'; // 'apps' | 'claims' | 'moderation' | 'reviews' | 'history'
+  @State activeQueue: string = 'apps'; // 'apps' | 'claims' | 'takedowns' | 'moderation' | 'reviews' | 'history'
   @State loading: boolean = false;
   @State busyId: string = '';
   @State feedbackText: string = '';
@@ -39,18 +53,28 @@ export struct StaffReviewHub {
     pending_claims_count: 0,
     pending_moderation_count: 0,
     pending_reviews_count: 0,
+    pending_takedowns_count: 0,
     total_pending_count: 0
   };
   @State pendingApps: QmartAppSummary[] = [];
   @State pendingClaims: QmartAdminClaimItem[] = [];
+  @State pendingTakedowns: QmartAdminTakedownItem[] = [];
   @State moderationEvents: QmartModerationEventItem[] = [];
   @State flaggedReviews: QmartAdminFlaggedReviewItem[] = [];
   @State historyItems: QmartReviewHistoryItem[] = [];
 
   @State noteDrafts: Record<string, string> = {};
+  private loadToken: number = 0;
+  private disposed: boolean = false;
 
   aboutToAppear(): void {
+    this.disposed = false;
     this.loadAllQueues();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.loadToken += 1;
   }
 
   private getNote(key: string): string {
@@ -69,6 +93,9 @@ export struct StaffReviewHub {
   }
 
   private notify(msg: string, isErr: boolean = false): void {
+    if (this.disposed) {
+      return;
+    }
     this.feedbackText = msg;
     this.feedbackError = isErr;
     if (!isErr && msg.length > 0) {
@@ -81,153 +108,306 @@ export struct StaffReviewHub {
   }
 
   async loadAllQueues(): Promise<void> {
-    if (this.loading) {
-      return;
-    }
+    const token = ++this.loadToken;
+    const targetQueue = this.activeQueue;
     this.loading = true;
     try {
       const sum = await QmartApi.getStaffQueuesSummary();
+      if (this.disposed || token !== this.loadToken) {
+        return;
+      }
       this.summary = sum;
-      await this.loadActiveQueueData();
+      await this.loadActiveQueueData(targetQueue, token);
     } catch (err) {
-      this.notify(String(err), true);
+      if (!this.disposed && token === this.loadToken) {
+        this.notify(errorText(err), true);
+      }
     } finally {
-      this.loading = false;
+      if (!this.disposed && token === this.loadToken) {
+        this.loading = false;
+      }
     }
   }
 
-  private async loadActiveQueueData(): Promise<void> {
-    if (this.activeQueue === 'apps') {
-      this.pendingApps = await QmartApi.listAdminApps('pending_review');
-    } else if (this.activeQueue === 'claims') {
+  private async loadActiveQueueData(targetQueue: string, token: number): Promise<void> {
+    if (targetQueue === 'apps') {
+      const rows = await QmartApi.listAdminApps('pending_review');
+      if (!this.disposed && token === this.loadToken && this.activeQueue === targetQueue) {
+        this.pendingApps = rows;
+      }
+    } else if (targetQueue === 'claims') {
       const allClaims = await QmartApi.listAdminClaims();
-      this.pendingClaims = allClaims.filter((c: QmartAdminClaimItem) =>
-        c.status === 'pending_admin' || c.status === 'pending_proof'
-      );
-    } else if (this.activeQueue === 'moderation') {
-      this.moderationEvents = await QmartApi.listModerationEvents(true);
-    } else if (this.activeQueue === 'reviews') {
-      this.flaggedReviews = await QmartApi.listFlaggedReviews(true);
-    } else if (this.activeQueue === 'history') {
+      if (!this.disposed && token === this.loadToken && this.activeQueue === targetQueue) {
+        this.pendingClaims = allClaims.filter((c: QmartAdminClaimItem) =>
+          c.status === 'pending_admin' || c.status === 'needs_more_info' || c.status === 'pending_proof'
+        );
+      }
+    } else if (targetQueue === 'takedowns') {
+      const allRows = await QmartApi.listAdminTakedowns();
+      if (!this.disposed && token === this.loadToken && this.activeQueue === targetQueue) {
+        this.pendingTakedowns = allRows.filter((td: QmartAdminTakedownItem) =>
+          td.status === 'submitted' || td.status === 'under_review' || td.status === 'counter_notice'
+        );
+      }
+    } else if (targetQueue === 'moderation') {
+      const rows = await QmartApi.listModerationEvents(true);
+      if (!this.disposed && token === this.loadToken && this.activeQueue === targetQueue) {
+        this.moderationEvents = rows;
+      }
+    } else if (targetQueue === 'reviews') {
+      const rows = await QmartApi.listFlaggedReviews(true);
+      if (!this.disposed && token === this.loadToken && this.activeQueue === targetQueue) {
+        this.flaggedReviews = rows;
+      }
+    } else if (targetQueue === 'history') {
       const hist = await QmartApi.getReviewHistory('all');
-      this.historyItems = hist.items;
+      if (!this.disposed && token === this.loadToken && this.activeQueue === targetQueue) {
+        this.historyItems = hist.items;
+      }
     }
   }
 
   private async switchQueue(queueKey: string): Promise<void> {
     this.activeQueue = queueKey;
     this.feedbackText = '';
+    const token = ++this.loadToken;
     this.loading = true;
     try {
-      await this.loadActiveQueueData();
+      await this.loadActiveQueueData(queueKey, token);
     } catch (err) {
-      this.notify(String(err), true);
+      if (!this.disposed && token === this.loadToken) {
+        this.notify(errorText(err), true);
+      }
     } finally {
-      this.loading = false;
+      if (!this.disposed && token === this.loadToken) {
+        this.loading = false;
+      }
     }
   }
 
   private async handleApproveApp(app: QmartAppSummary): Promise<void> {
-    const key = `app_${app.id}`;
-    this.busyId = key;
+    const noteKey = `app_${app.id}`;
+    this.busyId = `app_approve_${app.id}`;
     try {
-      await QmartApi.publishAppAsStaff(app.id, this.getNote(key));
+      await QmartApi.publishAppAsStaff(app.id, this.getNote(noteKey));
+      if (this.disposed) {
+        return;
+      }
       this.notify(`${I18n.t('已审核通过并上架')}「${app.name}」`);
       await this.loadAllQueues();
     } catch (err) {
-      this.notify(String(err), true);
+      if (this.disposed) {
+        return;
+      }
+      this.notify(errorText(err), true);
     } finally {
+      if (this.disposed) {
+        return;
+      }
       this.busyId = '';
     }
   }
 
   private async handleRejectApp(app: QmartAppSummary): Promise<void> {
-    const key = `app_${app.id}`;
-    const note = this.getNote(key).trim();
+    const noteKey = `app_${app.id}`;
+    const note = this.getNote(noteKey).trim();
     if (note.length < 2) {
       this.notify(I18n.t('请先填写至少 2 个字的拒绝原因'), true);
       return;
     }
-    this.busyId = key;
+    this.busyId = `app_reject_${app.id}`;
     try {
       await QmartApi.rejectAppAsStaff(app.id, note);
+      if (this.disposed) {
+        return;
+      }
       this.notify(`${I18n.t('已拒绝应用')}「${app.name}」`);
       await this.loadAllQueues();
     } catch (err) {
-      this.notify(String(err), true);
+      if (this.disposed) {
+        return;
+      }
+      this.notify(errorText(err), true);
     } finally {
+      if (this.disposed) {
+        return;
+      }
       this.busyId = '';
     }
   }
 
   private async handleApproveClaim(claim: QmartAdminClaimItem): Promise<void> {
-    const key = `claim_${claim.id}`;
-    this.busyId = key;
+    if (claim.requires_admin_only === true && !QmartApi.isAdminUser()) {
+      this.notify(I18n.t('仅管理员可批准此认领申请'), true);
+      return;
+    }
+    const noteKey = `claim_${claim.id}`;
+    this.busyId = `claim_approve_${claim.id}`;
     try {
-      await QmartApi.approveClaimAsStaff(claim.id, this.getNote(key));
+      await QmartApi.approveClaimAsStaff(claim.id, this.getNote(noteKey));
+      if (this.disposed) {
+        return;
+      }
       this.notify(`${I18n.t('已批准认领')}「${claim.app_name}」`);
       await this.loadAllQueues();
     } catch (err) {
-      this.notify(String(err), true);
+      if (this.disposed) {
+        return;
+      }
+      this.notify(errorText(err), true);
     } finally {
+      if (this.disposed) {
+        return;
+      }
       this.busyId = '';
     }
   }
 
   private async handleRejectClaim(claim: QmartAdminClaimItem): Promise<void> {
-    const key = `claim_${claim.id}`;
-    const note = this.getNote(key).trim();
-    this.busyId = key;
+    const noteKey = `claim_${claim.id}`;
+    const note = this.getNote(noteKey).trim();
+    this.busyId = `claim_reject_${claim.id}`;
     try {
       await QmartApi.rejectClaimAsStaff(claim.id, note || I18n.t('认领凭证核验未通过'));
+      if (this.disposed) {
+        return;
+      }
       this.notify(`${I18n.t('已驳回认领申请')}「${claim.app_name}」`);
       await this.loadAllQueues();
     } catch (err) {
-      this.notify(String(err), true);
+      if (this.disposed) {
+        return;
+      }
+      this.notify(errorText(err), true);
     } finally {
+      if (this.disposed) {
+        return;
+      }
+      this.busyId = '';
+    }
+  }
+
+  private async handleResolveTakedown(
+    td: QmartAdminTakedownItem,
+    decision: 'under_review' | 'taken_down' | 'rejected'
+  ): Promise<void> {
+    const noteKey = `td_${td.id}`;
+    const note = this.getNote(noteKey).trim();
+    if (decision !== 'under_review' && note.length < 2) {
+      this.notify(I18n.t('请先填写至少 2 个字的处理说明'), true);
+      return;
+    }
+    this.busyId = decision === 'under_review'
+      ? `td_review_${td.id}`
+      : (decision === 'taken_down' ? `td_down_${td.id}` : `td_rej_${td.id}`);
+    try {
+      await QmartApi.resolveTakedownAsStaff(
+        td.id,
+        decision,
+        note || I18n.t('已受理并进入核查')
+      );
+      if (this.disposed) {
+        return;
+      }
+      if (decision === 'taken_down') {
+        this.notify(`${I18n.t('已按投诉下架应用')} (${td.reference_id})`);
+      } else if (decision === 'rejected') {
+        this.notify(`${I18n.t('已驳回该版权投诉')} (${td.reference_id})`);
+      } else {
+        this.notify(`${I18n.t('已标记为核查中')} (${td.reference_id})`);
+      }
+      await this.loadAllQueues();
+    } catch (err) {
+      if (this.disposed) {
+        return;
+      }
+      this.notify(errorText(err), true);
+    } finally {
+      if (this.disposed) {
+        return;
+      }
       this.busyId = '';
     }
   }
 
   private async handleResolveModeration(ev: QmartModerationEventItem, alsoUnpublish: boolean): Promise<void> {
-    const key = `mod_${ev.id}`;
-    const note = this.getNote(key).trim();
-    this.busyId = key;
+    const noteKey = `mod_${ev.id}`;
+    const note = this.getNote(noteKey).trim();
+    this.busyId = alsoUnpublish ? `mod_unpub_${ev.id}` : `mod_resolve_${ev.id}`;
     try {
       if (alsoUnpublish && ev.app_id) {
         await QmartApi.unpublishAppAsStaff(ev.app_id, note || ev.reason);
+        if (this.disposed) {
+          return;
+        }
       }
       await QmartApi.resolveModerationEvent(
         ev.id,
         note || (alsoUnpublish ? I18n.t('已下架并闭环处理') : I18n.t('人工复核确认安全'))
       );
+      if (this.disposed) {
+        return;
+      }
       this.notify(alsoUnpublish ? I18n.t('已下架应用并关闭安全告警') : I18n.t('安全告警已标记复核'));
       await this.loadAllQueues();
     } catch (err) {
-      this.notify(String(err), true);
+      if (this.disposed) {
+        return;
+      }
+      this.notify(errorText(err), true);
     } finally {
+      if (this.disposed) {
+        return;
+      }
       this.busyId = '';
     }
   }
 
   private async handleModerateReview(rev: QmartAdminFlaggedReviewItem, hide: boolean): Promise<void> {
-    const key = `rev_${rev.id}`;
-    const note = this.getNote(key).trim();
-    this.busyId = key;
+    const noteKey = `rev_${rev.id}`;
+    const note = this.getNote(noteKey).trim();
+    this.busyId = hide ? `rev_hide_${rev.id}` : `rev_approve_${rev.id}`;
     try {
       if (hide) {
         await QmartApi.hideFlaggedReview(rev.id, note);
+        if (this.disposed) {
+          return;
+        }
         this.notify(I18n.t('已隐藏该异常评论并重算评分'));
       } else {
         await QmartApi.approveFlaggedReview(rev.id, note);
+        if (this.disposed) {
+          return;
+        }
         this.notify(I18n.t('已通过评论并清除异常标记'));
       }
       await this.loadAllQueues();
     } catch (err) {
-      this.notify(String(err), true);
+      if (this.disposed) {
+        return;
+      }
+      this.notify(errorText(err), true);
     } finally {
+      if (this.disposed) {
+        return;
+      }
       this.busyId = '';
     }
+  }
+
+  private hasOfficialConfirmPill(claim: QmartAdminClaimItem): boolean {
+    const status = (claim.official_confirm_status ?? '').trim();
+    return status.length > 0 && status !== 'not_sent' && status !== 'not_required';
+  }
+
+  private takedownStatusLabel(status: string): string {
+    if (status === 'under_review') {
+      return I18n.t('核查中');
+    }
+    if (status === 'counter_notice') {
+      return I18n.t('收到反通知');
+    }
+    return I18n.t('待受理');
   }
 
   private claimMethodLabel(method: string): string {
@@ -241,7 +421,7 @@ export struct StaffReviewHub {
       return 'DNS TXT';
     }
     if (method === 'hap_cert') {
-      return I18n.t('证书签验');
+      return I18n.t('应用核验');
     }
     return I18n.t('人工核验');
   }
@@ -327,6 +507,7 @@ export struct StaffReviewHub {
           Row({ space: 8 }) {
             this.QueueChip('apps', I18n.t('上架审核'), this.summary.pending_apps_count)
             this.QueueChip('claims', I18n.t('应用认领'), this.summary.pending_claims_count)
+            this.QueueChip('takedowns', I18n.t('版权投诉'), this.summary.pending_takedowns_count ?? 0)
             this.QueueChip('moderation', I18n.t('安全告警'), this.summary.pending_moderation_count)
             this.QueueChip('reviews', I18n.t('异常评论'), this.summary.pending_reviews_count)
             this.QueueChip('history', I18n.t('审核历史'), 0)
@@ -445,7 +626,7 @@ export struct StaffReviewHub {
                     buttonHeight: 36,
                     fontSize: 13,
                     customTint: '#0F9D58',
-                    busy: this.busyId === `app_${app.id}`,
+                    busy: this.busyId === `app_approve_${app.id}`,
                     enabledState: this.busyId.length === 0,
                     onTap: () => this.handleApproveApp(app)
                   })
@@ -459,6 +640,7 @@ export struct StaffReviewHub {
                     buttonHeight: 36,
                     fontSize: 13,
                     customTint: '#DC2626',
+                    busy: this.busyId === `app_reject_${app.id}`,
                     enabledState: this.busyId.length === 0,
                     onTap: () => this.handleRejectApp(app)
                   })
@@ -496,19 +678,54 @@ export struct StaffReviewHub {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
                   .layoutWeight(1)
-                Text(claim.status === 'pending_admin' ? I18n.t('待人工终审') : I18n.t('待提交验证'))
+                Text(
+                  claim.status === 'pending_admin'
+                    ? I18n.t('待人工终审')
+                    : (claim.status === 'needs_more_info' ? I18n.t('待补充资料') : I18n.t('待提交验证'))
+                )
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(claim.status === 'pending_admin' ? '#D97706' : '#0A59F7')
+                  .fontColor(claim.status === 'pending_admin' ? '#D97706' : (claim.status === 'needs_more_info' ? '#7C3AED' : this.accentColor))
                   .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                   .backgroundColor(
                     claim.status === 'pending_admin'
                       ? (this.darkMode ? '#3B2809' : '#FEF3C7')
-                      : (this.darkMode ? '#172554' : '#EAF2FF')
+                      : (claim.status === 'needs_more_info'
+                        ? (this.darkMode ? '#2E1A47' : '#F3E8FF')
+                        : (this.darkMode ? '#172554' : '#EAF2FF'))
                   )
                   .borderRadius(8)
               }
               .width('100%')
+
+              if (claim.requires_admin_only === true || claim.auto_verified === true || this.hasOfficialConfirmPill(claim)) {
+                Row({ space: 6 }) {
+                  if (claim.requires_admin_only === true) {
+                    Text(I18n.t('仅管理员终审'))
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#DC2626')
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .backgroundColor(this.darkMode ? '#3B1818' : '#FEF2F2')
+                      .borderRadius(7)
+                  }
+                  if (claim.auto_verified === true) {
+                    Text(I18n.t('已自动核验'))
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#0F9D58')
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .backgroundColor(this.darkMode ? '#0F2E1E' : '#ECFDF5')
+                      .borderRadius(7)
+                  }
+                  if (this.hasOfficialConfirmPill(claim)) {
+                    Text(`${I18n.t('官方确认')}：${claim.official_confirm_status}`)
+                      .fontSize(10.5)
+                      .fontColor(this.darkMode ? '#9CA3AF' : '#475569')
+                  }
+                }
+                .width('100%')
+              }
 
               Text(`${I18n.t('认领人')}：${claim.claimant_name} (${claim.claimant_email})`)
                 .fontSize(12.5)
@@ -520,14 +737,27 @@ export struct StaffReviewHub {
                 .fontColor(this.darkMode ? '#9CA3AF' : '#64748B')
                 .width('100%')
 
-              if (claim.proof_detail.length > 0) {
-                Text(`${I18n.t('证明材料')}：${claim.proof_detail}`)
-                  .fontSize(12)
-                  .fontColor(this.darkMode ? '#E5E7EB' : '#1E293B')
-                  .padding(10)
-                  .width('100%')
-                  .backgroundColor(this.darkMode ? '#26272C' : '#F8FAFC')
-                  .borderRadius(10)
+              if (claim.proof_detail.length > 0 || (claim.proof_url && claim.proof_url.length > 0)) {
+                Column({ space: 4 }) {
+                  if (claim.proof_detail.length > 0) {
+                    Text(`${I18n.t('证明材料')}：${claim.proof_detail}`)
+                      .fontSize(12)
+                      .fontColor(this.darkMode ? '#E5E7EB' : '#1E293B')
+                      .width('100%')
+                  }
+                  if (claim.proof_url && claim.proof_url.length > 0) {
+                    Text(`${I18n.t('凭证链接')}：${claim.proof_url}`)
+                      .fontSize(11.5)
+                      .fontColor(this.accentColor)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                }
+                .padding(10)
+                .width('100%')
+                .backgroundColor(this.darkMode ? '#26272C' : '#F8FAFC')
+                .borderRadius(10)
               }
 
               TextInput({
@@ -542,20 +772,29 @@ export struct StaffReviewHub {
                 .padding({ left: 12, right: 12 })
                 .onChange((val: string) => this.setNote(`claim_${claim.id}`, val))
 
+              if (claim.status === 'pending_admin' && claim.requires_admin_only === true && !QmartApi.isAdminUser()) {
+                Text(I18n.t('此认领申请涉及敏感权属变更，仅管理员账号可执行批准操作'))
+                  .fontSize(11.5)
+                  .fontColor('#D97706')
+                  .width('100%')
+              }
+
               Row({ space: 8 }) {
-                Row() {
-                  QmartGlassButton({
-                    label: I18n.t('批准认领'),
-                    filled: true,
-                    fillWidth: true,
-                    buttonHeight: 36,
-                    fontSize: 13,
-                    customTint: '#0F9D58',
-                    busy: this.busyId === `claim_${claim.id}`,
-                    enabledState: this.busyId.length === 0,
-                    onTap: () => this.handleApproveClaim(claim)
-                  })
-                }.layoutWeight(1)
+                if (claim.status === 'pending_admin' && !(claim.requires_admin_only === true && !QmartApi.isAdminUser())) {
+                  Row() {
+                    QmartGlassButton({
+                      label: I18n.t('批准认领'),
+                      filled: true,
+                      fillWidth: true,
+                      buttonHeight: 36,
+                      fontSize: 13,
+                      customTint: '#0F9D58',
+                      busy: this.busyId === `claim_approve_${claim.id}`,
+                      enabledState: this.busyId.length === 0,
+                      onTap: () => this.handleApproveClaim(claim)
+                    })
+                  }.layoutWeight(1)
+                }
 
                 Row() {
                   QmartGlassButton({
@@ -565,6 +804,7 @@ export struct StaffReviewHub {
                     buttonHeight: 36,
                     fontSize: 13,
                     customTint: '#DC2626',
+                    busy: this.busyId === `claim_reject_${claim.id}`,
                     enabledState: this.busyId.length === 0,
                     onTap: () => this.handleRejectClaim(claim)
                   })
@@ -590,6 +830,163 @@ export struct StaffReviewHub {
             .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
             .borderRadius(18)
           }, (claim: QmartAdminClaimItem) => `claim-${claim.id}-${claim.status}`)
+        }
+      } else if (this.activeQueue === 'takedowns') {
+        if (this.pendingTakedowns.length === 0) {
+          this.EmptyCard(I18n.t('暂无待处理的版权 / DMCA 投诉'))
+        } else {
+          ForEach(this.pendingTakedowns, (td: QmartAdminTakedownItem) => {
+            Column({ space: 10 }) {
+              Row({ space: 8 }) {
+                Text(`${td.reference_id} · ${td.app_slug || td.report_type}`)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text(this.takedownStatusLabel(td.status))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(td.status === 'submitted' ? '#DC2626' : '#D97706')
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .backgroundColor(
+                    td.status === 'submitted'
+                      ? (this.darkMode ? '#3B1818' : '#FEF2F2')
+                      : (this.darkMode ? '#3B2809' : '#FEF3C7')
+                  )
+                  .borderRadius(8)
+              }
+              .width('100%')
+
+              Text(
+                `${I18n.t('投诉人')}：${td.reporter_name}${td.reporter_org ? ' (' + td.reporter_org + ')' : ''} · ${td.reporter_email}`
+              )
+                .fontSize(12)
+                .fontColor(this.darkMode ? '#CBD5E1' : '#334155')
+                .width('100%')
+
+              Text(`${td.report_type} · ${formatQmartDateTime(td.created_at)}`)
+                .fontSize(11.5)
+                .fontColor(this.darkMode ? '#8E8E93' : '#64748B')
+                .width('100%')
+
+              if (td.copyrighted_work.length > 0 || td.infringing_url.length > 0 || td.description.length > 0) {
+                Column({ space: 4 }) {
+                  if (td.copyrighted_work.length > 0) {
+                    Text(`${I18n.t('权利作品')}：${td.copyrighted_work}`)
+                      .fontSize(12)
+                      .fontColor(this.darkMode ? '#E5E7EB' : '#1E293B')
+                      .width('100%')
+                  }
+                  if (td.infringing_url.length > 0) {
+                    Text(`${I18n.t('涉诉链接')}：${td.infringing_url}`)
+                      .fontSize(11.5)
+                      .fontColor(this.accentColor)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                  if (td.description.length > 0) {
+                    Text(td.description)
+                      .fontSize(12)
+                      .lineHeight(17)
+                      .fontColor(this.darkMode ? '#CBD5E1' : '#334155')
+                      .maxLines(4)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                }
+                .padding(10)
+                .width('100%')
+                .backgroundColor(this.darkMode ? '#26272C' : '#F8FAFC')
+                .borderRadius(10)
+              }
+
+              TextInput({
+                text: this.getNote(`td_${td.id}`),
+                placeholder: I18n.t('处理说明（下架或驳回时必填）')
+              })
+                .height(38)
+                .fontSize(12.5)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                .backgroundColor(this.darkMode ? '#26272C' : '#F2F4F7')
+                .borderRadius(10)
+                .padding({ left: 12, right: 12 })
+                .onChange((val: string) => this.setNote(`td_${td.id}`, val))
+
+              if (td.status === 'counter_notice') {
+                Text(I18n.t('收到反通知后需先重新核查，再执行下架或驳回'))
+                  .fontSize(11.5)
+                  .fontColor('#D97706')
+                  .width('100%')
+              }
+
+              Row({ space: 8 }) {
+                if (td.status === 'submitted' || td.status === 'counter_notice') {
+                  Row() {
+                    QmartGlassButton({
+                      label: td.status === 'counter_notice' ? I18n.t('重新核查') : I18n.t('标记核查中'),
+                      filled: td.status === 'counter_notice',
+                      fillWidth: true,
+                      buttonHeight: 36,
+                      fontSize: 12.5,
+                      busy: this.busyId === `td_review_${td.id}`,
+                      enabledState: this.busyId.length === 0,
+                      onTap: () => this.handleResolveTakedown(td, 'under_review')
+                    })
+                  }.layoutWeight(1)
+                }
+
+                if (td.status !== 'counter_notice') {
+                  Row() {
+                    QmartGlassButton({
+                      label: I18n.t('确认下架'),
+                      filled: true,
+                      fillWidth: true,
+                      buttonHeight: 36,
+                      fontSize: 12.5,
+                      customTint: '#DC2626',
+                      busy: this.busyId === `td_down_${td.id}`,
+                      enabledState: this.busyId.length === 0,
+                      onTap: () => this.handleResolveTakedown(td, 'taken_down')
+                    })
+                  }.layoutWeight(1)
+
+                  Row() {
+                    QmartGlassButton({
+                      label: I18n.t('驳回投诉'),
+                      filled: false,
+                      fillWidth: true,
+                      buttonHeight: 36,
+                      fontSize: 12.5,
+                      busy: this.busyId === `td_rej_${td.id}`,
+                      enabledState: this.busyId.length === 0,
+                      onTap: () => this.handleResolveTakedown(td, 'rejected')
+                    })
+                  }.layoutWeight(1)
+                }
+
+                if (td.app_slug.length > 0) {
+                  Row() {
+                    QmartGlassButton({
+                      label: I18n.t('看应用'),
+                      filled: false,
+                      fillWidth: true,
+                      buttonHeight: 36,
+                      fontSize: 12.5,
+                      onTap: () => this.onOpenAppDetail(td.app_slug)
+                    })
+                  }.layoutWeight(1)
+                }
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(16)
+            .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+            .borderRadius(18)
+          }, (td: QmartAdminTakedownItem) => `td-${td.id}-${td.status}`)
         }
       } else if (this.activeQueue === 'moderation') {
         if (this.moderationEvents.length === 0) {
@@ -644,7 +1041,7 @@ export struct StaffReviewHub {
                     fillWidth: true,
                     buttonHeight: 36,
                     fontSize: 12.5,
-                    busy: this.busyId === `mod_${ev.id}`,
+                    busy: this.busyId === `mod_resolve_${ev.id}`,
                     enabledState: this.busyId.length === 0,
                     onTap: () => this.handleResolveModeration(ev, false)
                   })
@@ -659,6 +1056,7 @@ export struct StaffReviewHub {
                       buttonHeight: 36,
                       fontSize: 12.5,
                       customTint: '#DC2626',
+                      busy: this.busyId === `mod_unpub_${ev.id}`,
                       enabledState: this.busyId.length === 0,
                       onTap: () => this.handleResolveModeration(ev, true)
                     })
@@ -734,7 +1132,7 @@ export struct StaffReviewHub {
                     buttonHeight: 36,
                     fontSize: 12.5,
                     customTint: '#0F9D58',
-                    busy: this.busyId === `rev_${rev.id}`,
+                    busy: this.busyId === `rev_approve_${rev.id}`,
                     enabledState: this.busyId.length === 0,
                     onTap: () => this.handleModerateReview(rev, false)
                   })
@@ -748,6 +1146,7 @@ export struct StaffReviewHub {
                     buttonHeight: 36,
                     fontSize: 12.5,
                     customTint: '#DC2626',
+                    busy: this.busyId === `rev_hide_${rev.id}`,
                     enabledState: this.busyId.length === 0,
                     onTap: () => this.handleModerateReview(rev, true)
                   })
@@ -781,7 +1180,7 @@ export struct StaffReviewHub {
           ForEach(this.historyItems, (item: QmartReviewHistoryItem) => {
             Column({ space: 6 }) {
               Row({ space: 8 }) {
-                Text(item.app_name || item.app_slug)
+                Text(item.app_name || (item.app_slug ?? '') || `#${item.id}`)
                   .fontSize(14.5)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
@@ -812,11 +1211,12 @@ export struct StaffReviewHub {
             .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
             .borderRadius(16)
             .onClick(() => {
-              if (item.app_slug.length > 0) {
-                this.onOpenAppDetail(item.app_slug);
+              const slug = (item.app_slug ?? '').trim();
+              if (slug.length > 0) {
+                this.onOpenAppDetail(slug);
               }
             })
-          }, (item: QmartReviewHistoryItem) => `hist-${item.event_id}`)
+          }, (item: QmartReviewHistoryItem) => `hist-${item.id}`)
         }
       }
     }

@@ -1,29 +1,30 @@
-"""Editorial HTML Long-Form Story Builder for Qmart Explore Cards.
+"""Editorial HTML Long-Form Story Builder for Qmart Open Core Explore Cards.
 
 Magazine-grade, frameless editorial layout inspired by Apple App Store Today:
 - Zero nested cards: continuous breathable paper/obsidian canvas.
-- Typography:
-  - Base / body prose uses the native system default font (`HarmonyOS Sans SC` /
-    `-apple-system` / `PingFang SC`) for crisp, effortless long-form Chinese reading.
-  - Designated expressive passages (Hero title, editorial `.lead-paragraph`,
-    `.story-whisper` pull-quotes, `.editorial-accent` reflections, and Latin/numeric
-    metadata) load self-hosted same-origin WOFF/WOFF2 fonts (`/media/fonts/proxima/`
-    and `/media/fonts/wenkai/`) so HarmonyOS ArkWeb renders them reliably offline-safe
-    with zero third-party CDN risk.
-- Thoughtful, individualized storytelling:
-  - Uses handcrafted per-app editorial profiles (`story_profiles.py`) whenever available,
-    plus real Markdown capability/changelog extraction for the full 600+ app catalog.
-  - Multi-app stories present deep functional walkthroughs + frameless typographic
-    `.feature-list` highlights instead of shallow boilerplate or bare images.
-- Download strip at the end of each app's story matches Qmart's native app list row.
+- Security & XSS hardening (`A2-04`):
+  - Custom curated HTML passes through a strict stdlib `HTMLParser` allowlist
+    sanitizer (`sanitize_story_html`) BEFORE token expansion, stripping `<script>`,
+    `<iframe>`, `<object>`, `<embed>`, `<form>`, `<style>`, all `on*` event
+    handlers, inline `style`, and unsafe URI schemes (`javascript:`, `data:`, etc.).
+  - Font stylesheets omit inline `onload` handlers and are only linked when the
+    local CSS asset exists on disk under `STORAGE_DIR` (`A2-17`).
+- Open Core regional compliance (`A2-10`, `A5-09`):
+  - Accepts regionally filtered `app_store_links` (`app_id -> (ag_url, at_url)`)
+    so unavailable AppGallery/AppTest URLs never leak into rendered stories.
+  - Strips unsigned sideload version text on commercial HarmonyOS Open Core and
+    emits `config.APP_DEEP_LINK_SCHEME` (`qmart-opencore://`) for native links.
 """
 from __future__ import annotations
 
 import html
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from typing import Any
 
+from . import config as _config
 from .config import PUBLIC_BASE_URL
 from .i18n_explore import (
     FLAGSHIP_PROFILES_EN,
@@ -92,12 +93,235 @@ _FOCUS_STYLES: dict[str, tuple[str, str]] = {
 }
 
 
+_ALLOWED_STORY_TAGS: frozenset[str] = frozenset(
+    {
+        "section", "article", "div", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+        "ul", "ol", "li", "blockquote", "strong", "b", "em", "i", "u", "s",
+        "code", "pre", "span", "br", "hr", "figure", "figcaption", "img", "a",
+        "table", "thead", "tbody", "tr", "th", "td", "sup", "sub", "small", "mark",
+    }
+)
+_VOID_STORY_TAGS: frozenset[str] = frozenset({"br", "hr", "img"})
+# Paired drop tags discard both the element and its inner subtree until a matching
+# closing tag is popped off `_drop_stack`. Void drop tags (`<link>`, `<meta>`, `<base>`,
+# `<embed>`) have no closing tag in HTML5 and must be discarded immediately without
+# pushing onto `_drop_stack` (otherwise e.g. `<meta charset="utf-8">` would swallow the
+# rest of the document).
+_VOID_DROP_TAGS: frozenset[str] = frozenset({"link", "meta", "base", "embed"})
+_DROP_CONTENT_TAGS: frozenset[str] = frozenset(
+    {
+        "script", "style", "iframe", "object", "form", "noscript",
+        "svg", "math", "template", "textarea", "title", "head",
+    }
+)
+_GLOBAL_SAFE_ATTRS: frozenset[str] = frozenset({"class", "title", "dir", "lang", "aria-hidden", "aria-label"})
+_LOCALIZABLE_TEXT_ATTRS: frozenset[str] = frozenset({"title", "alt", "aria-label"})
+_SAFE_HREF_PREFIXES: tuple[str, ...] = ("https://", "http://", "/", "qmart://", "qmart-opencore://")
+_SAFE_SRC_PREFIXES: tuple[str, ...] = ("https://", "http://", "/")
+
+
+def _is_safe_story_url(url: str | None, *, allowed_prefixes: tuple[str, ...]) -> bool:
+    if not url:
+        return False
+    # Strip ASCII control characters and whitespace before scheme validation.
+    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", url.strip())
+    if not cleaned or cleaned.startswith(("//", "/\\")):
+        return False
+    low = cleaned.lower()
+    return any(low.startswith(prefix) for prefix in allowed_prefixes)
+
+
+class _StoryHTMLSanitizer(HTMLParser):
+    """Strict allowlist HTML sanitizer using Python stdlib HTMLParser (zero extra deps).
+
+    Optional `token_pattern` + `token_expander` expands custom editorial tokens strictly
+    on literal HTML text nodes in a single pass, so tokens can never break out of HTML
+    attributes or trigger second-order expansion on already-rendered app metadata.
+    """
+
+    def __init__(
+        self,
+        *,
+        token_pattern: re.Pattern[str] | None = None,
+        token_expander: Callable[[re.Match[str]], str] | None = None,
+        text_transform: Callable[[str], str] | None = None,
+    ) -> None:
+        super().__init__(convert_charrefs=True)
+        self._out: list[str] = []
+        self._drop_stack: list[str] = []
+        self._open_tags: list[str] = []
+        self._text_buf: list[str] = []
+        self._token_pattern = token_pattern
+        self._token_expander = token_expander
+        self._text_transform = text_transform
+
+    def _flush_text(self) -> None:
+        if not self._text_buf:
+            return
+        raw_text = "".join(self._text_buf)
+        self._text_buf.clear()
+        if self._token_pattern is None or self._token_expander is None:
+            text_val = self._text_transform(raw_text) if self._text_transform else raw_text
+            self._out.append(html.escape(text_val, quote=False))
+            return
+        # Single-pass text-node-only token expansion: emit escaped literal text around
+        # each token match and append the trusted rendered HTML without re-scanning it.
+        last_end = 0
+        for match in self._token_pattern.finditer(raw_text):
+            if match.start() > last_end:
+                literal = raw_text[last_end : match.start()]
+                if self._text_transform:
+                    literal = self._text_transform(literal)
+                self._out.append(html.escape(literal, quote=False))
+            self._out.append(self._token_expander(match))
+            last_end = match.end()
+        if last_end < len(raw_text):
+            tail = raw_text[last_end:]
+            if self._text_transform:
+                tail = self._text_transform(tail)
+            self._out.append(html.escape(tail, quote=False))
+
+    def _clean_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> list[tuple[str, str]]:
+        cleaned: list[tuple[str, str]] = []
+        has_blank_target = False
+        has_rel = False
+        for raw_name, raw_val in attrs:
+            name = (raw_name or "").strip().lower()
+            if not name or name.startswith("on") or name == "style":
+                continue
+            val = (raw_val or "").strip()
+            if self._text_transform and name in _LOCALIZABLE_TEXT_ATTRS and val:
+                val = self._text_transform(val)
+            if name in _GLOBAL_SAFE_ATTRS:
+                cleaned.append((name, val))
+            elif tag == "a":
+                if name == "href":
+                    if _is_safe_story_url(val, allowed_prefixes=_SAFE_HREF_PREFIXES):
+                        cleaned.append(("href", val))
+                elif name == "target" and val in {"_blank", "_self"}:
+                    cleaned.append(("target", val))
+                    if val == "_blank":
+                        has_blank_target = True
+                elif name == "rel":
+                    cleaned.append(("rel", "noopener noreferrer"))
+                    has_rel = True
+            elif tag == "img":
+                if name == "src":
+                    if _is_safe_story_url(val, allowed_prefixes=_SAFE_SRC_PREFIXES):
+                        cleaned.append(("src", val))
+                elif name in {"alt", "loading"}:
+                    if name == "loading" and val not in {"lazy", "eager"}:
+                        continue
+                    cleaned.append((name, val))
+                elif name in {"width", "height"} and val.isdigit():
+                    cleaned.append((name, val))
+            elif tag in {"td", "th"} and name in {"colspan", "rowspan"} and val.isdigit():
+                cleaned.append((name, val))
+        if tag == "a" and has_blank_target and not has_rel:
+            cleaned.append(("rel", "noopener noreferrer"))
+        return cleaned
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush_text()
+        t = tag.lower()
+        if t in _VOID_DROP_TAGS:
+            return
+        if t in _DROP_CONTENT_TAGS:
+            self._drop_stack.append(t)
+            return
+        if self._drop_stack or t not in _ALLOWED_STORY_TAGS:
+            return
+        safe_attrs = self._clean_attrs(t, attrs)
+        attr_str = "".join(f' {k}="{html.escape(v, quote=True)}"' for k, v in safe_attrs)
+        if t in _VOID_STORY_TAGS:
+            self._out.append(f"<{t}{attr_str} />")
+        else:
+            self._open_tags.append(t)
+            self._out.append(f"<{t}{attr_str}>")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush_text()
+        t = tag.lower()
+        if t in _VOID_DROP_TAGS or t in _DROP_CONTENT_TAGS or self._drop_stack or t not in _ALLOWED_STORY_TAGS:
+            return
+        safe_attrs = self._clean_attrs(t, attrs)
+        attr_str = "".join(f' {k}="{html.escape(v, quote=True)}"' for k, v in safe_attrs)
+        if t in _VOID_STORY_TAGS:
+            self._out.append(f"<{t}{attr_str} />")
+        else:
+            self._out.append(f"<{t}{attr_str}></{t}>")
+
+    def handle_endtag(self, tag: str) -> None:
+        self._flush_text()
+        t = tag.lower()
+        if t in _VOID_DROP_TAGS:
+            return
+        if t in _DROP_CONTENT_TAGS:
+            # Only exit drop mode when the closing tag matches an actually open drop tag,
+            # preventing mismatched closers like `<svg></form><p>...</p></svg>` from escaping.
+            if t in self._drop_stack:
+                while self._drop_stack:
+                    if self._drop_stack.pop() == t:
+                        break
+            return
+        if self._drop_stack or t not in _ALLOWED_STORY_TAGS or t in _VOID_STORY_TAGS:
+            return
+        if t in self._open_tags:
+            while self._open_tags:
+                top = self._open_tags.pop()
+                self._out.append(f"</{top}>")
+                if top == t:
+                    break
+
+    def handle_comment(self, data: str) -> None:
+        self._flush_text()
+
+    def handle_decl(self, decl: str) -> None:
+        self._flush_text()
+
+    def handle_pi(self, data: str) -> None:
+        self._flush_text()
+
+    def handle_data(self, data: str) -> None:
+        if self._drop_stack:
+            return
+        self._text_buf.append(data)
+
+    def get_html(self) -> str:
+        self._flush_text()
+        while self._open_tags:
+            self._out.append(f"</{self._open_tags.pop()}>")
+        return "".join(self._out)
+
+
+def sanitize_story_html(raw_html: str) -> str:
+    """Sanitize untrusted/curated editorial HTML with a strict tag/attribute/URL allowlist."""
+    if not raw_html:
+        return ""
+    parser = _StoryHTMLSanitizer()
+    parser.feed(raw_html)
+    parser.close()
+    return parser.get_html()
+
+
+def _native_deep_link_scheme(open_core: bool) -> str:
+    """Resolve the native deep-link URI scheme (`qmart-opencore` in Open Core)."""
+    if open_core:
+        scheme = (_config.APP_DEEP_LINK_SCHEME or "qmart-opencore").strip()
+        return "qmart-opencore" if scheme == "qmart" else scheme
+    return "qmart"
+
+
 def _abs_url(url: str | None, base_url: str) -> str:
     if not url:
         return ""
     u = url.strip()
-    if u.startswith(("http://", "https://", "data:")):
+    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", u)
+    low = cleaned.lower()
+    if low.startswith(("http://", "https://")):
         return u
+    if low.startswith(("javascript:", "vbscript:", "data:")) or cleaned.startswith(("//", "/\\")):
+        return ""
     if u.startswith("/"):
         return f"{base_url.rstrip('/')}{u}"
     return f"{base_url.rstrip('/')}/{u}"
@@ -279,6 +503,7 @@ def _render_app_download_row(
     mode: str,
     lang: str = "zh-Hans",
     open_core: bool = False,
+    app_store_links: dict[int, tuple[str | None, str | None]] | None = None,
 ) -> str:
     """Render a clean Qmart native App List Row (matches Apps tab & Detail shelves — NO nested card!)."""
     loc = normalize_lang(lang)
@@ -315,22 +540,28 @@ def _render_app_download_row(
     else:
         icon_html = f'<div class="app-row-icon app-row-icon-fallback">{initial}</div>'
 
-    detail_href = f"qmart://app/{html.escape(app.slug)}" if mode == "native" else f"/apps/{html.escape(app.slug)}"
+    scheme = _native_deep_link_scheme(open_core)
+    detail_href = f"{scheme}://app/{html.escape(app.slug)}" if mode == "native" else f"/apps/{html.escape(app.slug)}"
     if open_core:
-        ag_url = (getattr(app, "appgallery_url", None) or "").strip()
-        at_url = (getattr(app, "apptest_url", None) or "").strip()
+        if app_store_links is not None and app.id in app_store_links:
+            raw_ag, raw_at = app_store_links[app.id]
+            ag_url = (raw_ag or "").strip()
+            at_url = (raw_at or "").strip()
+        else:
+            ag_url = (getattr(app, "appgallery_url", None) or "").strip()
+            at_url = (getattr(app, "apptest_url", None) or "").strip()
         is_zh_lbl = loc in ("zh-Hans", "zh-Hant")
         if ag_url:
             install_lbl = "AppGallery"
-            install_href = f"qmart://install/{html.escape(app.slug)}" if mode == "native" else html.escape(ag_url)
+            install_href = f"{scheme}://install/{html.escape(app.slug)}" if mode == "native" else html.escape(ag_url)
         elif at_url:
             install_lbl = "邀测" if is_zh_lbl else "AppTest"
-            install_href = f"qmart://install/{html.escape(app.slug)}" if mode == "native" else html.escape(at_url)
+            install_href = f"{scheme}://install/{html.escape(app.slug)}" if mode == "native" else html.escape(at_url)
         else:
             install_lbl = "查看" if is_zh_lbl else "View"
             install_href = detail_href
     else:
-        install_href = f"qmart://install/{html.escape(app.slug)}" if mode == "native" else f"/apps/{html.escape(app.slug)}#install"
+        install_href = f"{scheme}://install/{html.escape(app.slug)}" if mode == "native" else f"/apps/{html.escape(app.slug)}#install"
         install_lbl = html.escape(ui_t("install", loc))
 
     return f"""
@@ -427,9 +658,10 @@ def _render_app_shots_html(app: AppListing, *, base_url: str) -> str:
     return _render_app_crop_html(app, spec="0", focus="ui-phone", caption="", base_url=base_url)
 
 
-def _render_dev_upload_cta(*, mode: str, lang: str = "zh-Hans") -> str:
+def _render_dev_upload_cta(*, mode: str, lang: str = "zh-Hans", open_core: bool = False) -> str:
     loc = normalize_lang(lang)
-    href = "qmart://upload" if mode == "native" else "/developer"
+    scheme = _native_deep_link_scheme(open_core)
+    href = f"{scheme}://upload" if mode == "native" else "/developer"
     return f"""
     <div class="app-list-row">
       <a class="app-row-main" href="{href}">
@@ -447,11 +679,15 @@ def _render_dev_upload_cta(*, mode: str, lang: str = "zh-Hans") -> str:
     """
 
 
-_APP_CARD_TOKEN_RE = re.compile(r"\{\{\s*APP_CARD\s*:\s*([a-zA-Z0-9._-]+)\s*\}\}")
-_APP_SHOTS_TOKEN_RE = re.compile(r"\{\{\s*APP_SHOTS\s*:\s*([a-zA-Z0-9._-]+)\s*\}\}")
-_APP_CROP_TOKEN_RE = re.compile(r"\{\{\s*APP_CROP\s*:\s*([^}]+)\}\}")
-_APP_DUO_TOKEN_RE = re.compile(r"\{\{\s*APP_DUO\s*:\s*([^}]+)\}\}")
-_DEV_UPLOAD_TOKEN_RE = re.compile(r"\{\{\s*DEV_UPLOAD_CTA\s*\}\}")
+_CUSTOM_STORY_TOKEN_RE = re.compile(
+    r"\{\{\s*(?:"
+    r"(?P<duo>APP_DUO)\s*:\s*(?P<duo_arg>[^}]+)"
+    r"|(?P<crop>APP_CROP)\s*:\s*(?P<crop_arg>[^}]+)"
+    r"|(?P<shots>APP_SHOTS)\s*:\s*(?P<shots_arg>[a-zA-Z0-9._-]+)"
+    r"|(?P<card>APP_CARD)\s*:\s*(?P<card_arg>[a-zA-Z0-9._-]+)"
+    r"|(?P<cta>DEV_UPLOAD_CTA)"
+    r")\s*\}\}"
+)
 
 
 def _expand_custom_story_tokens(
@@ -462,70 +698,85 @@ def _expand_custom_story_tokens(
     mode: str,
     lang: str = "zh-Hans",
     open_core: bool = False,
+    app_store_links: dict[int, tuple[str | None, str | None]] | None = None,
 ) -> str:
+    if not raw_html:
+        return ""
     loc = normalize_lang(lang)
     by_key: dict[str, AppListing] = {}
     for a in apps:
         by_key[a.slug.lower()] = a
         by_key[str(a.id)] = a
 
-    def _replace_card(m: re.Match[str]) -> str:
-        app = by_key.get(m.group(1).strip().lower())
-        if not app:
-            return ""
-        return _render_app_download_row(app, base_url=base_url, mode=mode, lang=loc, open_core=open_core)
+    def _expand_token(m: re.Match[str]) -> str:
+        if m.group("duo"):
+            parts = [p.strip() for p in m.group("duo_arg").split("|")]
+            if not parts:
+                return ""
+            app = by_key.get(parts[0].lower())
+            if not app:
+                return ""
+            spec1 = parts[1] if len(parts) > 1 and parts[1] else "0"
+            focus1 = parts[2] if len(parts) > 2 and parts[2] else "ui-phone"
+            spec2 = parts[3] if len(parts) > 3 and parts[3] else "1"
+            focus2 = parts[4] if len(parts) > 4 and parts[4] else "ui-phone"
+            caption = parts[5] if len(parts) > 5 else ""
+            if loc == "zh-Hant" and caption:
+                caption = to_zh_hant(caption)
+            return _render_app_duo_html(
+                app,
+                spec1=spec1,
+                focus1=focus1,
+                spec2=spec2,
+                focus2=focus2,
+                caption=caption,
+                base_url=base_url,
+            )
+        if m.group("crop"):
+            parts = [p.strip() for p in m.group("crop_arg").split("|")]
+            if not parts:
+                return ""
+            app = by_key.get(parts[0].lower())
+            if not app:
+                return ""
+            spec = parts[1] if len(parts) > 1 and parts[1] else "0"
+            focus = parts[2] if len(parts) > 2 and parts[2] else "ui-phone"
+            caption = parts[3] if len(parts) > 3 else ""
+            if loc == "zh-Hant" and caption:
+                caption = to_zh_hant(caption)
+            return _render_app_crop_html(app, spec=spec, focus=focus, caption=caption, base_url=base_url)
+        if m.group("shots"):
+            app = by_key.get(m.group("shots_arg").strip().lower())
+            if not app:
+                return ""
+            return _render_app_shots_html(app, base_url=base_url)
+        if m.group("card"):
+            app = by_key.get(m.group("card_arg").strip().lower())
+            if not app:
+                return ""
+            return _render_app_download_row(
+                app,
+                base_url=base_url,
+                mode=mode,
+                lang=loc,
+                open_core=open_core,
+                app_store_links=app_store_links,
+            )
+        if m.group("cta"):
+            return _render_dev_upload_cta(mode=mode, lang=loc, open_core=open_core)
+        return ""
 
-    def _replace_shots(m: re.Match[str]) -> str:
-        app = by_key.get(m.group(1).strip().lower())
-        if not app:
-            return ""
-        return _render_app_shots_html(app, base_url=base_url)
-
-    def _replace_crop(m: re.Match[str]) -> str:
-        parts = [p.strip() for p in m.group(1).split("|")]
-        if not parts:
-            return ""
-        app = by_key.get(parts[0].lower())
-        if not app:
-            return ""
-        spec = parts[1] if len(parts) > 1 and parts[1] else "0"
-        focus = parts[2] if len(parts) > 2 and parts[2] else "ui-phone"
-        caption = parts[3] if len(parts) > 3 else ""
-        if loc == "zh-Hant" and caption:
-            caption = to_zh_hant(caption)
-        return _render_app_crop_html(app, spec=spec, focus=focus, caption=caption, base_url=base_url)
-
-    def _replace_duo(m: re.Match[str]) -> str:
-        parts = [p.strip() for p in m.group(1).split("|")]
-        if not parts:
-            return ""
-        app = by_key.get(parts[0].lower())
-        if not app:
-            return ""
-        spec1 = parts[1] if len(parts) > 1 and parts[1] else "0"
-        focus1 = parts[2] if len(parts) > 2 and parts[2] else "ui-phone"
-        spec2 = parts[3] if len(parts) > 3 and parts[3] else "1"
-        focus2 = parts[4] if len(parts) > 4 and parts[4] else "ui-phone"
-        caption = parts[5] if len(parts) > 5 else ""
-        if loc == "zh-Hant" and caption:
-            caption = to_zh_hant(caption)
-        return _render_app_duo_html(
-            app,
-            spec1=spec1,
-            focus1=focus1,
-            spec2=spec2,
-            focus2=focus2,
-            caption=caption,
-            base_url=base_url,
-        )
-
-    base_html = to_zh_hant(raw_html) if loc == "zh-Hant" else raw_html
-    out = _APP_DUO_TOKEN_RE.sub(_replace_duo, base_html)
-    out = _APP_CROP_TOKEN_RE.sub(_replace_crop, out)
-    out = _APP_SHOTS_TOKEN_RE.sub(_replace_shots, out)
-    out = _APP_CARD_TOKEN_RE.sub(_replace_card, out)
-    out = _DEV_UPLOAD_TOKEN_RE.sub(lambda _: _render_dev_upload_cta(mode=mode, lang=loc), out)
-    return out
+    # Sanitize editorial HTML and expand custom tokens strictly on text nodes in ONE pass:
+    # avoids attribute-context breakout (`title="{{DEV_UPLOAD_CTA}}"`), second-order token
+    # expansion inside rendered app metadata, and double-escaped `&amp;amp;` captions.
+    parser = _StoryHTMLSanitizer(
+        token_pattern=_CUSTOM_STORY_TOKEN_RE,
+        token_expander=_expand_token,
+        text_transform=to_zh_hant if loc == "zh-Hant" else None,
+    )
+    parser.feed(raw_html)
+    parser.close()
+    return parser.get_html()
 
 
 def _render_dynamic_app_section(
@@ -537,6 +788,8 @@ def _render_dynamic_app_section(
     mode: str,
     lang: str = "zh-Hans",
     open_core: bool = False,
+    app_store_links: dict[int, tuple[str | None, str | None]] | None = None,
+    strip_unsigned_releases: bool | None = None,
 ) -> str:
     """Build a deeply individualized, non-templated story section for an app in the requested language."""
     loc = normalize_lang(lang)
@@ -606,7 +859,9 @@ def _render_dynamic_app_section(
         # Dynamic synthesis grounded strictly in this app's real README, release notes, and capabilities
         dev_name = resolve_developer_name(app)
         devices_txt = t_device_sentence(app.supported_devices_csv, loc)
-        latest_ver = app.releases[0].version_name if app.releases else ""
+        eff_strip_unsigned = open_core if strip_unsigned_releases is None else strip_unsigned_releases
+        visible_releases = [r for r in (app.releases or []) if (r.is_signed or not eff_strip_unsigned)]
+        latest_ver = visible_releases[0].version_name if visible_releases else ""
         paras = _clean_story_paragraphs(app.description, max_paragraphs=3, max_chars=480)
         bullets = _extract_feature_bullets(app, max_items=4)
 
@@ -641,14 +896,19 @@ def _render_dynamic_app_section(
             for p in en_paras[1:]:
                 parts.append(f"<p>{html.escape(p)}</p>")
 
+        if open_core and app_store_links is not None and app.id in app_store_links:
+            vis_ag, vis_at = app_store_links[app.id]
+        else:
+            vis_ag, vis_at = app.appgallery_url, app.apptest_url
+
         meta_bits: list[str] = [ui_t("meta_supports", loc, devices=devices_txt)]
         if latest_ver:
             meta_bits.append(ui_t("meta_synced_ver", loc, ver=latest_ver))
         if (app.github_stars or 0) >= 50:
             meta_bits.append(ui_t("meta_stars", loc, stars=f"{app.github_stars:,}"))
-        if app.appgallery_url:
+        if vis_ag:
             meta_bits.append(ui_t("meta_appgallery", loc))
-        elif app.apptest_url:
+        elif vis_at:
             meta_bits.append(ui_t("meta_apptest", loc))
 
         shown_bullets = (
@@ -673,7 +933,16 @@ def _render_dynamic_app_section(
             f'<p class="app-meta-footnote">{html.escape(" · ".join(meta_bits))}{sep_end}</p>'
         )
 
-    parts.append(_render_app_download_row(app, base_url=base_url, mode=mode, lang=loc, open_core=open_core))
+    parts.append(
+        _render_app_download_row(
+            app,
+            base_url=base_url,
+            mode=mode,
+            lang=loc,
+            open_core=open_core,
+            app_store_links=app_store_links,
+        )
+    )
     return f'<section class="story-section">{"".join(parts)}</section>'
 
 
@@ -724,6 +993,8 @@ def build_explore_story_html(
     base_url: str | None = None,
     lang: str = "zh-Hans",
     open_core: bool = False,
+    app_store_links: dict[int, tuple[str | None, str | None]] | None = None,
+    strip_unsigned_releases: bool | None = None,
 ) -> dict[str, Any]:
     """Build a frameless, magazine-quality HTML5 editorial story page localized to `lang`."""
     loc = normalize_lang(lang)
@@ -772,10 +1043,19 @@ def build_explore_story_html(
             mode=mode,
             lang=loc,
             open_core=open_core,
+            app_store_links=app_store_links,
         )
         if "app-list-row" not in body_sections_html and apps:
             rows_tail = "".join(
-                _render_app_download_row(a, base_url=resolved_base, mode=mode, lang=loc, open_core=open_core) for a in apps
+                _render_app_download_row(
+                    a,
+                    base_url=resolved_base,
+                    mode=mode,
+                    lang=loc,
+                    open_core=open_core,
+                    app_store_links=app_store_links,
+                )
+                for a in apps
             )
             body_sections_html += f'<div class="app-tail-group">{rows_tail}</div>'
     else:
@@ -807,10 +1087,12 @@ def build_explore_story_html(
                     mode=mode,
                     lang=loc,
                     open_core=open_core,
+                    app_store_links=app_store_links,
+                    strip_unsigned_releases=strip_unsigned_releases,
                 )
             )
         if not apps and card.card_type == "editorial_banner":
-            sections.append(_render_dev_upload_cta(mode=mode, lang=loc))
+            sections.append(_render_dev_upload_cta(mode=mode, lang=loc, open_core=open_core))
 
         body_sections_html = "\n".join(sections)
 
@@ -827,8 +1109,14 @@ def build_explore_story_html(
     )
 
     reading_mins = max(1, min(8, 1 + len(apps)))
-    proxima_css = html.escape(_abs_url("/media/fonts/proxima/proxima.css", resolved_base))
-    wenkai_css = html.escape(_abs_url("/media/fonts/wenkai/lxgwwenkaiscreen.css", resolved_base))
+    # Only emit self-hosted font <link> tags when the local CSS asset actually exists on disk,
+    # avoiding 404 requests on fresh deployments and inline `onload` JS blocked by strict CSP.
+    font_link_tags: list[str] = []
+    for rel_font_css in ("fonts/proxima/proxima.css", "fonts/wenkai/lxgwwenkaiscreen.css"):
+        if (_config.STORAGE_DIR / rel_font_css).is_file():
+            css_href = html.escape(_abs_url(f"/media/{rel_font_css}", resolved_base))
+            font_link_tags.append(f'<link rel="stylesheet" href="{css_href}" />')
+    font_links_html = "\n".join(font_link_tags)
     story_kicker = html.escape(ui_t("qmart_story", loc))
     min_read_label = html.escape(ui_t("min_read", loc, mins=reading_mins))
     editorial_footer = html.escape(ui_t("qmart_editorial", loc))
@@ -839,12 +1127,7 @@ def build_explore_story_html(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>{title_esc} · Qmart</title>
-<link rel="stylesheet" href="{proxima_css}" media="print" onload="this.media='all'" />
-<link rel="stylesheet" href="{wenkai_css}" media="print" onload="this.media='all'" />
-<noscript>
-  <link rel="stylesheet" href="{proxima_css}" />
-  <link rel="stylesheet" href="{wenkai_css}" />
-</noscript>
+{font_links_html}
 <style>
   :root {{
     --accent: {accent};

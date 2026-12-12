@@ -1,20 +1,37 @@
+"""Admin and Qmart Community Volunteer operational console router.
+
+RBAC boundaries (`A2-08`, `A6-11`):
+  - `require_staff` (admin + active community volunteers): app review & publication,
+    listing metadata/media editing (preserving original developer ownership), review
+    queue summaries, moderation event resolution, flagged review triage (with
+    reviewer emails masked for volunteers), and email template preview.
+  - `require_admin` (super admin ONLY): developer directory & PII (`GET/PATCH /admin/developers*`),
+    Cloudflare email settings & test send (`/admin/email-settings*`), trusted GitHub
+    auto-publish toggle (`/admin/apps/{id}/trusted-source`), editing `auto_publish_github` /
+    `github_stars` / `github_forks` / `github_repo` on another developer's app, catalog-wide
+    safety scans, and overriding active DMCA/legal takedown locks.
+"""
 from __future__ import annotations
 
-import base64
-import json
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from .. import config as _config
 from ..audit import record_staff_audit
 from ..auth import require_admin, require_staff
-from ..config import PUBLIC_BASE_URL, SUPPORTED_CATEGORIES
+from ..config import (
+    CF_EMAIL_FROM_ADDRESS,
+    CF_EMAIL_FROM_NAME,
+    MEDIA_SPEC,
+    PUBLIC_BASE_URL,
+    SUPPORTED_CATEGORIES,
+)
 from ..content_safety import (
     audit_existing_app,
-    enforce_app_takedown,
-    evaluate_repo_authenticity,
     moderate_image_bytes,
     moderate_text_fields,
     record_moderation_event,
@@ -37,23 +54,24 @@ from ..email_templates import (
     render_app_claimed_email,
     render_app_published_email,
 )
-from ..github_collector import normalize_github_repo
+from ..github_collector import GitHubCollectorError, normalize_github_repo
 from ..hap_parser import extract_theme_color
-from ..hero_cover_generator import ensure_app_hero_cover
+from ..hero_cover_generator import ensure_app_hero_cover, remove_stored_media_file
 from ..media_validator import MediaValidationError, parse_image_bytes
 from ..models import (
     AppClaimRequest,
     AppListing,
     AppModerationEvent,
-    AppRelease,
     AppReview,
     EmailDeliveryLog,
     EmailNotificationSettings,
     StaffAuditLog,
+    TakedownRequest,
     User,
+    VolunteerMembership,
     utcnow,
 )
-from ..rating_engine import extract_concise_subtitle, recalculate_app_rating, strip_redundant_description_header
+from ..rating_engine import recalculate_app_rating
 from ..region import format_region_csv
 from ..schemas import (
     AdminAppUpdateRequest,
@@ -79,6 +97,7 @@ from ..schemas import (
     AdminReviewModerateRequest,
     AdminReviewQueuesSummaryOut,
     AdminTrustedSourceRequest,
+    AdminUnpublishRequest,
     AppDetailOut,
     AppSummaryOut,
     EmailLocaleOptionOut,
@@ -89,22 +108,114 @@ from ..schemas import (
     ModerationScanResponse,
 )
 from ..serializers import (
-    extract_huawei_store_links,
     is_developer_owned_app,
     normalize_huawei_store_url,
-    slugify,
     to_app_detail,
     to_app_summary,
 )
 from .developer import (
+    _is_user_own_app,
+    _read_upload_bounded,
     _save_icon_bytes,
-    _unique_slug,
+    _validate_hero_cover_url,
+    _validate_icon_url,
     apply_hero_cover_upload,
     import_app_from_github,
     sync_github_releases_for_app,
 )
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
+
+_CF_ACCOUNT_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+# Strictly super-admin-only fields (forbidden for volunteers EVEN on their own apps).
+_STRICT_ADMIN_ONLY_FIELDS = frozenset({"auto_publish_github", "github_stars", "github_forks"})
+_REVIEW_HISTORY_IN_CHUNK = 500
+
+
+def _mask_staff_email(email: str | None) -> str:
+    raw = (email or "").strip()
+    if "@" not in raw:
+        return ""
+    local, domain = raw.rsplit("@", 1)
+    if len(local) <= 2:
+        masked = f"{local[:1]}*"
+    else:
+        masked = f"{local[:2]}{'*' * min(4, len(local) - 2)}"
+    return f"{masked}@{domain}"
+
+
+def _escape_like(raw: str) -> str:
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _enforce_td_note_immutability(
+    staff_user: User,
+    existing_note: str | None,
+    next_note: str | None,
+) -> None:
+    """Prevent non-admin staff from modifying or erasing a `[TD-...]` legal takedown note."""
+    if staff_user.role == "admin":
+        return
+    if existing_note and "[TD-" in existing_note:
+        if (next_note or "").strip() != existing_note.strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="仅超级管理员可修改或清除包含法律下架编号 ([TD-...]) 的审核备注",
+            )
+
+
+def _find_active_takedown(
+    db: Session,
+    app: AppListing,
+    *,
+    bundle_name: str | None = None,
+    github_repo: str | None = None,
+) -> TakedownRequest | None:
+    """Return an active upheld DMCA/legal takedown matching this app, bundle_name, or github_repo.
+
+    Checking `bundle_name` and `github_repo` in addition to `app.id` ensures a volunteer
+    cannot bypass a legal takedown by publishing a pre-existing duplicate draft listing.
+    """
+    direct = db.scalar(
+        select(TakedownRequest)
+        .where(
+            TakedownRequest.app_id == app.id,
+            TakedownRequest.status == "taken_down",
+        )
+        .order_by(desc(TakedownRequest.id))
+        .limit(1)
+    )
+    if direct is not None:
+        return direct
+
+    match_clauses = []
+    bundle_candidates = {
+        b.strip().lower()
+        for b in (app.bundle_name, bundle_name)
+        if isinstance(b, str) and b.strip()
+    }
+    if bundle_candidates:
+        match_clauses.append(func.lower(AppListing.bundle_name).in_(bundle_candidates))
+    repo_candidates = {
+        r.strip().lower()
+        for r in (app.github_repo, github_repo)
+        if isinstance(r, str) and r.strip()
+    }
+    if repo_candidates:
+        match_clauses.append(func.lower(AppListing.github_repo).in_(repo_candidates))
+    if not match_clauses:
+        return None
+
+    return db.scalar(
+        select(TakedownRequest)
+        .join(AppListing, AppListing.id == TakedownRequest.app_id)
+        .where(
+            TakedownRequest.status == "taken_down",
+            or_(*match_clauses),
+        )
+        .order_by(desc(TakedownRequest.id))
+        .limit(1)
+    )
 
 
 def _load_app_for_admin(db: Session, app_id: int) -> AppListing:
@@ -130,16 +241,32 @@ def list_all_apps(
         alias="status",
         pattern="^(draft|pending_review|published|rejected|unpublished)$",
     ),
+    q: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=500, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
     _: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> list[AppSummaryOut]:
     stmt = (
         select(AppListing)
         .options(selectinload(AppListing.developer), selectinload(AppListing.releases))
-        .order_by(desc(AppListing.updated_at))
+        .order_by(desc(AppListing.updated_at), desc(AppListing.id))
     )
     if status_filter:
         stmt = stmt.where(AppListing.status == status_filter)
+    q_clean = (q or "").strip()
+    if q_clean:
+        pat = f"%{_escape_like(q_clean)}%"
+        stmt = stmt.where(
+            or_(
+                AppListing.name.ilike(pat, escape="\\"),
+                AppListing.slug.ilike(pat, escape="\\"),
+                AppListing.bundle_name.ilike(pat, escape="\\"),
+                AppListing.github_repo.ilike(pat, escape="\\"),
+                AppListing.subtitle.ilike(pat, escape="\\"),
+            )
+        )
+    stmt = stmt.offset(offset).limit(limit)
     return [to_app_summary(a) for a in db.scalars(stmt).all()]
 
 
@@ -187,6 +314,8 @@ def admin_update_app(
     """Admin or Community Volunteer can edit any app's details without ever altering ownership."""
     app = _load_app_for_admin(db, app_id)
     prev_status = app.status
+    old_github_repo = app.github_repo
+    old_hero_url = app.hero_cover_url
     orig_ownership = (
         app.developer_id,
         app.is_claimed,
@@ -197,26 +326,105 @@ def admin_update_app(
     developer_owned = is_developer_owned_app(app)
     data = payload.model_dump(exclude_unset=True)
 
+    # RBAC boundary (A2-08):
+    # - `auto_publish_github`, `github_stars`, `github_forks` are strictly super-admin-only EVEN on own apps.
+    # - `github_repo` cannot be changed by volunteers on another developer's app.
+    is_own_app = _is_user_own_app(app, staff_user)
+    if staff_user.role != "admin":
+        if _STRICT_ADMIN_ONLY_FIELDS.intersection(data.keys()):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="仅超级管理员可修改可信自动同步或社区热度指标",
+            )
+        if not is_own_app and "github_repo" in data:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="仅超级管理员可修改他人应用的 GitHub 仓库绑定",
+            )
+        # Forbid volunteers from modifying or clearing a `[TD-...]` legal takedown audit note.
+        if "review_note" in data:
+            _enforce_td_note_immutability(
+                staff_user,
+                app.review_note,
+                data["review_note"] if isinstance(data["review_note"], str) else None,
+            )
+
+    # Normalize incoming `github_repo` BEFORE checking active DMCA takedown locks so
+    # non-canonical forms (`https://github.com/org/repo`, `org/repo.git`, `org/repo/`)
+    # cannot evade duplicate-repo takedown matching.
+    normalized_repo_update: str | None = None
+    has_repo_update = "github_repo" in data
+    if has_repo_update:
+        raw_repo = (data["github_repo"] or "").strip()
+        if raw_repo:
+            try:
+                normalized_repo_update = normalize_github_repo(raw_repo)
+            except GitHubCollectorError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        else:
+            normalized_repo_update = None
+
+    # Active DMCA / compliance takedown lock check (including duplicate bundle/repo drafts
+    # and rebinding an already-published listing onto a taken-down repository/bundle).
+    incoming_bundle = data.get("bundle_name") if isinstance(data.get("bundle_name"), str) else None
+    takedown_override_ref: str | None = None
+    active_td = _find_active_takedown(
+        db,
+        app,
+        bundle_name=incoming_bundle,
+        github_repo=normalized_repo_update,
+    )
+    if active_td is not None:
+        effective_next_status = data.get("status") or prev_status
+        rebound_identity = (
+            has_repo_update
+            and (old_github_repo or "").strip().lower() != (normalized_repo_update or "").strip().lower()
+        ) or (
+            incoming_bundle is not None
+            and (app.bundle_name or "").strip().lower() != incoming_bundle.strip().lower()
+        )
+        if (data.get("status") == "published" and prev_status != "published") or (
+            effective_next_status == "published" and rebound_identity
+        ):
+            if staff_user.role != "admin":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="该应用处于 DMCA/合规下架锁定状态，仅超级管理员处理申诉后方可重新上架或绑定该仓库",
+                )
+            takedown_override_ref = active_td.reference_id
+        elif (
+            staff_user.role != "admin"
+            and "status" in data
+            and data["status"] is not None
+            and data["status"] != prev_status
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="该应用处于 DMCA/合规下架锁定状态，仅超级管理员可变更其审核状态",
+            )
+
     if "supported_devices" in data and data["supported_devices"] is not None:
         app.supported_devices_csv = ",".join(dict.fromkeys(data["supported_devices"])) or "phone"
     if "appgallery_regions" in data:
         app.appgallery_regions_csv = format_region_csv(data["appgallery_regions"])
     if "apptest_regions" in data:
         app.apptest_regions_csv = format_region_csv(data["apptest_regions"])
-    if "github_repo" in data:
-        raw_repo = (data["github_repo"] or "").strip()
-        if raw_repo:
-            try:
-                app.github_repo = normalize_github_repo(raw_repo)
-            except Exception:
-                app.github_repo = raw_repo
-        else:
-            app.github_repo = None
+    if has_repo_update:
+        if (old_github_repo or "").strip().lower() != (normalized_repo_update or "").strip().lower():
+            # Reset pinned OIDC numeric repo ID whenever the bound GitHub repository changes.
+            app.github_repo_id = None
+        app.github_repo = normalized_repo_update
     if "category" in data and data["category"] is not None:
         cat = data["category"].strip()
-        if cat in SUPPORTED_CATEGORIES:
-            app.category = cat
+        if cat not in SUPPORTED_CATEGORIES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"不支持的应用分类「{cat}」，请从支持列表中选择：{', '.join(SUPPORTED_CATEGORIES)}",
+            )
+        app.category = cat
 
+    hero_cover_updated = False
+    hero_cover_cleaned: str | None = None
     for field in (
         "name",
         "subtitle",
@@ -241,7 +449,9 @@ def admin_update_app(
                 # Never overwrite developer attribution on claimed or developer-submitted apps.
                 continue
             val = data[field]
-            if field in ("appgallery_url", "apptest_url"):
+            if field == "icon_url":
+                app.icon_url = _validate_icon_url(val if isinstance(val, str) else None, app_id=app.id)
+            elif field in ("appgallery_url", "apptest_url"):
                 if isinstance(val, str) and val.strip():
                     cleaned_url = normalize_huawei_store_url(val)
                     if cleaned_url is None:
@@ -253,21 +463,52 @@ def admin_update_app(
                 else:
                     setattr(app, field, None)
             elif field == "hero_cover_url":
-                cleaned_hc = val.strip() if isinstance(val, str) else ""
-                if cleaned_hc:
-                    app.hero_cover_url = cleaned_hc
-                    app.hero_cover_source = "custom"
-                else:
-                    app.hero_cover_url = None
-                    app.hero_cover_source = "none"
-                    ensure_app_hero_cover(app, force=True)
+                hero_cover_cleaned = _validate_hero_cover_url(val if isinstance(val, str) else None, app_id=app.id)
+                hero_cover_updated = True
             elif isinstance(val, str) and field != "description":
                 val = val.strip()
-                if field in ("icon_url", "release_tag_prefix", "developer_name_override", "review_note") and not val:
+                if field in ("release_tag_prefix", "developer_name_override", "review_note") and not val:
                     val = None
                 setattr(app, field, val)
             else:
                 setattr(app, field, val)
+
+    # Run content safety moderation on volunteer edits BEFORE writing any hero cover files or committing.
+    if staff_user.role != "admin":
+        vol_safety = moderate_text_fields(
+            {
+                "name": app.name,
+                "subtitle": app.subtitle,
+                "description": app.description,
+                "github_repo": app.github_repo,
+            }
+        )
+        if not vol_safety.allowed:
+            db.rollback()
+            fresh_app = _load_app_for_admin(db, app_id)
+            record_moderation_event(
+                db,
+                app_id=fresh_app.id,
+                app_slug=fresh_app.slug,
+                app_name=fresh_app.name,
+                github_repo=fresh_app.github_repo,
+                verdict=vol_safety,
+                trigger_source="volunteer_admin_edit",
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"应用文案触发防投毒安全规则：{vol_safety.reason}",
+            )
+
+    if hero_cover_updated:
+        if hero_cover_cleaned:
+            app.hero_cover_url = hero_cover_cleaned
+            app.hero_cover_source = "custom"
+        else:
+            app.hero_cover_url = None
+            app.hero_cover_source = "none"
+            ensure_app_hero_cover(app, force=True)
 
     # Explicitly guarantee staff edits never alter app ownership or claim metadata
     (
@@ -295,6 +536,8 @@ def admin_update_app(
         elif app.status == "published":
             audit_action = "app_publish"
             audit_summary = f"审核通过并上架应用「{app.name}」"
+            if takedown_override_ref:
+                audit_summary += f"（超级管理员覆写下架锁定 {takedown_override_ref}）"
     record_staff_audit(
         db,
         staff_user,
@@ -303,7 +546,18 @@ def admin_update_app(
         target_id=app.id,
         summary=audit_summary,
     )
+    if takedown_override_ref:
+        record_staff_audit(
+            db,
+            staff_user,
+            action="takedown_override_publish",
+            target_type="app",
+            target_id=app.id,
+            summary=f"超级管理员覆写生效中的下架工单 {takedown_override_ref} 并重新上架应用「{app.name}」",
+        )
     db.commit()
+    if old_hero_url and old_hero_url != app.hero_cover_url:
+        remove_stored_media_file(old_hero_url, expected_app_id=app.id)
     refreshed = _load_app_for_admin(db, app.id)
     if prev_status != "published" and refreshed.status == "published":
         if maybe_send_app_published_email(db, refreshed) is not None:
@@ -320,9 +574,8 @@ async def admin_upload_app_icon(
 ) -> AppDetailOut:
     """Admin or Community Volunteer uploads/replaces an app's icon."""
     app = _load_app_for_admin(db, app_id)
-    raw = await file.read()
-    if len(raw) > 2 * 1024 * 1024:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="应用图标不能超过 2 MB")
+    icon_max_bytes = int(MEDIA_SPEC["icon"]["max_bytes"])
+    raw = await _read_upload_bounded(file, icon_max_bytes, "应用图标不能超过 2 MB")
     try:
         info = parse_image_bytes(raw)
     except MediaValidationError as exc:
@@ -394,6 +647,20 @@ def publish_app(
     db: Session = Depends(get_db),
 ) -> AppDetailOut:
     app = _load_app_for_admin(db, app_id)
+    # Active DMCA / compliance takedown lock: volunteers cannot bypass; admin override is audited.
+    active_td = _find_active_takedown(db, app)
+    if active_td is not None and staff_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="该应用处于 DMCA/合规下架锁定状态，仅超级管理员处理申诉后方可重新上架",
+        )
+    if payload and payload.auto_publish_github is not None and staff_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="仅超级管理员可配置可信 GitHub 自动同步",
+        )
+    if payload and payload.review_note is not None:
+        _enforce_td_note_immutability(staff_user, app.review_note, payload.review_note)
     prev_status = app.status
     ensure_app_hero_cover(app)
     app.status = "published"
@@ -408,14 +675,26 @@ def publish_app(
             app.auto_publish_github = payload.auto_publish_github
         if payload.review_note is not None:
             app.review_note = payload.review_note.strip() or None
+    summary = f"审核通过并上架应用「{app.name}」{'（设为精选）' if app.is_featured else ''}"
+    if active_td is not None:
+        summary += f"（超级管理员覆写下架锁定 {active_td.reference_id}）"
     record_staff_audit(
         db,
         staff_user,
         action="app_publish",
         target_type="app",
         target_id=app.id,
-        summary=f"审核通过并上架应用「{app.name}」{'（设为精选）' if app.is_featured else ''}",
+        summary=summary,
     )
+    if active_td is not None:
+        record_staff_audit(
+            db,
+            staff_user,
+            action="takedown_override_publish",
+            target_type="app",
+            target_id=app.id,
+            summary=f"超级管理员覆写生效中的下架工单 {active_td.reference_id} 并重新上架应用「{app.name}」",
+        )
     db.commit()
     refreshed = _load_app_for_admin(db, app.id)
     if prev_status != "published":
@@ -428,15 +707,16 @@ def publish_app(
 def update_trusted_source(
     app_id: int,
     payload: AdminTrustedSourceRequest,
-    staff_user: User = Depends(require_staff),
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AppDetailOut:
+    """Super Admin only: toggle trusted GitHub auto-publish synchronization."""
     app = _load_app_for_admin(db, app_id)
     app.auto_publish_github = payload.auto_publish_github
     app.updated_at = utcnow()
     record_staff_audit(
         db,
-        staff_user,
+        admin_user,
         action="app_trusted_source",
         target_type="app",
         target_id=app.id,
@@ -454,8 +734,16 @@ def reject_app(
     db: Session = Depends(get_db),
 ) -> AppDetailOut:
     app = _load_app_for_admin(db, app_id)
+    cleaned_note = payload.review_note.strip()
+    if staff_user.role != "admin":
+        if _find_active_takedown(db, app) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="该应用处于 DMCA/合规下架锁定状态，仅超级管理员可变更状态或备注",
+            )
+    _enforce_td_note_immutability(staff_user, app.review_note, cleaned_note)
     app.status = "rejected"
-    app.review_note = payload.review_note.strip()
+    app.review_note = cleaned_note
     app.updated_at = utcnow()
     record_staff_audit(
         db,
@@ -472,14 +760,17 @@ def reject_app(
 @router.post("/apps/{app_id}/unpublish", response_model=AppDetailOut)
 def unpublish_app(
     app_id: int,
-    payload: AdminRejectRequest | None = None,
+    payload: AdminUnpublishRequest | None = None,
     staff_user: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> AppDetailOut:
     app = _load_app_for_admin(db, app_id)
+    if payload and payload.review_note is not None:
+        cleaned_note = payload.review_note.strip()
+        _enforce_td_note_immutability(staff_user, app.review_note, cleaned_note)
+        if cleaned_note:
+            app.review_note = cleaned_note
     app.status = "unpublished"
-    if payload:
-        app.review_note = payload.review_note.strip()
     app.updated_at = utcnow()
     record_staff_audit(
         db,
@@ -543,14 +834,24 @@ def admin_review_queues_summary(
     _: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> AdminReviewQueuesSummaryOut:
-    """Live badge counts across all staff review queues (apps, claims, moderation alerts, flagged reviews)."""
+    """Live badge counts across all staff review queues (apps, claims, moderation, flagged reviews, takedowns)."""
+    now_utc = utcnow()
     pending_apps = db.scalar(
         select(func.count()).select_from(AppListing).where(AppListing.status == "pending_review")
     ) or 0
+    # Exclude expired pending_proof claims so badge counts never stay inflated by dead challenges.
     pending_claims = db.scalar(
         select(func.count())
         .select_from(AppClaimRequest)
-        .where(AppClaimRequest.status.in_(["pending_admin", "needs_more_info", "pending_proof"]))
+        .where(
+            or_(
+                AppClaimRequest.status.in_(["pending_admin", "needs_more_info"]),
+                and_(
+                    AppClaimRequest.status == "pending_proof",
+                    AppClaimRequest.expires_at > now_utc,
+                ),
+            )
+        )
     ) or 0
     pending_mod = db.scalar(
         select(func.count())
@@ -563,12 +864,20 @@ def admin_review_queues_summary(
         .where(AppReview.is_flagged_anomaly.is_(True))
         .where(AppReview.status == "published")
     ) or 0
+    pending_takedowns = db.scalar(
+        select(func.count())
+        .select_from(TakedownRequest)
+        .where(TakedownRequest.status.in_(("submitted", "under_review", "counter_notice")))
+    ) or 0
     return AdminReviewQueuesSummaryOut(
         pending_apps_count=int(pending_apps),
         pending_claims_count=int(pending_claims),
         pending_moderation_count=int(pending_mod),
         pending_reviews_count=int(pending_reviews),
-        total_pending_count=int(pending_apps + pending_claims + pending_mod + pending_reviews),
+        pending_takedowns_count=int(pending_takedowns),
+        total_pending_count=int(
+            pending_apps + pending_claims + pending_mod + pending_reviews + pending_takedowns
+        ),
     )
 
 
@@ -616,7 +925,8 @@ def admin_resolve_moderation_event(
     return ModerationEventOut.model_validate(ev)
 
 
-def _serialize_admin_review(rev: AppReview) -> AdminFlaggedReviewOut:
+def _serialize_admin_review(rev: AppReview, *, mask_email: bool = False) -> AdminFlaggedReviewOut:
+    raw_email = rev.user.email if rev.user else ""
     return AdminFlaggedReviewOut(
         id=rev.id,
         app_id=rev.app_id,
@@ -624,7 +934,7 @@ def _serialize_admin_review(rev: AppReview) -> AdminFlaggedReviewOut:
         app_slug=rev.app.slug if rev.app else "",
         user_id=rev.user_id,
         author_name=rev.user.display_name if rev.user else f"User #{rev.user_id}",
-        author_email=rev.user.email if rev.user else "",
+        author_email=_mask_staff_email(raw_email) if mask_email else raw_email,
         rating=rev.rating,
         title=rev.title,
         content=rev.content,
@@ -644,7 +954,7 @@ def admin_list_reviews(
     flagged_only: bool = Query(default=True),
     status_filter: str | None = Query(default=None, alias="status", pattern="^(published|hidden)$"),
     limit: int = Query(default=100, ge=1, le=500),
-    _: User = Depends(require_staff),
+    staff_user: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> list[AdminFlaggedReviewOut]:
     """List flagged anomalous reviews (or all reviews) for Community Volunteer & Admin moderation."""
@@ -654,7 +964,8 @@ def admin_list_reviews(
     if status_filter:
         stmt = stmt.where(AppReview.status == status_filter)
     rows = db.scalars(stmt.order_by(desc(AppReview.updated_at), desc(AppReview.id)).limit(limit)).all()
-    return [_serialize_admin_review(r) for r in rows]
+    mask_email = staff_user.role != "admin"
+    return [_serialize_admin_review(r, mask_email=mask_email) for r in rows]
 
 
 @router.post("/reviews/{review_id}/approve", response_model=AdminFlaggedReviewOut)
@@ -690,7 +1001,7 @@ def admin_approve_review(
     )
     db.commit()
     db.refresh(rev)
-    return _serialize_admin_review(rev)
+    return _serialize_admin_review(rev, mask_email=(staff_user.role != "admin"))
 
 
 @router.post("/reviews/{review_id}/hide", response_model=AdminFlaggedReviewOut)
@@ -724,7 +1035,7 @@ def admin_hide_review(
     )
     db.commit()
     db.refresh(rev)
-    return _serialize_admin_review(rev)
+    return _serialize_admin_review(rev, mask_email=(staff_user.role != "admin"))
 
 
 def _extract_quoted_app_name(summary: str) -> str:
@@ -740,31 +1051,53 @@ def admin_review_history(
     outcome: str = Query(default="all", pattern="^(all|approved|rejected|unpublished|blocked)$"),
     q: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=150, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     _: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> AdminReviewHistoryOut:
-    """Unified review & moderation history across staff decisions, auto-blocks/takedowns, and rejected/unpublished apps."""
+    """Unified review & moderation history across staff decisions, takedowns, auto-blocks, and rejected/unpublished apps."""
     audit_rows = db.scalars(
         select(StaffAuditLog)
-        .where(StaffAuditLog.action.in_(["app_publish", "app_reject", "app_unpublish"]))
+        .where(
+            StaffAuditLog.action.in_(
+                ["app_publish", "app_reject", "app_unpublish", "takedown_taken_down", "takedown_rejected"]
+            )
+        )
         .order_by(desc(StaffAuditLog.created_at), desc(StaffAuditLog.id))
-        .limit(300)
     ).all()
+    # Exclude soft `review_needed` alerts so they are never misclassified as unpublished takedowns.
     mod_rows = db.scalars(
         select(AppModerationEvent)
+        .where(AppModerationEvent.action.in_(["block", "takedown"]))
         .order_by(desc(AppModerationEvent.created_at), desc(AppModerationEvent.id))
-        .limit(300)
     ).all()
     inactive_apps = db.scalars(
         select(AppListing)
         .where(AppListing.status.in_(["rejected", "unpublished"]))
         .order_by(desc(AppListing.updated_at), desc(AppListing.id))
-        .limit(300)
     ).all()
+
+    takedown_ids: set[int] = {
+        int(r.target_id)
+        for r in audit_rows
+        if r.target_type == "takedown" and r.target_id is not None
+    }
+    takedowns_by_id: dict[int, TakedownRequest] = {}
+    if takedown_ids:
+        # Chunk `.in_(...)` queries in batches of 500 to stay safely below SQLite's 999 bind-parameter ceiling.
+        td_id_list = sorted(takedown_ids)
+        for i in range(0, len(td_id_list), _REVIEW_HISTORY_IN_CHUNK):
+            chunk = td_id_list[i : i + _REVIEW_HISTORY_IN_CHUNK]
+            for td in db.scalars(select(TakedownRequest).where(TakedownRequest.id.in_(chunk))).all():
+                takedowns_by_id[td.id] = td
 
     referenced_app_ids: set[int] = set()
     for r in audit_rows:
-        if r.target_id is not None:
+        if r.target_type == "takedown" and r.target_id is not None:
+            td = takedowns_by_id.get(int(r.target_id))
+            if td and td.app_id is not None:
+                referenced_app_ids.add(int(td.app_id))
+        elif r.target_id is not None:
             referenced_app_ids.add(int(r.target_id))
     for m in mod_rows:
         if m.app_id is not None:
@@ -773,21 +1106,60 @@ def admin_review_history(
     apps_by_id: dict[int, AppListing] = {a.id: a for a in inactive_apps}
     missing_ids = referenced_app_ids - set(apps_by_id.keys())
     if missing_ids:
-        for a in db.scalars(select(AppListing).where(AppListing.id.in_(missing_ids))).all():
-            apps_by_id[a.id] = a
+        missing_list = sorted(missing_ids)
+        for i in range(0, len(missing_list), _REVIEW_HISTORY_IN_CHUNK):
+            chunk = missing_list[i : i + _REVIEW_HISTORY_IN_CHUNK]
+            for a in db.scalars(select(AppListing).where(AppListing.id.in_(chunk))).all():
+                apps_by_id[a.id] = a
 
     merged: list[AdminReviewHistoryItemOut] = []
+    # Track app IDs already represented by a staff reject/unpublish/takedown audit or
+    # auto-moderation event so we do not emit duplicate fallback `status_snapshot` rows.
     covered_negative_app_ids: set[int] = set()
 
     action_to_outcome = {
         "app_publish": "approved",
         "app_reject": "rejected",
         "app_unpublish": "unpublished",
+        "takedown_taken_down": "unpublished",
+        "takedown_rejected": "rejected",
     }
 
     for r in audit_rows:
-        app = apps_by_id.get(r.target_id) if r.target_id is not None else None
         out_kind = action_to_outcome.get(r.action, "approved")
+        if r.target_type == "takedown":
+            td = takedowns_by_id.get(int(r.target_id)) if r.target_id is not None else None
+            app = apps_by_id.get(td.app_id) if (td and td.app_id is not None) else None
+            resolved_app_id = app.id if app else (td.app_id if td else None)
+            if resolved_app_id is not None and out_kind == "unpublished":
+                covered_negative_app_ids.add(int(resolved_app_id))
+            app_name = (
+                app.name
+                if app
+                else ((td.app_slug if td and td.app_slug else None) or (td.reference_id if td else f"Takedown #{r.target_id or r.id}"))
+            )
+            merged.append(
+                AdminReviewHistoryItemOut(
+                    id=f"audit-{r.id}",
+                    source="staff_review",
+                    outcome=out_kind,
+                    app_id=resolved_app_id,
+                    app_name=app_name,
+                    app_slug=app.slug if app else (td.app_slug if td and td.app_slug else None),
+                    bundle_name=app.bundle_name if app else None,
+                    github_repo=app.github_repo if app else None,
+                    current_status=app.status if app else (td.status if td else None),
+                    category=app.category if app else (td.report_type if td else None),
+                    actor_name=r.actor_name or "Staff",
+                    actor_role=r.actor_role or "staff",
+                    reason=r.summary or (td.resolution_note or "" if td else ""),
+                    trigger_source=r.action,
+                    created_at=r.created_at,
+                )
+            )
+            continue
+
+        app = apps_by_id.get(r.target_id) if r.target_id is not None else None
         if r.target_id is not None and out_kind in ("rejected", "unpublished"):
             covered_negative_app_ids.add(int(r.target_id))
         app_name = app.name if app else (_extract_quoted_app_name(r.summary) or f"App #{r.target_id or r.id}")
@@ -876,6 +1248,7 @@ def admin_review_history(
             hay = " ".join(
                 [
                     item.app_name.lower(),
+                    (item.app_slug or "").lower(),
                     (item.bundle_name or "").lower(),
                     (item.github_repo or "").lower(),
                     (item.actor_name or "").lower(),
@@ -888,12 +1261,12 @@ def admin_review_history(
         filtered.append(item)
 
     return AdminReviewHistoryOut(
-        total=len(merged),
+        total=len(filtered),
         approved_count=approved_count,
         rejected_count=rejected_count,
         unpublished_count=unpublished_count,
         blocked_count=blocked_count,
-        items=filtered[:limit],
+        items=filtered[offset : offset + limit],
     )
 
 
@@ -1042,7 +1415,7 @@ def admin_list_developers(
     auth_provider: str | None = Query(default=None, pattern="^(all|email|google|both)$"),
     status_filter: str | None = Query(default=None, alias="status", pattern="^(all|active|disabled)$"),
     has_apps: str | None = Query(default=None, pattern="^(all|yes|no)$"),
-    _: User = Depends(require_staff),
+    _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AdminDevelopersOverviewOut:
     """Return registered developer statistics, 14-day signup trend, and filterable user directory."""
@@ -1169,7 +1542,7 @@ def admin_list_developers(
 @router.get("/developers/{user_id}", response_model=AdminDeveloperDetailOut)
 def admin_get_developer_detail(
     user_id: int,
-    _: User = Depends(require_staff),
+    _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AdminDeveloperDetailOut:
     user = db.get(User, user_id)
@@ -1250,6 +1623,26 @@ def admin_update_developer(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能停用管理员账号")
             target.is_active = False
             target.token_version = int(target.token_version or 1) + 1
+            # If the disabled user is an active community volunteer, immediately offboard
+            # their VolunteerMembership and demote their role so disabled volunteers never
+            # stay listed as active volunteers (A2-21).
+            now_utc = utcnow()
+            active_mems = db.scalars(
+                select(VolunteerMembership).where(
+                    VolunteerMembership.user_id == target.id,
+                    VolunteerMembership.status == "active",
+                )
+            ).all()
+            if target.role == "volunteer" or active_mems:
+                offboard_reason = (payload.reason or "").strip() or "账号已停用，自动回收志愿者权限"
+                for mem in active_mems:
+                    mem.status = "offboarded"
+                    mem.offboarded_at = now_utc
+                    mem.offboarded_by_user_id = admin_user.id
+                    mem.offboard_type = "admin_removed"
+                    mem.offboard_reason = offboard_reason
+                target.role = "developer"
+                changes.append("同步离职并回收志愿者角色")
             action_name = "developer_disable"
             changes.append("停用账号并吊销会话")
         else:
@@ -1289,10 +1682,10 @@ def _serialize_email_settings(db: Session, row: EmailNotificationSettings) -> Ad
         cloudflare_account_id=eff_account,
         api_token_configured=bool(eff_token),
         api_token_preview=mask_secret_token(eff_token),
-        sending_domain=row.sending_domain or "mart.qabc.net",
-        from_email=row.from_email or "support@mart.qabc.net",
-        from_name=row.from_name or "Qmart",
-        reply_to_email=row.reply_to_email or "support@mart.qabc.net",
+        sending_domain=row.sending_domain or _config.CF_EMAIL_SENDING_DOMAIN,
+        from_email=row.from_email or _config.CF_EMAIL_FROM_ADDRESS,
+        from_name=row.from_name or _config.CF_EMAIL_FROM_NAME,
+        reply_to_email=row.reply_to_email or _config.CF_EMAIL_REPLY_TO,
         default_locale=row.default_locale or "auto",
         auto_send_on_publish=bool(row.auto_send_on_publish),
         auto_send_on_claim=bool(row.auto_send_on_claim),
@@ -1304,12 +1697,11 @@ def _serialize_email_settings(db: Session, row: EmailNotificationSettings) -> Ad
 
 @router.get("/email-settings", response_model=AdminEmailSettingsOut)
 def admin_get_email_settings(
-    _: User = Depends(require_staff),
+    _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AdminEmailSettingsOut:
-    """Return Cloudflare Email Sending configuration (API token masked) and recent delivery logs."""
-    row = get_or_init_email_settings(db)
-    db.commit()
+    """Super Admin only: return Cloudflare Email Sending configuration (API token masked) and recent delivery logs."""
+    row = get_or_init_email_settings(db, create_if_missing=False)
     return _serialize_email_settings(db, row)
 
 
@@ -1325,6 +1717,11 @@ def admin_update_email_settings(
 
     if payload.cloudflare_account_id is not None:
         clean_aid = payload.cloudflare_account_id.strip()
+        if clean_aid and not _CF_ACCOUNT_ID_RE.match(clean_aid):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cloudflare Account ID 格式无效（需为 32 位十六进制字符）",
+            )
         if clean_aid != row.cloudflare_account_id:
             row.cloudflare_account_id = clean_aid
             changes.append("更新 Cloudflare Account ID")
@@ -1353,7 +1750,9 @@ def admin_update_email_settings(
             changes.append(f"发件邮箱->{clean_from}")
 
     if payload.from_name is not None:
-        clean_name = payload.from_name.strip() or "Qmart"
+        clean_name = re.sub(r"[\x00-\x1f\x7f\u0085\u2028\u2029]+", " ", payload.from_name).strip() or (
+            _config.CF_EMAIL_FROM_NAME or "Qmart Open Core"
+        )
         if clean_name != row.from_name:
             row.from_name = clean_name
             changes.append(f"发件人名称->{clean_name}")
@@ -1409,13 +1808,15 @@ def admin_verify_email_token(
     db: Session = Depends(get_db),
 ) -> AdminEmailVerifyOut:
     """Verify configured Cloudflare Email Sending API token (read-only, does not send mail)."""
-    row = get_or_init_email_settings(db)
+    row = get_or_init_email_settings(db, create_if_missing=False)
     token = _resolve_effective_token(row)
     account_id = _resolve_effective_account_id(row)
     result = verify_cloudflare_token(token, account_id)
-    if result.get("discovered_account_id") and not row.cloudflare_account_id:
-        row.cloudflare_account_id = str(result["discovered_account_id"])
-        row.updated_at = utcnow()
+    discovered = str(result.get("discovered_account_id") or "").strip()
+    if discovered and _CF_ACCOUNT_ID_RE.match(discovered) and not row.cloudflare_account_id:
+        persisted = get_or_init_email_settings(db, create_if_missing=True)
+        persisted.cloudflare_account_id = discovered
+        persisted.updated_at = utcnow()
         db.commit()
     return AdminEmailVerifyOut(
         valid=bool(result.get("valid")),
@@ -1466,7 +1867,7 @@ def admin_preview_email_template(
     db: Session = Depends(get_db),
 ) -> AdminEmailPreviewOut:
     """Render live multilingual preview of Qmart transactional developer emails."""
-    row = get_or_init_email_settings(db)
+    row = get_or_init_email_settings(db, create_if_missing=False)
     dev_name = payload.developer_name or "Alex Chen"
     app_name = payload.app_name or "Qodex"
     app_slug = "qodex"
@@ -1492,6 +1893,7 @@ def admin_preview_email_template(
         icon_url = app.icon_url
         theme_color = app.theme_color
 
+    fallback_email = CF_EMAIL_FROM_ADDRESS or "noreply@example.com"
     if payload.template_key == "app_claimed":
         rendered = render_app_claimed_email(
             locale=payload.locale,
@@ -1508,7 +1910,7 @@ def admin_preview_email_template(
             icon_url=icon_url,
             theme_color=theme_color,
             public_base_url=PUBLIC_BASE_URL,
-            support_email=row.reply_to_email or row.from_email or "support@mart.qabc.net",
+            support_email=row.reply_to_email or row.from_email or fallback_email,
         )
     else:
         rendered = render_app_published_email(
@@ -1525,7 +1927,7 @@ def admin_preview_email_template(
             icon_url=icon_url,
             theme_color=theme_color,
             public_base_url=PUBLIC_BASE_URL,
-            support_email=row.reply_to_email or row.from_email or "support@mart.qabc.net",
+            support_email=row.reply_to_email or row.from_email or fallback_email,
         )
     return AdminEmailPreviewOut(
         locale=rendered.locale,
@@ -1547,7 +1949,7 @@ def admin_send_test_email(
     if not is_deliverable_email(to_email):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="测试收件人邮箱格式无效")
 
-    row = get_or_init_email_settings(db)
+    row = get_or_init_email_settings(db, create_if_missing=False)
     token = _resolve_effective_token(row)
     account_id = _resolve_effective_account_id(row)
     showcase = _pick_preview_showcase_app(db)
@@ -1561,6 +1963,7 @@ def admin_send_test_email(
     sample_icon = showcase.icon_url if showcase else None
     sample_theme = showcase.theme_color if showcase else None
 
+    fallback_email = CF_EMAIL_FROM_ADDRESS or "noreply@example.com"
     if payload.template_key == "app_claimed":
         rendered = render_app_claimed_email(
             locale=payload.locale,
@@ -1576,7 +1979,7 @@ def admin_send_test_email(
             icon_url=sample_icon,
             theme_color=sample_theme,
             public_base_url=PUBLIC_BASE_URL,
-            support_email=row.reply_to_email or row.from_email or "support@mart.qabc.net",
+            support_email=row.reply_to_email or row.from_email or fallback_email,
         )
         log_template_key = "test_claim"
     else:
@@ -1594,17 +1997,17 @@ def admin_send_test_email(
             icon_url=sample_icon,
             theme_color=sample_theme,
             public_base_url=PUBLIC_BASE_URL,
-            support_email=row.reply_to_email or row.from_email or "support@mart.qabc.net",
+            support_email=row.reply_to_email or row.from_email or fallback_email,
         )
         log_template_key = "test"
     ok, msg_id, err = send_cloudflare_email(
         api_token=token,
         account_id=account_id,
-        from_email=row.from_email or "support@mart.qabc.net",
-        from_name=row.from_name or "Qmart",
+        from_email=row.from_email or fallback_email,
+        from_name=row.from_name or CF_EMAIL_FROM_NAME or "Qmart Open Core",
         to_email=to_email,
         to_name=admin_user.display_name or "",
-        reply_to_email=row.reply_to_email or row.from_email or "support@mart.qabc.net",
+        reply_to_email=row.reply_to_email or row.from_email or fallback_email,
         subject=f"[Test] {rendered.subject}",
         html=rendered.html,
         text=rendered.text,

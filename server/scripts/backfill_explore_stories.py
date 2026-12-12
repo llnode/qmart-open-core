@@ -1,16 +1,16 @@
-"""Backfill deeply crafted, frameless magazine-style editorial stories for all 11 Explore cards.
+"""Backfill frameless magazine-style editorial stories for Qmart Open Core Explore cards.
 
 Design principles:
 - Zero nested cards, zero mechanical sub-eyebrows.
 - Base prose uses crisp system default typography; opening leads & reflective pull-quotes
   use self-hosted literary typography (Proxima Nova + LXGW WenKai Screen).
-- Every app — especially inside multi-app stories (#4, #5, #6, #7, #9, #10) — receives
-  its own distinct, concrete functional story and frameless hairline capability highlights,
-  paired with cleanly framed in-device UI showcase crops (`ui-phone` / `ui-wide`).
+- Stories are keyed by stable slugs (`CARD_STORIES_BY_SLUG`) and matched in `main()` via
+  each card's `action_target` or linked `AppListing.slug` values instead of raw primary keys.
 - Native Qmart app list row (`{{APP_CARD:<slug>}}`) at the end of every app's story.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -20,34 +20,34 @@ if str(ROOT) not in sys.path:
 
 from sqlalchemy import select
 
-from qmart.database import SessionLocal, ensure_schema_columns
-from qmart.models import ExploreCard
+from qmart.database import Base, SessionLocal, engine, ensure_schema_columns
+from qmart.models import AppListing, ExploreCard
 
 CARD_STORIES: dict[int, str] = {
     # Card 1: Qodex — Single-app editorial essay
     1: """
 <p class="lead-paragraph">
-  写代码这件事，长久以来都被拴在一张固定的书桌前。直到某天下午，你在高铁靠窗的小桌板上摊开 MatePad，突然想起一个还没修完的界面抖动——如果手边这台设备本身就能看代码、跑构建、再把改好的安装包推到屏幕上亲自点一点，那会是什么感觉？
+  写代码这件事，长久以来都被拴在一张固定的书桌前。直到某天下午，你在高铁靠窗的小桌板上摊开 MatePad，突然想起一个还没修完的界面抖动——如果手边这台设备本身就能看代码、查 Diff、跑测试并同步工作流，那会是什么感觉？
 </p>
 
 <p>
-  <strong>Qodex</strong> 就是顺着这个念头长出来的。它没有把平板当成另一台电脑的远程投影，而是直接把移植后的 Codex App Server 搬进了 HarmonyOS 设备里。点开界面，对话、文件编辑、代码审查、终端和内置浏览器都在纯 ArkUI 的原生动效里自然衔接，像一间随时可以铺开图纸的随身工作台。
+  <strong>Qodex</strong> 就是顺着这个念头长出来的。它没有把平板当成另一台电脑的远程投影，而是直接把便携化开发工作台搬进了 HarmonyOS 设备里。点开界面，对话、文件编辑、代码审查、终端和内置预览浏览器都在纯 ArkUI 的原生动效里自然衔接，像一间随时可以铺开图纸的随身工作台。
 </p>
 
 {{APP_CROP:qodex|tablet:0|ui-wide|MatePad / PC 上的 Qodex 原生工作台：AI 对话、代码 Diff 与构建终端并肩展开}}
 
 <p>
-  在 MatePad、二合一和鸿蒙 PC 上，Qodex 2.0 把按需启动的 ARM64 Linux 环境也收进了同一个应用里。只要预先备好兼容的 DevEco CLI、Hvigor、SDK 与签名材料，你不必守着一台常驻云主机，就能在同一块屏幕上完成需求推演、修改代码、编译 HAP、签名并安装验收。
+  在 MatePad、二合一和鸿蒙 PC 上，Qodex 2.0 把按需启动的 ARM64 Linux 开发环境收进了同一个应用里。你不必守着一台常驻云主机，就能在同一块屏幕上完成需求推演、修改代码、运行单元测试与静态分析。
 </p>
 
 <p>
-  换到口袋里的鸿蒙手机，它又显得格外务实——源码安安静静地留在掌心，真正吃算力的编译任务通过 SSH 交给预先配置好的构建机，日志与安装包实时回传，再经签名与 HDC 通道直接装回手机眼前。平板和手机之间扫一下码，未完的对话与项目进度便顺滑接上。
+  换到口袋里的鸿蒙手机，它又显得格外务实——源码阅读与轻量改动留在掌心，真正吃算力的编译与集成任务通过 SSH 交给预先配置好的自有构建机，日志与状态实时回传。平板和手机之间扫一下码，未完的对话与项目进度便顺滑接上。
 </p>
 
 <ul class="feature-list">
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>端侧 Codex App Server</strong><span class="feature-sep"> — </span>原生 ArkUI 驱动对话、文件编辑、代码审查与终端，不再依赖卡顿的远程桌面。</div></li>
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>大屏本地 ARM64 Linux 闭环</strong><span class="feature-sep"> — </span>MatePad 与鸿蒙 PC 按需拉起编译环境，一站完成编辑、Hvigor 构包与装机验收。</div></li>
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>手机端 SSH 远端构建 + 扫码续接</strong><span class="feature-sep"> — </span>掌心轻量修改、构建机高效编译，实时回传 HAP 并通过 HDC 直接落到真机。</div></li>
+  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>端侧原生代码工作台</strong><span class="feature-sep"> — </span>原生 ArkUI 驱动对话、文件编辑、代码审查与终端，不再依赖卡顿的远程桌面。</div></li>
+  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>大屏本地 ARM64 Linux 闭环</strong><span class="feature-sep"> — </span>MatePad 与鸿蒙 PC 按需拉起开发环境，一站完成编辑、测试与工程校验。</div></li>
+  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>手机端 SSH 远端构建 + 扫码续接</strong><span class="feature-sep"> — </span>掌心轻量审查、自有构建机高效执行，日志实时回传并支持跨设备扫码续接。</div></li>
 </ul>
 
 {{APP_DUO:qodex|phone:0|ui-phone|phone:1|ui-phone|从掌心代码审查到远程构建流水线，同一套工具链安静流转}}
@@ -147,9 +147,9 @@ CARD_STORIES: dict[int, str] = {
 <hr class="story-divider" />
 
 <section class="story-section">
-  <h2 class="app-heading">Quitter</h2>
+  <h2 class="app-heading">Qwitter</h2>
   <p>
-    长片看累了，切进 <strong>Quitter</strong> 翻翻世界各地的新鲜动态会格外轻快。它坚持 100% 纯血 ArkUI 绘制时间线，不塞入笨重网页壳，列表惯性滚动、顶部新帖提醒与双击顺滑回顶都带着鲜明的原生跟手感。
+    长片看累了，切进 <strong>Qwitter</strong> 翻翻世界各地的新鲜动态会格外轻快。它坚持 100% 纯血 ArkUI 绘制时间线，不塞入笨重网页壳，列表惯性滚动、顶部新帖提醒与双击顺滑回顶都带着鲜明的原生跟手感。
   </p>
   <p>
     读长串讨论时，子回复沿着原位层级清楚铺开，不会像传统单列列表那样看几层就丢了上下文；遇到多图摄影帖，全屏手势缩放与横滑切换利落干脆。更贴心的是离线快照机制——应用会悄悄缓存近 12 小时读过的 32 条内容与阅读位置，进出地铁隧道也不怕白屏，还能在 12 套个性图标里换一个合眼缘的桌面徽章。
@@ -159,8 +159,8 @@ CARD_STORIES: dict[int, str] = {
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>12 小时离线快照</strong><span class="feature-sep"> — </span>自动保存近期阅读记录与精确滚动位，弱网或离线打开依旧从容续读。</div></li>
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>折叠屏双栏与 12 套图标</strong><span class="feature-sep"> — </span>大屏自动展开时间线与详情双栏，支持自由切换个性化桌面图标。</div></li>
   </ul>
-  {{APP_CROP:quitter|phone:0|ui-phone|Quitter 时间线与五维搜索界面：纯血 ArkUI 轻快手感}}
-  {{APP_CARD:quitter}}
+  {{APP_CROP:qwitter|phone:0|ui-phone|Qwitter 时间线与五维搜索界面：纯血 ArkUI 轻快手感}}
+  {{APP_CARD:qwitter}}
 </section>
 
 <hr class="story-divider" />
@@ -182,16 +182,16 @@ CARD_STORIES: dict[int, str] = {
 </section>
 """.strip(),
 
-    # Card 5: Quitter 与本周值得装的新锐应用 (Multi-app: apps 6, 4, 5, 3)
+    # Card 5: Qwitter 与本周值得装的新锐应用 (Multi-app: apps 6, 4, 5, 3)
     5: """
 <p class="lead-paragraph">
   判断一款鸿蒙应用有没有真正在打磨细节，不用先看很长的功能表——手指松开后列表停住的阻尼、大屏展开时多栏衔接的比例、还有断网瞬间的从容程度，都会替开发者说真话。本周这四款纯血原生新作，覆盖阅读动态、跨协议聊天、4K 影音与智能邮件，每一款都藏着扎实的技术底子。
 </p>
 
 <section class="story-section">
-  <h2 class="app-heading">Quitter</h2>
+  <h2 class="app-heading">Qwitter</h2>
   <p>
-    很多第三方社交客户端输就输在「重」和「乱」。<strong>Quitter</strong> 反其道而行之，在纯血 ArkUI 之上搭出一套异常轻盈的 X 阅读流：官方网页通道完成登录与 2FA 验证，既守住账号安全，又保留原生级别的滑动流畅度。
+    很多第三方社交客户端输就输在「重」和「乱」。<strong>Qwitter</strong> 反其道而行之，在纯血 ArkUI 之上搭出一套异常轻盈的 X 阅读流：官方网页通道完成登录与 2FA 验证，既守住账号安全，又保留原生级别的滑动流畅度。
   </p>
   <p>
     无论是按「热门 / 最新 / 用户 / 媒体 / 列表」五维精准检索，还是在平板与折叠屏上左侧刷时间线、右侧直接展开整串层级回复，都显得干脆利落。搭配 12 小时本地离线快照，通勤途中断网也能接着把刚才没看完的长帖读完。
@@ -201,8 +201,8 @@ CARD_STORIES: dict[int, str] = {
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>原位层级回复与离线快照</strong><span class="feature-sep"> — </span>长讨论上下文一目了然，近 12 小时 32 条动态自动缓存续读。</div></li>
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>12 套个性桌面图标</strong><span class="feature-sep"> — </span>内建多风格图标主题，随心搭配你的鸿蒙主屏美学。</div></li>
   </ul>
-  {{APP_DUO:quitter|phone:0|ui-phone|phone:1|ui-phone|时间线搜索与多图手势看图界面：克制清爽、一滑到底}}
-  {{APP_CARD:quitter}}
+  {{APP_DUO:qwitter|phone:0|ui-phone|phone:1|ui-phone|时间线搜索与多图手势看图界面：克制清爽、一滑到底}}
+  {{APP_CARD:qwitter}}
 </section>
 
 <hr class="story-divider" />
@@ -326,7 +326,7 @@ CARD_STORIES: dict[int, str] = {
   </p>
   <ul class="feature-list">
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>源码本地留存</strong><span class="feature-sep"> — </span>在 MatePad、鸿蒙 PC 与手机上直接检视 Diff 与完整工程目录。</div></li>
-    <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>可控本地/自有构建流</strong><span class="feature-sep"> — </span>不依赖陌生第三方云编译平台，签名与 HDC 安装全程透明。</div></li>
+    <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>可控本地/自有构建流</strong><span class="feature-sep"> — </span>不依赖陌生第三方云编译平台，工程目录与远程 SSH 执行全程透明可控。</div></li>
   </ul>
   {{APP_CROP:qodex|pc_2in1:0|ui-wide|Qodex 桌面级开发工作台：源码、Diff 与终端一目了然}}
   {{APP_CARD:qodex}}
@@ -385,16 +385,16 @@ CARD_STORIES: dict[int, str] = {
 <hr class="story-divider" />
 
 <section class="story-section">
-  <h2 class="app-heading">Quitter</h2>
+  <h2 class="app-heading">Qwitter</h2>
   <p>
-    临睡前刷一会儿社区与创作者动态，<strong>Quitter</strong> 凭纯血 ArkUI 带来了极其跟手的滑动质感。五维分类搜索、全屏多图手势浏览、原位展开的层级回复，加上 12 小时本地离线快照与 12 款可选桌面图标，让信息浏览重新变得轻盈愉悦。
+    临睡前刷一会儿社区与创作者动态，<strong>Qwitter</strong> 凭纯血 ArkUI 带来了极其跟手的滑动质感。五维分类搜索、全屏多图手势浏览、原位展开的层级回复，加上 12 小时本地离线快照与 12 款可选桌面图标，让信息浏览重新变得轻盈愉悦。
   </p>
   <ul class="feature-list">
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>双栏大屏 + 层级回复</strong><span class="feature-sep"> — </span>手机顺手单滑、折叠屏与平板双栏同看，长讨论不丢上下文。</div></li>
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>离线快照与个性图标</strong><span class="feature-sep"> — </span>自动留存近期 32 条阅读进度，内置 12 套个性图标随心更换。</div></li>
   </ul>
-  {{APP_CROP:quitter|phone:0|ui-phone|夜晚的片刻漫游：原生时间线与五维快捷搜索}}
-  {{APP_CARD:quitter}}
+  {{APP_CROP:qwitter|phone:0|ui-phone|夜晚的片刻漫游：原生时间线与五维快捷搜索}}
+  {{APP_CARD:qwitter}}
 </section>
 
 <hr class="story-divider" />
@@ -500,7 +500,7 @@ CARD_STORIES: dict[int, str] = {
 <section class="story-section">
   <h2 class="app-heading">Qodex</h2>
   <p>
-    把 Codex App Server 搬到鸿蒙端侧的原生 AI 开发工作台。平板与鸿蒙 PC 上可按需启动 ARM64 Linux 环境完成改代码、Hvigor 构包、签名到真机安装的一体闭环；手机上则轻巧对接自有 SSH 构建机与 HDC 调试通道，让灵感不必再等到回到书桌前。
+    把便携代码工作台搬到鸿蒙端侧的原生 AI 开发工具。平板与鸿蒙 PC 上可按需启动 ARM64 Linux 环境完成改代码、查 Diff 与跑测试的顺畅闭环；手机上则轻巧对接自有 SSH 构建机，让灵感不必再等到回到书桌前。
   </p>
   <ul class="feature-list">
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>端侧全功能开发工作台</strong><span class="feature-sep"> — </span>原生 ArkUI 串联对话、文件 Diff、终端与内置预览浏览器。</div></li>
@@ -558,7 +558,7 @@ CARD_STORIES: dict[int, str] = {
 <hr class="story-divider" />
 
 <section class="story-section">
-  <h2 class="app-heading">Quitter</h2>
+  <h2 class="app-heading">Qwitter</h2>
   <p>
     纯血 ArkUI 绘制的 X 客户端，双栏时间线轻快跟手。支持五维分类搜索、全屏多图手势浏览、原位展开的层级回复，并贴心内置 12 小时离线阅读快照与 12 套个性桌面图标。
   </p>
@@ -566,37 +566,37 @@ CARD_STORIES: dict[int, str] = {
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>五维搜索 + 层级讨论流</strong><span class="feature-sep"> — </span>热门、最新、用户、媒体、列表一键筛选，回复脉络清晰。</div></li>
     <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>离线快照 + 双栏大屏</strong><span class="feature-sep"> — </span>弱网也能接续阅读，折叠屏与平板自动展开双栏视图。</div></li>
   </ul>
-  {{APP_CROP:quitter|phone:0|ui-phone|Quitter 原生时间线与多图阅读流}}
-  {{APP_CARD:quitter}}
+  {{APP_CROP:qwitter|phone:0|ui-phone|Qwitter 原生时间线与多图阅读流}}
+  {{APP_CARD:qwitter}}
 </section>
 """.strip(),
 
-    # Card 11: 开源鸿蒙应用 · GitHub Release 一键上架
+    # Card 11: 开源鸿蒙应用 · GitHub Release 目录接入与官方渠道联动
     11: """
 <p class="lead-paragraph">
-  许多让人眼前一亮的鸿蒙独立应用，起初都只是某个深夜被推送到 GitHub Releases 里的第一个 <code>.hap</code> 文件。代码写得再用心，如果只静静躺在仓库角落里，很少有人会恰好路过它。
+  许多让人眼前一亮的鸿蒙独立应用，最初都诞生在开发者深夜维护的 GitHub 仓库里。代码写得再用心，如果缺少清晰的目录展示、三端截图与官方下载入口，很少有人会恰好路过它。
 </p>
 
 <p>
-  我们在 Qmart 里搭起了一条轻盈的发布通道，就是想省去独立开发者反复搬运安装包、手动填表格的繁琐。不管你的项目完全开源，还是只习惯在 GitHub Releases 分发编译好的 <code>.hap</code> 或 <code>.app</code> 安装包，只要填入仓库地址，服务端便会自动解析真实包名、版本号、最低兼容 API、声明权限与清晰图标，顺带整理好更新日志与三端截图。
+  我们在 Qmart Open Core 里搭起了一条透明、合规的开源目录通道，帮助开发者把项目展示与版本动态整理得井井有条。填入你的 GitHub 仓库与华为应用市场（AppGallery）或 AppTest 邀测链接后，系统即可自动梳理应用包名、版本日志、最低兼容 API、声明权限与三端截图，并按访客所在区域精准呈现对应的官方获取渠道。
 </p>
 
 <p>
-  上架之后，你依然可以把全部精力留给写代码本身。Qmart 会以温和恰当的频率自动检查仓库的新 Release，用户下拉详情页也能随时手动刷新；一旦你发布了新版本，已安装用户便会收到 <strong>WebPush</strong> 更新提醒与角标提示，像使用系统商店一样自然完成升级。
+  上架之后，你依然可以把全部精力留给写代码本身。接入零密钥的 <strong>GitHub Actions OIDC</strong> 工作流，即可在发布新 Release 时自动认证仓库归属、同步最新更新说明与区域渠道元数据；关注该应用的用户还能通过主动订阅收到版本更新提醒。
 </p>
 
 <p>
-  如果你发现社区已经提前收录了你的开源作品，随时可以通过 GitHub 文件、Release、DNS TXT 或签名证书完成开发者认领，点亮专属认证蓝盾并接管多端展示。同时支持关联华为应用市场（AppGallery）或 AppTest 邀测链接，让用户自由选择最顺手的安装通道。
+  如果你发现社区已经提前收录了你的开源作品，随时可以通过 GitHub 文件、Release、DNS TXT 或 OIDC 完成开发者认领，点亮专属认证蓝盾并接管多端展示，让用户清晰区分官方直连渠道与开源项目主页。
 </p>
 
 <ul class="feature-list">
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>GitHub Release 自动解析与追更</strong><span class="feature-sep"> — </span>自动提取包名、图标、最低 API 与权限清单，新版本发布即时推送提醒。</div></li>
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>多渠道认领与官方蓝盾</strong><span class="feature-sep"> — </span>支持仓库文件、Release、DNS TXT 与 HAP 证书四种权属核验方式。</div></li>
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>AppGallery / AppTest 直连联动</strong><span class="feature-sep"> — </span>已上架或邀测应用可在详情页直接展示官方徽章与一键跳转入口。</div></li>
+  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>GitHub Release 元数据同步与更新提醒</strong><span class="feature-sep"> — </span>自动整理版本日志、最低 API 与权限清单，结合 OIDC 实现零密钥发布同步。</div></li>
+  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>多渠道认领与官方蓝盾</strong><span class="feature-sep"> — </span>支持 GitHub Actions OIDC、仓库文件、Release 与 DNS TXT 权属核验。</div></li>
+  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>AppGallery / AppTest 区域精准联动</strong><span class="feature-sep"> — </span>按地区合规匹配华为应用市场正式版与 AppTest 邀测入口，一键直达官方渠道。</div></li>
 </ul>
 
 <p class="story-whisper">
-  支持 Google 一键登录与邮箱注册。带上你的 GitHub 仓库或本地安装包，让更多鸿蒙用户遇见你的作品。
+  支持邮箱注册与可选 OAuth 登录。带上你的开源仓库与官方渠道链接，让更多鸿蒙用户遇见你的作品。
 </p>
 
 {{DEV_UPLOAD_CTA}}
@@ -738,7 +738,7 @@ CARD_STORIES: dict[int, str] = {
 {{APP_CARD:handysend}}
 """.strip(),
 
-    # Card 16: 澄笺 (ChengJian / app-95) — Local-first luminous Markdown studio editorial story
+    # Card 16: 澄笺 (ChengJian / LiteMdReader) — Local-first luminous Markdown studio editorial story
     16: """
 <p class="lead-paragraph">
   「澄」是澄澈透光，「笺」是文人读写的纸笺。当越来越多笔记软件逼你注册云账号、在冗余弹窗里消费注意力时，开源纯血鸿蒙应用<strong>澄笺</strong>选择把全部数据留在本机，只给你一方安安静静、能渲染公式与图表的透光书桌。
@@ -767,70 +767,94 @@ CARD_STORIES: dict[int, str] = {
   澄心执笔，笺上生光——当写作工具足够安静且忠于本地，思考本身便有了重量。
 </p>
 
-{{APP_CARD:app-95}}
-""".strip(),
-
-    # Card 17: DSH Go (dsh-go) — Official upstream ccch1mneyyy/dsh-Go v1.7.0 editorial story
-    17: """
-<p class="lead-paragraph">
-  以前想在手机或平板上让 AI 真正动手写代码、跑脚本、生成报表，总绕不开简陋的网页对话或繁琐的终端折腾。如今，由原作者 <code>ccch1mneyyy</code> 打造、在 GitHub 斩获近四万星标的开源项目 <strong>DSH Go</strong> 带着官方鸿蒙版 <strong>v1.7.0</strong> 正式登陆 Qmart，把本机 Linux 沙盒与多主机远程工作台一并装进了随身设备。
-</p>
-
-<p>
-  <strong>DSH Go</strong>（<code>ccch1mneyyy/dsh-Go</code>）是一款基于 <code>AGPL-3.0</code> 协议开源的 DeepSeek Harness 跨平台独立社区客户端（非 DeepSeek 官方应用）。最先让人眼前一亮的，是它内置了完整的本地 Linux 运行环境（Ubuntu + Node.js + DSH 引擎），无需 Root 也不必额外折腾终端容器——在手机上直接下达任务，就能跑脚本、算账单、生成 Excel 表格与趋势图表并把交付文件清晰列在对话下方。
-</p>
-
-{{APP_CROP:dsh-go|tablet:0|ui-wide|DSH Go 官方 v1.7.0 平板双栏与横屏自适应界面：左侧会话列表与右侧交付结果同屏展开}}
-
-<p>
-  当你真正的工程仓库躺在书房电脑、工作室 Mac 或云端服务器里时，只需拉起底部的「切换主机」面板，通过 <code>SSH</code> 或 <code>ds-harness-remote</code> 即可一键切到远程环境，把手机和平板变成随身工程控制台——查看终端执行过程、核对代码 Diff、补跑单元测试一气呵成。面对耗时较长的多步任务，你不必干等输出结束：<strong>生成中随时插话纠偏</strong>或排队追加下一条指令，冗长的工具调用会自动折叠成清爽摘要，支持消息版本原地切换、行内图片预览、HTML / SVG / 音视频 / ZIP 文件直看，以及鸿蒙端的<strong>后台与锁屏实时语音通话</strong>。
-</p>
-
-{{APP_CROP:dsh-go|tablet:1|ui-wide|本机运行与多主机 SSH 一键遥控：在一台鸿蒙设备上串联手机本地沙盒、桌面 Mac 与远程服务器}}
-
-<p>
-  细节打磨同样处处见功力：如果你更习惯熟悉的网页布局，只需一键即可在原生界面与官方 Web 视图间无损切换；「手机操控」支持快速通道与参数化技能脚本录制回放，并配备<strong>每次都询问 / 本任务免确认 / 始终免确认</strong>三档确认机制，对密码、验证码、付款和系统设置等敏感操作严格设防。完成一次精彩协作后，还能生成多种风格的长图分享卡片、执行过程回放页或可设有效期、随时撤销的端到端加密链接，并能在主题工作室里挑一套雾蓝或玻璃质感配色，让像素鲸鱼 Deepy 与鲸娘陪你把活干完。
-</p>
-
-<ul class="feature-list">
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>本机 Ubuntu 沙盒 + 多主机 SSH 遥控</strong><span class="feature-sep"> — </span>内置本地 Linux 与 Node.js 环境免 Root 直跑任务，同时支持一键切换电脑、Mac 与服务器查看实时代码 Diff。</div></li>
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>生成中随时插话与全能文件预览</strong><span class="feature-sep"> — </span>流式回复中可实时插话纠偏或排队追问，工具步骤自动折叠，内置 HTML / SVG / 音视频 / ZIP 预览与鸿蒙后台语音通话。</div></li>
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>手机操控与三档安全确认护航</strong><span class="feature-sep"> — </span>支持技能脚本录制回放，敏感操作受逐级授权保护，自动化效率与安全边界清晰兼得。</div></li>
-  <li class="feature-item"><span class="feature-dot"></span><div class="feature-copy"><strong>平板双栏、原生/网页切换与加密分享</strong><span class="feature-sep"> — </span>大屏横屏原生双栏布局、原生与 Web 视图一键互切、可撤销端到端加密链接、主题工作室与像素鲸鱼桌宠一次齐备。</div></li>
-</ul>
-
-{{APP_DUO:dsh-go|phone:2|ui-phone|phone:3|ui-phone|手机端实拍体验：生成中实时插话排队（左）与手机操控三档安全确认（右）}}
-
-<p class="story-whisper">
-  认准原作者 ccch1mneyyy 官方开源仓库（AGPL-3.0）——从本机沙盒到远程主机，把一整套趁手的 AI 工作台稳稳装进口袋。
-</p>
-
-{{APP_CARD:dsh-go}}
+{{APP_CARD:litemdreader}}
 """.strip(),
 }
 
-# Rich bespoke editorial covers for DB cards whose cover was missing or mismatched
-CARD_COVER_UPGRADES: dict[int, str] = {
-    1: "/media/explore/covers/cat_dev.jpg",
-    9: "/media/explore/covers/cat_media.jpg",
-    10: "/media/explore/covers/cat_charts.jpg",
+# Slug-keyed lookup table used by `main()` so backfills never depend on brittle integer primary keys.
+CARD_STORIES_BY_SLUG: dict[str, str] = {
+    "qodex": CARD_STORIES[1],
+    "qly": CARD_STORIES[2],
+    "qilo": CARD_STORIES[3],
+    "qflick-collection": CARD_STORIES[4],
+    "qwitter-picks": CARD_STORIES[5],
+    "safehouse-suite": CARD_STORIES[6],
+    "q-suite": CARD_STORIES[7],
+    "safehouse": CARD_STORIES[8],
+    "qly-qflick": CARD_STORIES[9],
+    "top-charts": CARD_STORIES[10],
+    "developer_upload": CARD_STORIES[11],
+    "qflick": CARD_STORIES[12],
+    "qwitter": CARD_STORIES[13],
+    "aira": CARD_STORIES[14],
+    "handysend": CARD_STORIES[15],
+    "litemdreader": CARD_STORIES[16],
 }
+
+# Optional cover upgrades keyed by story slug (never raw database primary keys).
+CARD_COVER_UPGRADES_BY_SLUG: dict[str, str] = {
+    "qodex": "/media/explore/covers/cat_dev.jpg",
+    "qly-qflick": "/media/explore/covers/cat_media.jpg",
+    "top-charts": "/media/explore/covers/cat_charts.jpg",
+}
+
+
+def _resolve_card_story_key(card: ExploreCard, slug_by_app_id: dict[int, str]) -> str | None:
+    """Resolve a card's editorial story key from `action_target` or linked app slugs."""
+    target = (card.action_target or "").strip().lower()
+    if target in CARD_STORIES_BY_SLUG:
+        return target
+
+    try:
+        raw_ids = json.loads(card.app_ids_json or "[]")
+        app_ids = [int(x) for x in raw_ids if str(x).isdigit()]
+    except Exception:
+        app_ids = []
+
+    slugs = [slug_by_app_id[aid].lower() for aid in app_ids if aid in slug_by_app_id]
+    if len(slugs) == 1 and slugs[0] in CARD_STORIES_BY_SLUG:
+        return slugs[0]
+    slug_set = set(slugs)
+    if {"qly", "qflick"} == slug_set:
+        return "qly-qflick"
+    if {"qflick", "qwitter", "qly"} == slug_set:
+        return "qflick-collection"
+    if {"qwitter", "qilo", "qflick", "qly"} == slug_set:
+        return "qwitter-picks"
+    if {"safehouse", "qly", "qilo", "qodex"} == slug_set:
+        return "safehouse-suite"
+    if {"qly", "qilo", "qflick", "qwitter", "safehouse"} == slug_set:
+        return "q-suite"
+    if {"qodex", "qly", "qilo", "qflick", "qwitter"} == slug_set:
+        return "top-charts"
+    return None
 
 
 def main() -> None:
+    Base.metadata.create_all(bind=engine, checkfirst=True)
     ensure_schema_columns()
     updated = 0
     with SessionLocal() as db:
+        slug_by_app_id = {
+            app_id: slug
+            for app_id, slug in db.execute(select(AppListing.id, AppListing.slug)).all()
+        }
         cards = db.scalars(select(ExploreCard).order_by(ExploreCard.id.asc())).all()
         for card in cards:
-            story = CARD_STORIES.get(card.id)
+            story_key = _resolve_card_story_key(card, slug_by_app_id)
+            if not story_key:
+                continue
+            story = CARD_STORIES_BY_SLUG.get(story_key)
             if not story:
                 continue
             card.story_html = story
-            if card.id in CARD_COVER_UPGRADES:
-                card.cover_url = CARD_COVER_UPGRADES[card.id]
+            if story_key in CARD_COVER_UPGRADES_BY_SLUG:
+                card.cover_url = CARD_COVER_UPGRADES_BY_SLUG[story_key]
             updated += 1
-            print(f"[OK] card#{card.id:02d} ({card.card_type}) {card.title!r}: story_len={len(story)} cover={card.cover_url}")
+            print(
+                f"[OK] card#{card.id:02d} key={story_key} ({card.card_type}) "
+                f"{card.title!r}: story_len={len(story)} cover={card.cover_url}"
+            )
         db.commit()
     print(f"Backfilled {updated} Explore cards successfully.")
 

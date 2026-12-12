@@ -1106,15 +1106,18 @@ QWITTER_STORY_I18N: dict[str, LocalizedStoryBundle] = {
 
 
 def resolve_flagship_slug_for_card(card_id: int | None, app_slugs: list[str] | None = None) -> str | None:
+    # Prefer verified app_slugs over bare auto-increment card_id so self-hosted cards
+    # whose ID happens to be 12 or 13 are never overwritten with Qflick/Qwitter copy.
+    if app_slugs is not None and len(app_slugs) > 0:
+        if len(app_slugs) == 1:
+            slug = app_slugs[0].strip().lower()
+            if slug in ("qflick", "qwitter"):
+                return slug
+        return None
     if card_id == QFLICK_STORY_CARD_ID:
         return "qflick"
     if card_id == QWITTER_STORY_CARD_ID:
         return "qwitter"
-    # None of legacy cards 1..11 is a single-app qflick/qwitter card, so single-app slug matching is always unambiguous
-    if app_slugs and len(app_slugs) == 1:
-        slug = app_slugs[0].strip().lower()
-        if slug in ("qflick", "qwitter"):
-            return slug
     return None
 
 
