@@ -32,7 +32,9 @@ import { QmartSettingsContent } from './Settings';
 import { StaffReviewHub } from '../components/StaffReviewHub';
 import { StoreHeroSwiper, TriadAppShelf, VerifiedShieldIcon } from '../components/StoreShelves';
 import { isQmartWideUi, resolveEffectiveStoreDevice } from '../data/DisplayLayoutPolicy';
+import { CustomRepoTracker, TrackedCustomRepo } from '../data/CustomRepoTracker';
 import { LazyListDataSource } from '../data/LazyListDataSource';
+import { SearchHistoryStore } from '../data/SearchHistoryStore';
 import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
 import {
   formatQmartMinApi,
@@ -275,6 +277,7 @@ struct QmartHome {
   @State searchOpen: boolean = false;
   @State searchText: string = '';
   @State submittedSearchQuery: string = '';
+  @State searchHistory: string[] = [];
   @State tabBarMaterial: uiMaterial.ImmersiveMaterial | undefined = undefined;
   @State installedTick: number = 0;
   @State exploreDisplayCount: number = 0;
@@ -295,6 +298,14 @@ struct QmartHome {
   @State checkingUpdates: boolean = false;
   @State regionInfo: QmartRegionInfo | undefined = undefined;
   @State loadingRegion: boolean = false;
+  @State customRepos: TrackedCustomRepo[] = [];
+  @State customRepoModalOpen: boolean = false;
+  @State customRepoBusy: boolean = false;
+  @State customRepoInput: string = '';
+  @State customNameInput: string = '';
+  @State customPrefixInput: string = '';
+  @State customIncludePre: boolean = false;
+  @State customRepoError: string = '';
 
   // In-app developer upload & Auth (Google Login + Email Login + Create Account)
   @State devAuthMode: string = 'login'; // 'login' | 'register'
@@ -374,6 +385,20 @@ struct QmartHome {
     this.syncDevSessionFromStore(false);
     this.loadStorefront();
     this.loadRegionInfo();
+    SearchHistoryStore.load(this.abilityContext())
+      .then((items: string[]) => {
+        if (!this.disposed) {
+          this.searchHistory = items;
+        }
+      })
+      .catch(() => {});
+    CustomRepoTracker.load(this.abilityContext())
+      .then((items: TrackedCustomRepo[]) => {
+        if (!this.disposed) {
+          this.customRepos = items;
+        }
+      })
+      .catch(() => {});
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
       .then((info: bundleManager.BundleInfo) => {
         if (!this.disposed && info.versionName && info.versionName.length > 0) {
@@ -427,6 +452,10 @@ struct QmartHome {
   }
 
   onBackPress(): boolean {
+    if (this.customRepoModalOpen) {
+      this.customRepoModalOpen = false;
+      return true;
+    }
     if (this.selfUpdatePromptOpen) {
       this.selfUpdatePromptOpen = false;
       return true;
@@ -492,6 +521,7 @@ struct QmartHome {
     this.pcSettingsOpen = false;
     this.searchText = q;
     this.submittedSearchQuery = q;
+    this.recordSearchHistory(q);
     this.switchTab(1);
     this.loadApps(true);
   }
@@ -601,8 +631,62 @@ struct QmartHome {
     this.searchFocusTimers.push(setTimeout(focusSearch, 160));
   }
 
+  private recordSearchHistory(query: string): void {
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    SearchHistoryStore.add(trimmed, this.abilityContext())
+      .then((items: string[]) => {
+        if (!this.disposed) {
+          this.searchHistory = items;
+        }
+      })
+      .catch(() => {});
+  }
+
+  private removeSearchHistoryItem(query: string): void {
+    SearchHistoryStore.remove(query, this.abilityContext())
+      .then((items: string[]) => {
+        if (!this.disposed) {
+          this.searchHistory = items;
+        }
+      })
+      .catch(() => {});
+  }
+
+  private clearSearchHistory(): void {
+    SearchHistoryStore.clear(this.abilityContext())
+      .then((items: string[]) => {
+        if (!this.disposed) {
+          this.searchHistory = items;
+        }
+      })
+      .catch(() => {});
+  }
+
+  private filteredSearchHistory(): string[] {
+    const q = this.searchText.trim().toLowerCase();
+    if (q.length === 0) {
+      return this.searchHistory;
+    }
+    return this.searchHistory.filter((item: string) => item.toLowerCase().includes(q));
+  }
+
+  private shouldShowSearchHistoryCard(): boolean {
+    return !useQmartPcSidebar(this.windowWidth)
+      && this.searchOpen
+      && (this.currentTab === 0 || this.currentTab === 1)
+      && this.submittedSearchQuery.trim().length === 0
+      && this.filteredSearchHistory().length > 0;
+  }
+
   private submitSearch(): void {
-    this.submittedSearchQuery = this.searchText.trim();
+    const trimmed = this.searchText.trim();
+    this.submittedSearchQuery = trimmed;
+    if (trimmed.length > 0) {
+      this.recordSearchHistory(trimmed);
+    }
     if (this.currentTab !== 1) {
       this.currentTab = 1;
       try {
@@ -852,6 +936,110 @@ struct QmartHome {
     }).catch((err: Object) => {
       promptAction.showToast({ message: errorText(err) });
     });
+  }
+
+  private async openCustomRepoModal(): Promise<void> {
+    this.customRepoError = '';
+    this.customRepoModalOpen = true;
+    await this.refreshCustomRepos(false);
+  }
+
+  private async refreshCustomRepos(showToast: boolean = true): Promise<void> {
+    if (this.customRepoBusy || this.disposed) {
+      return;
+    }
+    this.customRepoBusy = true;
+    try {
+      const res = await CustomRepoTracker.refreshAll(this.abilityContext());
+      if (this.disposed) {
+        return;
+      }
+      this.customRepos = res.items;
+      if (res.newlyMerged.length > 0) {
+        const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+        const names = res.newlyMerged.map((m: TrackedCustomRepo) => m.mergedAppName || m.appName || m.repo).join('、');
+        promptAction.showToast({
+          message: isZh
+            ? `「${names}」已在 Qmart Open Core 收录，已自动合并追踪`
+            : `${names} is now listed on Qmart Open Core and auto-merged`
+        });
+      } else if (showToast) {
+        const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+        promptAction.showToast({ message: isZh ? '已检查自定义仓库最新发布' : 'Checked custom repositories' });
+      }
+    } catch (err) {
+      if (showToast && !this.disposed) {
+        promptAction.showToast({ message: errorText(err) });
+      }
+    } finally {
+      if (!this.disposed) {
+        this.customRepoBusy = false;
+      }
+    }
+  }
+
+  private async submitAddCustomRepo(): Promise<void> {
+    if (this.customRepoBusy || this.disposed) {
+      return;
+    }
+    this.customRepoBusy = true;
+    this.customRepoError = '';
+    try {
+      const entry = await CustomRepoTracker.addRepo(
+        this.abilityContext(),
+        this.customRepoInput,
+        this.customNameInput,
+        '',
+        this.customPrefixInput,
+        this.customIncludePre
+      );
+      if (this.disposed) {
+        return;
+      }
+      this.customRepos = CustomRepoTracker.snapshot();
+      this.customRepoInput = '';
+      this.customNameInput = '';
+      this.customPrefixInput = '';
+      this.customIncludePre = false;
+      const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+      promptAction.showToast({
+        message: entry.mergedSlug.length > 0
+          ? (isZh ? `「${entry.mergedAppName || entry.appName}」已收录至目录并自动合并` : `${entry.mergedAppName || entry.appName} auto-merged`)
+          : (isZh ? `已添加仓库 ${entry.repo}` : `Added ${entry.repo}`)
+      });
+    } catch (err) {
+      if (!this.disposed) {
+        this.customRepoError = errorText(err);
+      }
+    } finally {
+      if (!this.disposed) {
+        this.customRepoBusy = false;
+      }
+    }
+  }
+
+  private async removeCustomRepo(entry: TrackedCustomRepo): Promise<void> {
+    try {
+      const next = await CustomRepoTracker.removeRepo(this.abilityContext(), entry.id);
+      if (!this.disposed) {
+        this.customRepos = next;
+      }
+    } catch (_) {}
+  }
+
+  private async ignoreOpenCoreSelfUpdate(): Promise<void> {
+    const ver = this.selfUpdateRelease?.version_name || this.selfUpdateVersion;
+    this.selfUpdatePromptOpen = false;
+    this.selfUpdateRelease = undefined;
+    if (ver.length > 0) {
+      await QmartUpdateService.ignoreSelfUpdateVersion(this.abilityContext(), ver).catch(() => {});
+      const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+      try {
+        promptAction.showToast({
+          message: isZh ? `已忽略 v${ver}，后续更高版本仍会提示` : `Skipped v${ver}; newer versions will still notify`
+        });
+      } catch (_) {}
+    }
   }
 
   private async runStartupUpdateChecks(force: boolean = false): Promise<void> {
@@ -2159,6 +2347,10 @@ struct QmartHome {
             })
             .onChange((val: string) => {
               this.searchText = val;
+              if (val.trim().length === 0 && this.submittedSearchQuery.length > 0) {
+                this.submittedSearchQuery = '';
+                this.loadApps();
+              }
             })
             .onSubmit(() => {
               this.submitSearch();
@@ -2639,6 +2831,11 @@ struct QmartHome {
         .padding({ left: 16, right: 16 })
       } else {
         List({ space: 20 }) {
+          if (useQmartPcSidebar(this.windowWidth) && this.searchHistory.length > 0) {
+            ListItem() {
+              this.PcSearchHistoryStrip()
+            }
+          }
           // 1. Top Multi-Banner "重磅精选" Carousel (full-bleed with right-edge peek affordance)
           if (this.appsHome && this.appsHome.hero_banners.length > 0) {
             ListItem() {
@@ -3289,6 +3486,8 @@ struct QmartHome {
                 .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+                .constraintSize({ minWidth: 0 })
               Text(this.devRoleLabel())
                 .fontSize(10.5)
                 .fontWeight(FontWeight.Medium)
@@ -3300,35 +3499,43 @@ struct QmartHome {
                     : (this.darkMode ? '#172554' : '#EAF2FF')
                 )
                 .borderRadius(8)
+                .flexShrink(0)
             }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
             Text(this.devUserEmail || 'Qmart Developer')
               .fontSize(12)
               .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+              .width('100%')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .layoutWeight(1)
+          .constraintSize({ minWidth: 0 })
           .alignItems(HorizontalAlign.Start)
 
-          QmartGlassButton({
-            label: QmartI18n.t('sign_out', this.locale),
-            buttonHeight: 32,
-            fontSize: 12.5,
-            onTap: () => {
-              this.stopGooglePolling();
-              QmartApi.clearDevSession(this.abilityContext());
-              this.devSessionGen += 1;
-              this.wizardOpGen += 1;
-              this.devLoggedIn = false;
-              this.devDisplayName = '';
-              this.devUserEmail = '';
-              this.devUserRole = 'developer';
-              this.devWorkspaceTab = 'queues';
-              this.lastDevAppsFetchAt = 0;
-              this.devAppsReqSeq += 1;
-              this.resetDevWorkspaceState();
-            }
-          })
+          Row() {
+            QmartGlassButton({
+              label: QmartI18n.t('sign_out', this.locale),
+              buttonHeight: 32,
+              fontSize: 12.5,
+              onTap: () => {
+                this.stopGooglePolling();
+                QmartApi.clearDevSession(this.abilityContext());
+                this.devSessionGen += 1;
+                this.wizardOpGen += 1;
+                this.devLoggedIn = false;
+                this.devDisplayName = '';
+                this.devUserEmail = '';
+                this.devUserRole = 'developer';
+                this.devWorkspaceTab = 'queues';
+                this.lastDevAppsFetchAt = 0;
+                this.devAppsReqSeq += 1;
+                this.resetDevWorkspaceState();
+              }
+            })
+          }
+          .flexShrink(0)
         }
         .width('100%')
 
@@ -4358,22 +4565,31 @@ struct QmartHome {
       SymbolGlyph(icon)
         .fontSize(21)
         .fontColor([this.darkMode ? '#D1D5DB' : '#2B2D33'])
+        .flexShrink(0)
       Text(title)
         .fontSize(16)
         .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
         .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
       if (value.length > 0) {
         Text(value)
           .fontSize(13)
           .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 140 })
+          .flexShrink(0)
       }
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(16)
         .fontColor([this.darkMode ? '#6B7280' : '#B0B7C3'])
+        .flexShrink(0)
     }
     .width('100%')
-    .height(54)
-    .padding({ left: 16, right: 16 })
+    .alignItems(VerticalAlign.Center)
+    .constraintSize({ minHeight: 54 })
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
     .onClick(() => onTap())
   }
 
@@ -4477,14 +4693,32 @@ struct QmartHome {
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
 
-            AppGalleryPillButton({
-              label: 'GitHub',
-              filled: true,
-              darkMode: this.darkMode,
-              onTap: () => {
-                this.openExternalUrl(this.selfUpdateRelease?.asset_url || 'https://github.com/llnode/qmart-open-core/releases');
+            Row({ space: 8 }) {
+              Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '忽略' : 'Skip')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
+                  .maxLines(1)
               }
-            })
+              .height(32)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(this.darkMode ? '#272B36' : '#EEF1F5')
+              .border({ width: 0.6, color: this.darkMode ? '#26FFFFFF' : '#14000000' })
+              .onClick(() => {
+                void this.ignoreOpenCoreSelfUpdate();
+              })
+
+              AppGalleryPillButton({
+                label: 'GitHub',
+                filled: true,
+                darkMode: this.darkMode,
+                onTap: () => {
+                  this.openExternalUrl(this.selfUpdateRelease?.asset_url || 'https://github.com/llnode/qmart-open-core/releases');
+                }
+              })
+            }
+            .flexShrink(0)
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 14, bottom: 14 })
@@ -4511,6 +4745,15 @@ struct QmartHome {
             (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '检查 Open Core 版本更新' : 'Check Open Core Releases',
             this.checkingUpdates ? '…' : (this.selfUpdateAvailable ? `v${this.selfUpdateVersion}` : ''),
             () => this.handleCheckOpenCoreUpdatesNow()
+          )
+          Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
+          this.MeListRow(
+            $r('sys.symbol.code_square'),
+            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '自定义 GitHub 仓库追踪' : 'Custom GitHub Repositories',
+            this.customRepos.length > 0 ? String(this.customRepos.length) : '',
+            () => {
+              void this.openCustomRepoModal();
+            }
           )
           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
           this.MeListRow(
@@ -4633,6 +4876,8 @@ struct QmartHome {
       if (this.tabHeight >= 52) {
         Text(label)
           .fontSize(10)
+          .lineHeight(12)
+          .textAlign(TextAlign.Center)
           .fontWeight(this.currentTab === index ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(
             this.currentTab === index
@@ -4643,7 +4888,7 @@ struct QmartHome {
       }
     }
     .width('100%')
-    .height(this.tabHeight)
+    .height('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
@@ -4687,6 +4932,154 @@ struct QmartHome {
   }
 
   @Builder
+  private SearchHistoryPanel() {
+    Column({ space: 6 }) {
+      Row({ space: 8 }) {
+        Text(this.locale.startsWith('zh') ? '搜索历史' : 'Search History')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.darkMode ? '#A1A8B3' : '#6B7280')
+          .layoutWeight(1)
+
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.trash'))
+            .fontSize(12)
+            .fontColor([this.darkMode ? '#9CA3AF' : '#6B7280'])
+          Text(this.locale.startsWith('zh') ? '清空' : 'Clear all')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
+        }
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .borderRadius(999)
+        .backgroundColor(this.darkMode ? '#26FFFFFF' : '#0D000000')
+        .onClick(() => {
+          this.clearSearchHistory();
+        })
+      }
+      .width('100%')
+      .padding({ left: 4, right: 2, bottom: 2 })
+
+      Scroll() {
+        Column({ space: 0 }) {
+          ForEach(this.filteredSearchHistory(), (item: string, idx: number) => {
+            if (idx > 0) {
+              Divider()
+                .strokeWidth(0.5)
+                .color(this.darkMode ? '#2A2A2E' : '#ECEFF3')
+                .margin({ left: 32 })
+            }
+            Row({ space: 10 }) {
+              Row({ space: 10 }) {
+                SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                  .fontSize(14)
+                  .fontColor([this.darkMode ? '#8E8E93' : '#6B7280'])
+                  .flexShrink(0)
+                Text(item)
+                  .fontSize(14.5)
+                  .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .layoutWeight(1)
+              .constraintSize({ minHeight: 40 })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.searchText = item;
+                this.submitSearch();
+              })
+
+              Row() {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor([this.darkMode ? '#8E8E93' : '#9AA2B0'])
+              }
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.removeSearchHistoryItem(item);
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .padding({ left: 4, right: 2 })
+          }, (item: string, idx: number) => `oc-search-hist-${idx}-${item}`)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 280 })
+      .scrollBar(BarState.Off)
+    }
+    .width('calc(100% - 32vp)')
+    .constraintSize({ maxWidth: 680 })
+    .padding({ left: 12, right: 10, top: 12, bottom: 8 })
+    .backgroundColor(this.darkMode ? '#F01C1C1E' : '#F7FFFFFF')
+    .borderRadius(20)
+    .border({ width: 0.7, color: this.darkMode ? '#29FFFFFF' : '#1A000000' })
+    .shadow({ radius: 14, color: this.darkMode ? '#40000000' : '#1A000000', offsetX: 0, offsetY: 4 })
+  }
+
+  @Builder
+  private PcSearchHistoryStrip() {
+    Row({ space: 8 }) {
+      Text(this.locale.startsWith('zh') ? '最近搜索' : 'Recent')
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
+        .flexShrink(0)
+
+      Scroll() {
+        Row({ space: 8 }) {
+          ForEach(this.searchHistory, (item: string, idx: number) => {
+            Row({ space: 6 }) {
+              Text(item)
+                .fontSize(12.5)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                .maxLines(1)
+                .constraintSize({ maxWidth: 160 })
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .onClick(() => {
+                  this.searchText = item;
+                  this.submitSearch();
+                })
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(10.5)
+                .fontColor([this.darkMode ? '#9CA3AF' : '#6B7280'])
+                .onClick(() => {
+                  this.removeSearchHistoryItem(item);
+                })
+            }
+            .height(28)
+            .padding({ left: 10, right: 8 })
+            .borderRadius(14)
+            .backgroundColor(this.darkMode ? '#24262C' : '#FFFFFF')
+            .border({ width: 0.6, color: this.darkMode ? '#29FFFFFF' : '#14000000' })
+          }, (item: string, idx: number) => `oc-pc-search-hist-${idx}-${item}`)
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .layoutWeight(1)
+
+      Text(this.locale.startsWith('zh') ? '清空' : 'Clear')
+        .fontSize(12)
+        .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .onClick(() => {
+          this.clearSearchHistory();
+        })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
   private MainContentSurface() {
     Stack({ alignContent: Alignment.TopStart }) {
       AppThemeBackground()
@@ -4711,10 +5104,14 @@ struct QmartHome {
       })
 
       // Completely transparent Top Floating Header (controls use Liquid Glass!)
-      Column() {
+      Column({ space: 6 }) {
         this.TopHeaderBar()
+        if (this.shouldShowSearchHistoryCard()) {
+          this.SearchHistoryPanel()
+        }
       }
       .width('100%')
+      .alignItems(HorizontalAlign.Center)
       .backgroundColor(Color.Transparent)
 
       // Hide bottom floating Tab Bar when PC / 2in1 persistent left sidebar is active
@@ -4755,16 +5152,16 @@ struct QmartHome {
             Row({ space: 4 }) {
               Column() {
                 this.DockTabItem(0, QmartI18n.t('tab_explore', this.locale), $r('sys.symbol.compass_circle_fill'), $r('sys.symbol.compass_circle_fill'), 0)
-              }.layoutWeight(1).onClick(() => this.switchTab(0))
+              }.layoutWeight(1).height('100%').onClick(() => this.switchTab(0))
               Column() {
                 this.DockTabItem(1, QmartI18n.t('tab_apps', this.locale), $r('sys.symbol.bag_fill'), $r('sys.symbol.bag_fill'), 0)
-              }.layoutWeight(1).onClick(() => this.switchTab(1))
+              }.layoutWeight(1).height('100%').onClick(() => this.switchTab(1))
               Column() {
                 this.DockTabItem(2, QmartI18n.t('tab_upload', this.locale), $r('sys.symbol.square_stack_3d_fill'), $r('sys.symbol.square_stack_3d_fill'), 0)
-              }.layoutWeight(1).onClick(() => this.switchTab(2))
+              }.layoutWeight(1).height('100%').onClick(() => this.switchTab(2))
               Column() {
                 this.DockTabItem(3, QmartI18n.t('tab_me', this.locale), $r('sys.symbol.person_fill'), $r('sys.symbol.person_fill'), this.selfUpdateAvailable ? 1 : 0)
-              }.layoutWeight(1).onClick(() => this.switchTab(3))
+              }.layoutWeight(1).height('100%').onClick(() => this.switchTab(3))
             }
             .width(this.floatingBarWidth())
             .height(this.tabHeight)
@@ -4824,23 +5221,260 @@ struct QmartHome {
               .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
               .width('100%')
 
-            QmartGlassButton({
-              label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '前往 GitHub 查看发布页' : 'Open GitHub Releases',
-              filled: true,
-              fillWidth: true,
-              buttonHeight: 44,
-              fontSize: 14.5,
-              onTap: () => {
-                this.selfUpdatePromptOpen = false;
-                this.openExternalUrl(this.selfUpdateRelease?.asset_url || 'https://github.com/llnode/qmart-open-core/releases');
+            Row({ space: 10 }) {
+              QmartGlassButton({
+                label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '忽略此版本' : 'Ignore Version',
+                filled: false,
+                buttonHeight: 44,
+                fontSize: 14,
+                onTap: () => {
+                  void this.ignoreOpenCoreSelfUpdate();
+                }
+              })
+              Column() {
+                QmartGlassButton({
+                  label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '前往 GitHub 查看发布页' : 'Open GitHub Releases',
+                  filled: true,
+                  fillWidth: true,
+                  buttonHeight: 44,
+                  fontSize: 14.5,
+                  onTap: () => {
+                    this.selfUpdatePromptOpen = false;
+                    this.openExternalUrl(this.selfUpdateRelease?.asset_url || 'https://github.com/llnode/qmart-open-core/releases');
+                  }
+                })
               }
-            })
+              .layoutWeight(1)
+            }
+            .width('100%')
           }
           .width('calc(100% - 40vp)')
           .constraintSize({ maxWidth: 420 })
           .padding(20)
           .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
           .borderRadius(24)
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      if (this.customRepoModalOpen) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#80000000')
+            .hitTestBehavior(HitTestMode.Block)
+            .onClick(() => {
+              if (!this.customRepoBusy) {
+                this.customRepoModalOpen = false;
+              }
+            })
+
+          Column({ space: 12 }) {
+            Row({ space: 8 }) {
+              Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '自定义仓库追踪' : 'Custom GitHub Repos')
+                .fontSize(18)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                .layoutWeight(1)
+              if (this.customRepos.length > 0) {
+                Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                  Text(this.customRepoBusy ? '…' : ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '检查更新' : 'Check'))
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.accentColor)
+                }
+                .height(30)
+                .padding({ left: 10, right: 10 })
+                .backgroundColor(this.darkMode ? '#172554' : '#EAF2FF')
+                .onClick(() => {
+                  void this.refreshCustomRepos(true);
+                })
+              }
+              QmartGlassButton({
+                symbol: $r('sys.symbol.xmark'),
+                fixedWidth: 32,
+                buttonHeight: 32,
+                iconSize: 15,
+                onTap: () => {
+                  this.customRepoModalOpen = false;
+                }
+              })
+            }
+            .width('100%')
+
+            Text(
+              (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
+                ? '添加未上架的开源 GitHub 仓库以追踪 Release（仅在浏览器打开发布页）；收录至 Qmart 后将自动合并跳转。'
+                : 'Track GitHub releases outside the catalog (opens in browser); auto-merges into Qmart once listed.'
+            )
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
+              .width('100%')
+
+            TextInput({
+              text: this.customRepoInput,
+              placeholder: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
+                ? 'GitHub 仓库（如 owner/repo 或链接）*'
+                : 'GitHub repo (owner/repo or URL) *'
+            })
+              .height(40)
+              .fontSize(13.5)
+              .borderRadius(12)
+              .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
+              .onChange((v: string) => {
+                this.customRepoInput = v;
+              })
+
+            Row({ space: 8 }) {
+              TextInput({
+                text: this.customNameInput,
+                placeholder: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '显示名（可选）' : 'Name (optional)'
+              })
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(13)
+                .borderRadius(12)
+                .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
+                .onChange((v: string) => {
+                  this.customNameInput = v;
+                })
+              TextInput({
+                text: this.customPrefixInput,
+                placeholder: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'Tag前缀（可选）' : 'Tag prefix'
+              })
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(13)
+                .borderRadius(12)
+                .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
+                .onChange((v: string) => {
+                  this.customPrefixInput = v;
+                })
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '含预发布版' : 'Include pre-release')
+                .fontSize(12.5)
+                .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
+              Toggle({ type: ToggleType.Switch, isOn: this.customIncludePre })
+                .onChange((isOn: boolean) => {
+                  this.customIncludePre = isOn;
+                })
+              Blank()
+              AppGalleryPillButton({
+                label: this.customRepoBusy
+                  ? '…'
+                  : ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '添加并检查' : 'Add'),
+                filled: true,
+                darkMode: this.darkMode,
+                onTap: () => {
+                  void this.submitAddCustomRepo();
+                }
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.customRepoError.length > 0) {
+              Text(this.customRepoError)
+                .fontSize(12)
+                .fontColor('#D93025')
+                .width('100%')
+            }
+
+            if (this.customRepos.length > 0) {
+              Scroll() {
+                Column({ space: 8 }) {
+                  ForEach(this.customRepos, (repo: TrackedCustomRepo) => {
+                    Row({ space: 10 }) {
+                      Column({ space: 2 }) {
+                        Row({ space: 6 }) {
+                          Text(repo.mergedAppName || repo.appName || repo.repo)
+                            .fontSize(14)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .flexShrink(1)
+                            .constraintSize({ minWidth: 0 })
+                          if (repo.mergedSlug.length > 0) {
+                            Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '已自动合并' : 'Auto-merged')
+                              .fontSize(10)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#10B981')
+                              .backgroundColor(this.darkMode ? '#064E3B' : '#DCFCE7')
+                              .borderRadius(6)
+                              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                              .flexShrink(0)
+                          }
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center)
+
+                        Text(repo.latestVersion.length > 0 ? `${repo.repo} · v${repo.latestVersion}` : repo.repo)
+                          .fontSize(11.5)
+                          .fontColor(this.darkMode ? '#8E8E93' : '#6B7280')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                      .layoutWeight(1)
+                      .constraintSize({ minWidth: 0 })
+                      .alignItems(HorizontalAlign.Start)
+
+                      Row({ space: 6 }) {
+                        Button({ type: ButtonType.Circle, stateEffect: true }) {
+                          SymbolGlyph($r('sys.symbol.xmark'))
+                            .fontSize(11)
+                            .fontColor([this.darkMode ? '#9CA3AF' : '#6B7280'])
+                        }
+                        .width(26)
+                        .height(26)
+                        .backgroundColor(this.darkMode ? '#272B36' : '#EEF1F5')
+                        .onClick(() => {
+                          void this.removeCustomRepo(repo);
+                        })
+
+                        AppGalleryPillButton({
+                          label: repo.mergedSlug.length > 0
+                            ? ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '查看' : 'Open')
+                            : 'GitHub',
+                          filled: repo.mergedSlug.length > 0,
+                          darkMode: this.darkMode,
+                          onTap: () => {
+                            if (repo.mergedSlug.length > 0) {
+                              this.customRepoModalOpen = false;
+                              this.openDetail(repo.mergedSlug);
+                            } else {
+                              this.openExternalUrl(repo.htmlUrl || `https://github.com/${repo.repo}/releases`);
+                            }
+                          }
+                        })
+                      }
+                      .flexShrink(0)
+                    }
+                    .width('100%')
+                    .padding(10)
+                    .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
+                    .borderRadius(14)
+                  }, (repo: TrackedCustomRepo) =>
+                    `oc-custom-${repo.id}-${repo.latestVersion}-${repo.mergedSlug}-${repo.lastCheckedAt}-${this.locale}`)
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 240 })
+              .scrollBar(BarState.Off)
+            }
+          }
+          .width('calc(100% - 36vp)')
+          .constraintSize({ maxWidth: 460 })
+          .padding(18)
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(22)
         }
         .width('100%')
         .height('100%')
@@ -4875,6 +5509,7 @@ struct QmartHome {
               this.pcSettingsOpen = false;
               this.searchText = q;
               this.submittedSearchQuery = q;
+              this.recordSearchHistory(q);
               this.switchTab(1);
               this.loadApps(true);
             },

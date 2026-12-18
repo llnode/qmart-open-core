@@ -402,10 +402,34 @@ export class QmartUpdateService {
     return false;
   }
 
+  static async getIgnoredSelfVersion(context: common.Context): Promise<string> {
+    try {
+      const store = await preferences.getPreferences(context, PUSH_STORE);
+      const raw = await store.get('ignored_self_version', '');
+      return typeof raw === 'string' ? raw.trim() : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static async ignoreSelfUpdateVersion(context: common.Context, version: string): Promise<void> {
+    const clean = (version || '').trim();
+    if (clean.length === 0) {
+      return;
+    }
+    try {
+      const store = await preferences.getPreferences(context, PUSH_STORE);
+      await store.put('ignored_self_version', clean);
+      await store.flush();
+    } catch (_) {}
+    AppStorage.setOrCreate<boolean>('qmartSelfUpdateAvailable', false);
+    AppStorage.setOrCreate<string>('qmartSelfUpdateVersion', '');
+  }
+
   /**
    * Checks latest public tag of `llnode/qmart-open-core` on GitHub (opens GitHub Releases link in browser only).
    */
-  static async checkSelfUpdate(_context: common.UIAbilityContext, _forceRefresh: boolean = false): Promise<QmartSelfUpdateCheckResult> {
+  static async checkSelfUpdate(context: common.UIAbilityContext, forceRefresh: boolean = false): Promise<QmartSelfUpdateCheckResult> {
     let curName = '1.0.22';
     let curCode = 1002200;
     try {
@@ -418,7 +442,9 @@ export class QmartUpdateService {
 
     const latestTag = await QmartApi.probeGitHubLatestTag('llnode/qmart-open-core', '', false).catch(() => '');
     const latestVer = stripTagPrefix(latestTag, '') || curName;
-    const hasUpdate = latestTag.length > 0 && QmartUpdateService.isNewerVersion(latestVer, 0, curName, curCode);
+    const ignoredVer = forceRefresh ? '' : await QmartUpdateService.getIgnoredSelfVersion(context);
+    const ignoredSame = ignoredVer.length > 0 && ignoredVer.toLowerCase() === latestVer.toLowerCase();
+    const hasUpdate = !ignoredSame && latestTag.length > 0 && QmartUpdateService.isNewerVersion(latestVer, 0, curName, curCode);
     const releaseUrl = latestTag.length > 0
       ? `https://github.com/llnode/qmart-open-core/releases/tag/${encodeURIComponent(latestTag)}`
       : 'https://github.com/llnode/qmart-open-core/releases';
