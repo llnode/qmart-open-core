@@ -24,6 +24,7 @@ export const QMART_DEFAULT_MATERIAL_INDEX: number = 1; // THIN liquid glass
 export const QMART_MATERIAL_COUNT: number = 5;
 export const QMART_DEFAULT_ACCENT: string = '#0A59F7';
 export const QMART_DEFAULT_FULL_HD_IMAGES: boolean = false;
+export const QMART_DEFAULT_HIDE_DEVELOPER_TAB: boolean = false;
 
 export interface QmartAccentPreset {
   name: string;
@@ -135,6 +136,7 @@ export class QmartAppearance {
     let tabMaterial = QMART_DEFAULT_MATERIAL_INDEX;
     let accent = QMART_DEFAULT_ACCENT;
     let fullHdImages = QMART_DEFAULT_FULL_HD_IMAGES;
+    let hideDeveloperTab = QMART_DEFAULT_HIDE_DEVELOPER_TAB;
     try {
       const store = await preferences.getPreferences(context, STORE_NAME);
       const savedH = Number(await store.get('tabHeight', QMART_DEFAULT_TAB_HEIGHT));
@@ -151,6 +153,8 @@ export class QmartAppearance {
       }
       const savedFullHd = await store.get('fullHdImagesV2', QMART_DEFAULT_FULL_HD_IMAGES);
       fullHdImages = Boolean(savedFullHd);
+      const savedHideDev = await store.get('hideDeveloperTab', QMART_DEFAULT_HIDE_DEVELOPER_TAB);
+      hideDeveloperTab = Boolean(savedHideDev);
     } catch (_) {
       // keep defaults
     }
@@ -158,6 +162,7 @@ export class QmartAppearance {
     AppStorage.setOrCreate<number>('qmartTabMaterial', tabMaterial);
     AppStorage.setOrCreate<string>('qmartAccent', accent);
     AppStorage.setOrCreate<boolean>('qmartFullHdImages', fullHdImages);
+    AppStorage.setOrCreate<boolean>('qmartHideDeveloperTab', hideDeveloperTab);
   }
 
   static async saveTabHeight(context: common.UIAbilityContext, height: number): Promise<void> {
@@ -195,5 +200,12 @@ export class QmartAppearance {
     await store.put('fullHdImagesV2', enabled);
     await store.flush();
     AppStorage.setOrCreate<boolean>('qmartFullHdImages', enabled);
+  }
+
+  static async saveHideDeveloperTab(context: common.UIAbilityContext, hidden: boolean): Promise<void> {
+    const store = await preferences.getPreferences(context, STORE_NAME);
+    await store.put('hideDeveloperTab', hidden);
+    await store.flush();
+    AppStorage.setOrCreate<boolean>('qmartHideDeveloperTab', hidden);
   }
 }

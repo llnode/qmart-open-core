@@ -1275,7 +1275,7 @@ def build_explore_story_html(
   .article-shell blockquote,
   .article-shell pre,
   .article-shell hr,
-  .article-shell figure:not(.ui-slice),
+  .article-shell figure,
   .app-heading,
   .story-whisper,
   .editorial-accent,
@@ -1452,15 +1452,35 @@ def build_explore_story_html(
     margin-bottom: 36px;
   }}
 
-  /* Unconfined Breakout Partial-UI Showcase Visuals */
+  /* Inline UI Showcase Visuals — aligned cleanly with the 720px prose column & centered caption */
   .ui-slice {{
-    margin: 28px -12px 30px;
+    max-width: 720px;
+    width: 100%;
+    margin: 28px auto 30px;
     padding: 0;
   }}
   @media (min-width: 760px) {{
     .ui-slice {{
-      margin: 34px 0 36px;
+      margin: 34px auto 36px;
     }}
+  }}
+  .article-shell figure:not(.ui-slice) {{
+    width: 100%;
+    margin: 28px auto 30px;
+    padding: 0;
+  }}
+  @media (min-width: 760px) {{
+    .article-shell figure:not(.ui-slice) {{
+      margin: 34px auto 36px;
+    }}
+  }}
+  .article-shell figure:not(.ui-slice) img {{
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    display: block;
+    margin: 0 auto;
+    border-radius: 16px;
   }}
   .ui-slice-viewport {{
     width: 100%;
@@ -1483,17 +1503,20 @@ def build_explore_story_html(
     grid-template-columns: 1fr 1fr;
     gap: 12px;
   }}
-  .ui-caption {{
+  .ui-caption,
+  .article-shell figcaption {{
     max-width: 720px;
     margin: 10px auto 0;
-    padding: 0 12px;
+    padding: 0 8px;
     font-family: var(--font-body);
     font-size: 12.5px;
     line-height: 1.55;
     color: var(--muted);
+    text-align: center;
   }}
   @media (min-width: 760px) {{
-    .ui-caption {{
+    .ui-caption,
+    .article-shell figcaption {{
       padding: 0;
     }}
   }}

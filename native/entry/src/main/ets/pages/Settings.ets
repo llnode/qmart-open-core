@@ -22,6 +22,7 @@ import {
   QMART_ACCENT_PRESETS,
   QMART_DEFAULT_ACCENT,
   QMART_DEFAULT_FULL_HD_IMAGES,
+  QMART_DEFAULT_HIDE_DEVELOPER_TAB,
   QMART_DEFAULT_MATERIAL_INDEX,
   QMART_DEFAULT_TAB_HEIGHT,
   QMART_TAB_HEIGHTS,
@@ -70,6 +71,7 @@ export struct QmartSettingsContent {
   @StorageProp('qmartTabMaterial') private tabMaterialIndex: number = QMART_DEFAULT_MATERIAL_INDEX;
   @StorageProp('qmartAccent') private accentColor: string = QMART_DEFAULT_ACCENT;
   @StorageProp('qmartFullHdImages') private fullHdImages: boolean = QMART_DEFAULT_FULL_HD_IMAGES;
+  @StorageProp('qmartHideDeveloperTab') private hideDeveloperTab: boolean = QMART_DEFAULT_HIDE_DEVELOPER_TAB;
   @StorageProp('qmartSelectedIconId') private selectedIconId: string = '';
   @StorageProp('qmartSelfUpdateAvailable') private selfUpdateAvailable: boolean = false;
   @StorageProp('qmartSelfUpdateVersion') private selfUpdateVersion: string = '';
@@ -869,6 +871,37 @@ export struct QmartSettingsContent {
               return;
             }
             QmartAppearance.saveFullHdImages(this.ctx(), enabled);
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+
+      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+
+      // 8. Hide Developer Tab in Navigation Bar (BUG-000173)
+      Row({ space: 12 }) {
+        this.RowIconBadge($r('sys.symbol.square_stack_3d_fill'), '#6366F1')
+        Column({ space: 2 }) {
+          Text(this.locale.startsWith('zh') ? '隐藏「开发者」标签页' : 'Hide Developer Tab')
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors().text)
+          Text(this.locale.startsWith('zh')
+            ? '隐藏底栏或侧边栏中的「开发者」入口（仍可在「我的」中打开）'
+            : 'Hide the Developer tab from the navigation bar (still accessible from Me)')
+            .fontSize(12)
+            .fontColor(this.colors().textSecondary)
+            .maxLines(2)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.hideDeveloperTab })
+          .selectedColor(this.accentColor)
+          .onChange((hidden: boolean) => {
+            if (hidden === this.hideDeveloperTab) {
+              return;
+            }
+            QmartAppearance.saveHideDeveloperTab(this.ctx(), hidden);
           })
       }
       .width('100%')

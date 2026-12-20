@@ -11,7 +11,7 @@
  */
 import { bundleManager, common } from '@kit.AbilityKit';
 import { promptAction, uiMaterial } from '@kit.ArkUI';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import {
   AppGalleryPillButton,
   ExploreCardSection,
@@ -253,6 +253,7 @@ struct QmartHome {
   @StorageProp('qmartTabHeight') tabHeight: number = QMART_DEFAULT_TAB_HEIGHT;
   @StorageProp('qmartTabMaterial') @Watch('rebuildSearchGlass') tabMaterialIndex: number = QMART_DEFAULT_MATERIAL_INDEX;
   @StorageProp('qmartAccent') @Watch('rebuildSearchGlass') accentColor: string = QMART_DEFAULT_ACCENT;
+  @StorageProp('qmartHideDeveloperTab') @Watch('onHideDeveloperTabChanged') hideDeveloperTab: boolean = false;
   @StorageProp('qmartSelfUpdateAvailable') selfUpdateAvailable: boolean = false;
   @StorageProp('qmartSelfUpdateVersion') selfUpdateVersion: string = '';
   @StorageProp('qmartForegroundTick') @Watch('onAppForeground') foregroundTick: number = 0;
@@ -301,6 +302,7 @@ struct QmartHome {
   @State customRepos: TrackedCustomRepo[] = [];
   @State customRepoModalOpen: boolean = false;
   @State customRepoBusy: boolean = false;
+  @State editingCustomRepoId: string = '';
   @State customRepoInput: string = '';
   @State customNameInput: string = '';
   @State customPrefixInput: string = '';
@@ -364,6 +366,7 @@ struct QmartHome {
   private disposed: boolean = false;
   private lastDevAppsFetchAt: number = 0;
   private tabController: TabsController = new TabsController();
+  private compactTabController: TabsController = new TabsController();
 
   @State selfUpdatePromptOpen: boolean = false;
   @State selfUpdateRelease: QmartLatestSelfRelease | undefined = undefined;
@@ -476,9 +479,7 @@ struct QmartHome {
       const prev = this.tabHistory.pop();
       if (prev !== undefined && prev >= 0 && prev <= 3) {
         this.switchTab(prev, false);
-        try {
-          this.tabController.changeIndex(prev);
-        } catch (_) {}
+        this.syncTabBarIndex(prev);
         return true;
       }
     }
@@ -505,9 +506,7 @@ struct QmartHome {
       const prev = this.tabHistory.pop();
       if (prev !== undefined && prev >= 0 && prev <= 3) {
         this.switchTab(prev, false);
-        try {
-          this.tabController.changeIndex(prev);
-        } catch (_) {}
+        this.syncTabBarIndex(prev);
       }
     }
   }
@@ -689,11 +688,7 @@ struct QmartHome {
     }
     if (this.currentTab !== 1) {
       this.currentTab = 1;
-      try {
-        this.tabController.changeIndex(1);
-      } catch (_) {
-        // ignore if tab controller not mounted
-      }
+      this.syncTabBarIndex(1);
     }
     this.loadApps();
   }
@@ -711,11 +706,7 @@ struct QmartHome {
     const target = (this.tabBeforeSearch === 0 || this.tabBeforeSearch === 1) ? this.tabBeforeSearch : 0;
     if (this.currentTab !== target) {
       this.currentTab = target;
-      try {
-        this.tabController.changeIndex(target);
-      } catch (_) {
-        // ignore if tab controller not mounted
-      }
+      this.syncTabBarIndex(target);
     }
     this.loadApps();
   }
@@ -765,11 +756,7 @@ struct QmartHome {
     if (target >= 0 && target <= 3) {
       AppStorage.setOrCreate<number>('qmartSwitchTab', -1);
       this.switchTab(target);
-      try {
-        this.tabController.changeIndex(target);
-      } catch (_) {
-        // ignore if tab controller not mounted
-      }
+      this.syncTabBarIndex(target);
     }
   }
 
@@ -978,25 +965,76 @@ struct QmartHome {
     }
   }
 
+  private startEditCustomRepo(entry: TrackedCustomRepo): void {
+    this.editingCustomRepoId = entry.id;
+    this.customRepoInput = entry.repo;
+    this.customNameInput = entry.appName;
+    this.customPrefixInput = entry.tagPrefix;
+    this.customIncludePre = entry.includePrerelease;
+    this.customRepoError = '';
+  }
+
+  private cancelEditCustomRepo(): void {
+    this.editingCustomRepoId = '';
+    this.customRepoInput = '';
+    this.customNameInput = '';
+    this.customPrefixInput = '';
+    this.customIncludePre = false;
+    this.customRepoError = '';
+  }
+
+  private async copyCustomRepoUrl(repoValue: string): Promise<void> {
+    const clean = (repoValue || '').trim();
+    if (clean.length === 0) {
+      return;
+    }
+    const url = /^https?:\/\//i.test(clean) ? clean : `https://github.com/${clean}`;
+    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+    try {
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url)
+      );
+      promptAction.showToast({
+        message: isZh ? `已复制仓库链接：${url}` : `Copied repo link: ${url}`
+      });
+    } catch (_) {
+      promptAction.showToast({
+        message: isZh ? '暂时无法复制，请重试' : 'Unable to copy right now'
+      });
+    }
+  }
+
   private async submitAddCustomRepo(): Promise<void> {
     if (this.customRepoBusy || this.disposed) {
       return;
     }
     this.customRepoBusy = true;
     this.customRepoError = '';
+    const isEdit = this.editingCustomRepoId.length > 0;
     try {
-      const entry = await CustomRepoTracker.addRepo(
-        this.abilityContext(),
-        this.customRepoInput,
-        this.customNameInput,
-        '',
-        this.customPrefixInput,
-        this.customIncludePre
-      );
+      const entry = isEdit
+        ? await CustomRepoTracker.updateRepo(
+          this.abilityContext(),
+          this.editingCustomRepoId,
+          this.customRepoInput,
+          this.customNameInput,
+          '',
+          this.customPrefixInput,
+          this.customIncludePre
+        )
+        : await CustomRepoTracker.addRepo(
+          this.abilityContext(),
+          this.customRepoInput,
+          this.customNameInput,
+          '',
+          this.customPrefixInput,
+          this.customIncludePre
+        );
       if (this.disposed) {
         return;
       }
       this.customRepos = CustomRepoTracker.snapshot();
+      this.editingCustomRepoId = '';
       this.customRepoInput = '';
       this.customNameInput = '';
       this.customPrefixInput = '';
@@ -1005,7 +1043,9 @@ struct QmartHome {
       promptAction.showToast({
         message: entry.mergedSlug.length > 0
           ? (isZh ? `「${entry.mergedAppName || entry.appName}」已收录至目录并自动合并` : `${entry.mergedAppName || entry.appName} auto-merged`)
-          : (isZh ? `已添加仓库 ${entry.repo}` : `Added ${entry.repo}`)
+          : (isEdit
+            ? (isZh ? `已更新仓库 ${entry.repo}` : `Updated ${entry.repo}`)
+            : (isZh ? `已添加仓库 ${entry.repo}` : `Added ${entry.repo}`))
       });
     } catch (err) {
       if (!this.disposed) {
@@ -2118,21 +2158,64 @@ struct QmartHome {
     });
   }
 
+  private tabBarIndexForLogical(logicalTab: number): number {
+    if (!this.hideDeveloperTab) {
+      if (logicalTab >= 0 && logicalTab <= 3) {
+        return logicalTab;
+      }
+      return 3;
+    }
+    if (logicalTab === 0 || logicalTab === 1) {
+      return logicalTab;
+    }
+    return 2;
+  }
+
+  private logicalTabForBarIndex(barIdx: number): number {
+    if (!this.hideDeveloperTab) {
+      return barIdx;
+    }
+    if (barIdx === 0 || barIdx === 1) {
+      return barIdx;
+    }
+    return 3;
+  }
+
+  private syncTabBarIndex(logicalTab: number): void {
+    if (logicalTab < 0 || logicalTab > 3) {
+      return;
+    }
+    if (this.hideDeveloperTab && logicalTab === 2) {
+      return;
+    }
+    const barIdx = this.tabBarIndexForLogical(logicalTab);
+    try {
+      if (this.hideDeveloperTab) {
+        this.compactTabController.changeIndex(barIdx);
+      } else {
+        this.tabController.changeIndex(barIdx);
+      }
+    } catch (_) {
+      // ignore if tab controller not mounted
+    }
+  }
+
+  private onHideDeveloperTabChanged(): void {
+    if (this.hideDeveloperTab && this.currentTab === 2) {
+      this.switchTab(3, false);
+    }
+    setTimeout(() => {
+      this.syncTabBarIndex(this.currentTab);
+    }, 0);
+  }
+
   private handleExploreAction(target: string): void {
     if (target === 'developer_upload') {
       this.switchTab(2);
-      try {
-        this.tabController.changeIndex(2);
-      } catch (_) {
-        // ignore if tab controller not mounted
-      }
+      this.syncTabBarIndex(2);
     } else if (target === 'downloads' || target === 'apps') {
       this.switchTab(1);
-      try {
-        this.tabController.changeIndex(1);
-      } catch (_) {
-        // ignore if tab controller not mounted
-      }
+      this.syncTabBarIndex(1);
     } else if (target.length > 0) {
       this.openDetail(target);
     }
@@ -2274,6 +2357,9 @@ struct QmartHome {
   }
 
   private floatingBarWidth(): number {
+    if (this.hideDeveloperTab) {
+      return this.isWideScreen() ? 256 : Math.min(256, Math.max(216, this.windowWidth - 48));
+    }
     return this.isWideScreen() ? 312 : Math.min(310, Math.max(264, this.windowWidth - 40));
   }
 
@@ -4734,9 +4820,7 @@ struct QmartHome {
             this.devLoggedIn ? this.devDisplayName : '',
             () => {
               this.switchTab(2);
-              try {
-                this.tabController.changeIndex(2);
-              } catch (_) {}
+              this.syncTabBarIndex(2);
             }
           )
           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
@@ -5119,33 +5203,64 @@ struct QmartHome {
         // TRUE HarmonyOS API 26 System Liquid Glass & Immersive Light Floating Tab Bar (Default 56vp, 48/56/64vp in Settings!).
         // Explicitly gated by `deviceInfo.sdkApiVersion >= 26` so API 24/25 builds safely fall back to the capsule bar.
         if (deviceInfo.sdkApiVersion >= 26 && this.tabBarMaterial !== undefined) {
-          Tabs({ barPosition: BarPosition.End, index: this.currentTab, controller: this.tabController }) {
-            TabContent() {}.tabBar(this.DockTabItem(0, QmartI18n.t('tab_explore', this.locale), $r('sys.symbol.compass_circle_fill'), $r('sys.symbol.compass_circle_fill'), 0))
-            TabContent() {}.tabBar(this.DockTabItem(1, QmartI18n.t('tab_apps', this.locale), $r('sys.symbol.bag_fill'), $r('sys.symbol.bag_fill'), 0))
-            TabContent() {}.tabBar(this.DockTabItem(2, QmartI18n.t('tab_upload', this.locale), $r('sys.symbol.square_stack_3d_fill'), $r('sys.symbol.square_stack_3d_fill'), 0))
-            TabContent() {}.tabBar(this.DockTabItem(3, QmartI18n.t('tab_me', this.locale), $r('sys.symbol.person_fill'), $r('sys.symbol.person_fill'), this.selfUpdateAvailable ? 1 : 0))
-          }
-          .width('100%')
-          .height(this.tabHeight + this.floatingTabBottomMargin() + 8)
-          .scrollable(false)
-          .animationMode(AnimationMode.NO_ANIMATION)
-          .animationDuration(0)
-          .barMode(BarMode.Fixed)
-          .barHeight(this.tabHeight)
-          .barOverlap(true)
-          .attributeModifier(
-            new FloatingTabsStyleModifier(
-              this.floatingBarWidth(),
-              this.floatingTabBottomMargin(),
-              this.tabBarMaterial
+          if (this.hideDeveloperTab) {
+            Tabs({ barPosition: BarPosition.End, index: this.tabBarIndexForLogical(this.currentTab), controller: this.compactTabController }) {
+              TabContent() {}.tabBar(this.DockTabItem(0, QmartI18n.t('tab_explore', this.locale), $r('sys.symbol.compass_circle_fill'), $r('sys.symbol.compass_circle_fill'), 0))
+              TabContent() {}.tabBar(this.DockTabItem(1, QmartI18n.t('tab_apps', this.locale), $r('sys.symbol.bag_fill'), $r('sys.symbol.bag_fill'), 0))
+              TabContent() {}.tabBar(this.DockTabItem(3, QmartI18n.t('tab_me', this.locale), $r('sys.symbol.person_fill'), $r('sys.symbol.person_fill'), this.selfUpdateAvailable ? 1 : 0))
+            }
+            .width('100%')
+            .height(this.tabHeight + this.floatingTabBottomMargin() + 8)
+            .scrollable(false)
+            .animationMode(AnimationMode.NO_ANIMATION)
+            .animationDuration(0)
+            .barMode(BarMode.Fixed)
+            .barHeight(this.tabHeight)
+            .barOverlap(true)
+            .attributeModifier(
+              new FloatingTabsStyleModifier(
+                this.floatingBarWidth(),
+                this.floatingTabBottomMargin(),
+                this.tabBarMaterial
+              )
             )
-          )
-          .backgroundColor(Color.Transparent)
-          .barBackgroundColor(Color.Transparent)
-          .onChange((idx: number) => this.switchTab(idx))
-          .position({ x: 0, y: '100%' })
-          .translate({ y: '-100%' })
-          .hitTestBehavior(HitTestMode.Transparent)
+            .backgroundColor(Color.Transparent)
+            .barBackgroundColor(Color.Transparent)
+            .onChange((idx: number) => this.switchTab(this.logicalTabForBarIndex(idx)))
+            .onTabBarClick((idx: number) => this.switchTab(this.logicalTabForBarIndex(idx)))
+            .position({ x: 0, y: '100%' })
+            .translate({ y: '-100%' })
+            .hitTestBehavior(HitTestMode.Transparent)
+          } else {
+            Tabs({ barPosition: BarPosition.End, index: this.tabBarIndexForLogical(this.currentTab), controller: this.tabController }) {
+              TabContent() {}.tabBar(this.DockTabItem(0, QmartI18n.t('tab_explore', this.locale), $r('sys.symbol.compass_circle_fill'), $r('sys.symbol.compass_circle_fill'), 0))
+              TabContent() {}.tabBar(this.DockTabItem(1, QmartI18n.t('tab_apps', this.locale), $r('sys.symbol.bag_fill'), $r('sys.symbol.bag_fill'), 0))
+              TabContent() {}.tabBar(this.DockTabItem(2, QmartI18n.t('tab_upload', this.locale), $r('sys.symbol.square_stack_3d_fill'), $r('sys.symbol.square_stack_3d_fill'), 0))
+              TabContent() {}.tabBar(this.DockTabItem(3, QmartI18n.t('tab_me', this.locale), $r('sys.symbol.person_fill'), $r('sys.symbol.person_fill'), this.selfUpdateAvailable ? 1 : 0))
+            }
+            .width('100%')
+            .height(this.tabHeight + this.floatingTabBottomMargin() + 8)
+            .scrollable(false)
+            .animationMode(AnimationMode.NO_ANIMATION)
+            .animationDuration(0)
+            .barMode(BarMode.Fixed)
+            .barHeight(this.tabHeight)
+            .barOverlap(true)
+            .attributeModifier(
+              new FloatingTabsStyleModifier(
+                this.floatingBarWidth(),
+                this.floatingTabBottomMargin(),
+                this.tabBarMaterial
+              )
+            )
+            .backgroundColor(Color.Transparent)
+            .barBackgroundColor(Color.Transparent)
+            .onChange((idx: number) => this.switchTab(this.logicalTabForBarIndex(idx)))
+            .onTabBarClick((idx: number) => this.switchTab(this.logicalTabForBarIndex(idx)))
+            .position({ x: 0, y: '100%' })
+            .translate({ y: '-100%' })
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
         } else {
           // Fallback frosted floating pill bar when system liquid glass is disabled or unsupported
           Row() {
@@ -5156,9 +5271,11 @@ struct QmartHome {
               Column() {
                 this.DockTabItem(1, QmartI18n.t('tab_apps', this.locale), $r('sys.symbol.bag_fill'), $r('sys.symbol.bag_fill'), 0)
               }.layoutWeight(1).height('100%').onClick(() => this.switchTab(1))
-              Column() {
-                this.DockTabItem(2, QmartI18n.t('tab_upload', this.locale), $r('sys.symbol.square_stack_3d_fill'), $r('sys.symbol.square_stack_3d_fill'), 0)
-              }.layoutWeight(1).height('100%').onClick(() => this.switchTab(2))
+              if (!this.hideDeveloperTab) {
+                Column() {
+                  this.DockTabItem(2, QmartI18n.t('tab_upload', this.locale), $r('sys.symbol.square_stack_3d_fill'), $r('sys.symbol.square_stack_3d_fill'), 0)
+                }.layoutWeight(1).height('100%').onClick(() => this.switchTab(2))
+              }
               Column() {
                 this.DockTabItem(3, QmartI18n.t('tab_me', this.locale), $r('sys.symbol.person_fill'), $r('sys.symbol.person_fill'), this.selfUpdateAvailable ? 1 : 0)
               }.layoutWeight(1).height('100%').onClick(() => this.switchTab(3))
@@ -5283,11 +5400,11 @@ struct QmartHome {
                   Text(this.customRepoBusy ? '…' : ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '检查更新' : 'Check'))
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.accentColor)
+                    .fontColor(this.darkMode ? '#60A5FA' : this.accentColor)
                 }
                 .height(30)
                 .padding({ left: 10, right: 10 })
-                .backgroundColor(this.darkMode ? '#172554' : '#EAF2FF')
+                .backgroundColor(this.darkMode ? '#1E3A5F' : '#EAF2FF')
                 .onClick(() => {
                   void this.refreshCustomRepos(true);
                 })
@@ -5365,10 +5482,20 @@ struct QmartHome {
                   this.customIncludePre = isOn;
                 })
               Blank()
+              if (this.editingCustomRepoId.length > 0) {
+                AppGalleryPillButton({
+                  label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '取消' : 'Cancel',
+                  filled: false,
+                  darkMode: this.darkMode,
+                  onTap: () => this.cancelEditCustomRepo()
+                })
+              }
               AppGalleryPillButton({
                 label: this.customRepoBusy
                   ? '…'
-                  : ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '添加并检查' : 'Add'),
+                  : (this.editingCustomRepoId.length > 0
+                    ? ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '保存更改' : 'Save')
+                    : ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '添加并检查' : 'Add')),
                 filled: true,
                 darkMode: this.darkMode,
                 onTap: () => {
@@ -5427,6 +5554,30 @@ struct QmartHome {
 
                       Row({ space: 6 }) {
                         Button({ type: ButtonType.Circle, stateEffect: true }) {
+                          SymbolGlyph($r('sys.symbol.link'))
+                            .fontSize(11)
+                            .fontColor([this.darkMode ? '#D1D5DB' : '#4B5563'])
+                        }
+                        .width(26)
+                        .height(26)
+                        .backgroundColor(this.darkMode ? '#272B36' : '#EEF1F5')
+                        .onClick(() => {
+                          void this.copyCustomRepoUrl(repo.repo);
+                        })
+
+                        Button({ type: ButtonType.Circle, stateEffect: true }) {
+                          SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                            .fontSize(11)
+                            .fontColor([this.darkMode ? '#60A5FA' : '#2563EB'])
+                        }
+                        .width(26)
+                        .height(26)
+                        .backgroundColor(this.darkMode ? '#1E2C45' : '#E8EEFF')
+                        .onClick(() => {
+                          this.startEditCustomRepo(repo);
+                        })
+
+                        Button({ type: ButtonType.Circle, stateEffect: true }) {
                           SymbolGlyph($r('sys.symbol.xmark'))
                             .fontSize(11)
                             .fontColor([this.darkMode ? '#9CA3AF' : '#6B7280'])
@@ -5461,7 +5612,7 @@ struct QmartHome {
                     .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
                     .borderRadius(14)
                   }, (repo: TrackedCustomRepo) =>
-                    `oc-custom-${repo.id}-${repo.latestVersion}-${repo.mergedSlug}-${repo.lastCheckedAt}-${this.locale}`)
+                    `oc-custom-${repo.id}-${repo.appName}-${repo.includePrerelease ? 1 : 0}-${repo.latestVersion}-${repo.mergedSlug}-${repo.lastCheckedAt}-${this.locale}`)
                 }
                 .width('100%')
               }

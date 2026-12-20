@@ -238,6 +238,93 @@ export class CustomRepoTracker {
     return CustomRepoTracker.cloneEntry(entry);
   }
 
+  static async updateRepo(
+    context: common.UIAbilityContext,
+    originalId: string,
+    repoInput: string,
+    appName: string = '',
+    bundleName: string = '',
+    tagPrefix: string = '',
+    includePrerelease: boolean = false
+  ): Promise<TrackedCustomRepo> {
+    await CustomRepoTracker.load(context);
+    const repo = normalizeGitHubRepo(repoInput);
+    if (repo.length === 0) {
+      throw new Error('请输入有效的 GitHub 仓库（如 owner/repo 或仓库链接）');
+    }
+    const cleanPrefix = tagPrefix.trim();
+    const newId = CustomRepoTracker.makeId(repo, cleanPrefix);
+    const origIdx = CustomRepoTracker.cached.findIndex((item: TrackedCustomRepo) => item.id === originalId);
+    if (origIdx < 0) {
+      return await CustomRepoTracker.addRepo(context, repoInput, appName, bundleName, tagPrefix, includePrerelease);
+    }
+    const collisionIdx = CustomRepoTracker.cached.findIndex((item: TrackedCustomRepo) => item.id === newId);
+    if (collisionIdx >= 0 && collisionIdx !== origIdx) {
+      throw new Error('该仓库与 Tag 前缀组合已在追踪列表中');
+    }
+    const prev = CustomRepoTracker.cached[origIdx];
+    const entry = CustomRepoTracker.cloneEntry(prev);
+    const cleanBundle = bundleName.trim();
+    const targetChanged =
+      prev.repo.toLowerCase() !== repo.toLowerCase() ||
+      prev.tagPrefix.toLowerCase() !== cleanPrefix.toLowerCase() ||
+      prev.bundleName.toLowerCase() !== cleanBundle.toLowerCase() ||
+      prev.includePrerelease !== includePrerelease;
+
+    entry.id = newId;
+    entry.repo = repo;
+    entry.tagPrefix = cleanPrefix;
+    entry.includePrerelease = includePrerelease;
+    entry.appName = appName.trim() || repo.split('/')[1] || repo;
+    entry.bundleName = cleanBundle;
+
+    if (targetChanged) {
+      entry.mergedSlug = '';
+      entry.mergedAppName = '';
+      entry.mergedAt = 0;
+      entry.latestTag = '';
+      entry.latestVersion = '';
+      entry.htmlUrl = '';
+    }
+
+    try {
+      const manifest = await QmartApi.getBundleManifest();
+      const hit = CustomRepoTracker.matchManifest(entry, manifest);
+      if (hit && hit.slug.length > 0) {
+        entry.mergedSlug = hit.slug;
+        entry.bundleName = entry.bundleName || hit.bundle_name || '';
+        entry.mergedAt = entry.mergedAt || Date.now();
+        try {
+          const detail = await QmartApi.getAppDetail(hit.slug);
+          if (detail && detail.name.length > 0) {
+            entry.mergedAppName = detail.name;
+            entry.bundleName = entry.bundleName || detail.bundle_name;
+          }
+        } catch (_) {}
+      } else {
+        entry.mergedSlug = '';
+        entry.mergedAppName = '';
+        entry.mergedAt = 0;
+      }
+    } catch (_) {}
+
+    if (entry.mergedSlug.length === 0) {
+      const tag = await QmartApi.probeGitHubLatestTag(entry.repo, entry.tagPrefix, entry.includePrerelease).catch(() => '');
+      entry.lastCheckedAt = Date.now();
+      if (tag.length > 0) {
+        entry.latestTag = tag;
+        entry.latestVersion = stripCustomTagPrefix(tag, entry.tagPrefix) || tag;
+        entry.htmlUrl = `https://github.com/${entry.repo}/releases/tag/${encodeURIComponent(tag)}`;
+      } else {
+        entry.htmlUrl = `https://github.com/${entry.repo}/releases`;
+      }
+    }
+
+    CustomRepoTracker.cached[origIdx] = entry;
+    await CustomRepoTracker.persist(context);
+    return CustomRepoTracker.cloneEntry(entry);
+  }
+
   static async removeRepo(context: common.UIAbilityContext, id: string): Promise<TrackedCustomRepo[]> {
     await CustomRepoTracker.load(context);
     CustomRepoTracker.cached = CustomRepoTracker.cached.filter((item: TrackedCustomRepo) => item.id !== id);

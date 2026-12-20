@@ -67,6 +67,7 @@ export struct QmartPcSidebar {
   @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
   @StorageProp('qmartSelfUpdateAvailable') selfUpdateAvailable: boolean = false;
   @StorageProp('qmartCurrentTab') storedCurrentTab: number = 0;
+  @StorageProp('qmartHideDeveloperTab') hideDeveloperTab: boolean = false;
   @StorageProp('qmartSidebarCategories') storedCategories: string[] = FALLBACK_CATEGORIES;
   @State localSearchText: string = '';
 
@@ -317,13 +318,15 @@ export struct QmartPcSidebar {
             $r('sys.symbol.bag'),
             0
           )
-          this.NavItem(
-            2,
-            QmartI18n.t('tab_upload', this.locale),
-            $r('sys.symbol.square_stack_3d_fill'),
-            $r('sys.symbol.square_stack_3d'),
-            0
-          )
+          if (!this.hideDeveloperTab) {
+            this.NavItem(
+              2,
+              QmartI18n.t('tab_upload', this.locale),
+              $r('sys.symbol.square_stack_3d_fill'),
+              $r('sys.symbol.square_stack_3d'),
+              0
+            )
+          }
           this.NavItem(
             3,
             QmartI18n.t('tab_me', this.locale),
