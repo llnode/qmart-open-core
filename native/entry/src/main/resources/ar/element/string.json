@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "دليل تطبيقات HarmonyOS مفتوح المصدر Qmart Open Core"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "دليل Qmart Open Core مفتوح المصدر (التحويل الرسمي إلى AppGallery وAppTest فقط)"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Qmart Open Core"
+    }
+  ]
+}

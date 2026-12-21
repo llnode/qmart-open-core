@@ -13,6 +13,7 @@ import {
   QmartApi,
   QmartBundleManifestItem
 } from './QmartApi';
+import { QmartI18n } from './QmartI18n';
 
 const CUSTOM_REPO_STORE = 'qmart-opencore-custom-repos';
 const CUSTOM_REPO_KEY = 'entries_v1';
@@ -187,7 +188,7 @@ export class CustomRepoTracker {
     await CustomRepoTracker.load(context);
     const repo = normalizeGitHubRepo(repoInput);
     if (repo.length === 0) {
-      throw new Error('请输入有效的 GitHub 仓库（如 owner/repo 或仓库链接）');
+      throw new Error(QmartI18n.t('custom_repo_invalid'));
     }
     const cleanPrefix = tagPrefix.trim();
     const id = CustomRepoTracker.makeId(repo, cleanPrefix);
@@ -250,7 +251,7 @@ export class CustomRepoTracker {
     await CustomRepoTracker.load(context);
     const repo = normalizeGitHubRepo(repoInput);
     if (repo.length === 0) {
-      throw new Error('请输入有效的 GitHub 仓库（如 owner/repo 或仓库链接）');
+      throw new Error(QmartI18n.t('custom_repo_invalid'));
     }
     const cleanPrefix = tagPrefix.trim();
     const newId = CustomRepoTracker.makeId(repo, cleanPrefix);
@@ -260,7 +261,7 @@ export class CustomRepoTracker {
     }
     const collisionIdx = CustomRepoTracker.cached.findIndex((item: TrackedCustomRepo) => item.id === newId);
     if (collisionIdx >= 0 && collisionIdx !== origIdx) {
-      throw new Error('该仓库与 Tag 前缀组合已在追踪列表中');
+      throw new Error(QmartI18n.t('custom_repo_duplicate'));
     }
     const prev = CustomRepoTracker.cached[origIdx];
     const entry = CustomRepoTracker.cloneEntry(prev);

@@ -33,7 +33,8 @@ interface StoryRouteParams {
 @Component
 struct QmartStoryDetail {
   @StorageProp('darkMode') @Watch('onThemeChanged') darkMode: boolean = false;
-  @StorageProp('qmartLocale') @Watch('onThemeChanged') locale: string = 'zh-Hans';
+  @StorageProp('qmartLocale') @Watch('onThemeChanged') locale: string = 'en-US';
+  @StorageProp('qmartRtl') isRtl: boolean = false;
   @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
   @StorageProp('statusBarInset') statusBarInset: number = 38;
   @StorageProp('navigationBottomInset') navigationBottomInset: number = 20;
@@ -602,5 +603,6 @@ struct QmartStoryDetail {
     }
     .width('100%')
     .height('100%')
+    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
   }
 }

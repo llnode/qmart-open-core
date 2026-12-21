@@ -300,24 +300,19 @@ export struct QmartSettingsContent {
     }
     this.serverUrlBusy = true;
     this.serverUrlError = '';
-    const isZh = this.locale.startsWith('zh');
     try {
       const ok = await QmartApi.saveBaseUrl(this.ctx(), this.serverUrlDraft);
       if (this.disposed) {
         return;
       }
       if (!ok) {
-        this.serverUrlError = isZh
-          ? '请输入有效的 HTTPS 目录服务器地址（例如 https://mart.qabc.net）'
-          : 'Enter a valid HTTPS catalog server URL (e.g. https://mart.qabc.net)';
+        this.serverUrlError = QmartI18n.t('oc_server_url_invalid', this.locale);
         return;
       }
       this.serverUrlDialogOpen = false;
       this.languageChanged = true; // Reload home cleanly against the newly configured catalog server
       promptAction.showToast({
-        message: isZh
-          ? `已切换目录服务器：${QmartApi.getBaseHost()}`
-          : `Catalog server updated: ${QmartApi.getBaseHost()}`
+        message: QmartI18n.tpf('oc_server_url_updated', this.locale, QmartApi.getBaseHost())
       });
     } catch (err) {
       if (!this.disposed) {
@@ -345,9 +340,7 @@ export struct QmartSettingsContent {
       this.serverUrlDialogOpen = false;
       this.languageChanged = true;
       promptAction.showToast({
-        message: this.locale.startsWith('zh')
-          ? `已恢复默认服务器：${QmartApi.getBaseHost()}`
-          : `Restored default server: ${QmartApi.getBaseHost()}`
+        message: QmartI18n.tpf('oc_server_url_restored', this.locale, QmartApi.getBaseHost())
       });
     } catch (err) {
       if (!this.disposed) {
@@ -486,39 +479,30 @@ export struct QmartSettingsContent {
       if (this.disposed) {
         return;
       }
-      const isZh = this.locale.startsWith('zh');
       if (!res.ok || !res.saved) {
         this.telemetryEnabled = prev;
         promptAction.showToast({
-          message: isZh ? '保存匿名统计设置失败，请重试' : 'Failed to save telemetry setting. Please try again.'
+          message: QmartI18n.t('oc_telemetry_save_err', this.locale)
         });
         return;
       }
       if (enabled) {
         if (!res.pendingRetry) {
           promptAction.showToast({
-            message: isZh
-              ? '已开启匿名统计（IP 满 7 天自动清理）'
-              : 'Anonymous telemetry enabled (IP auto-purged after 7 days)'
+            message: QmartI18n.t('set_tel_on', this.locale)
           });
         } else {
           promptAction.showToast({
-            message: isZh
-              ? '已开启本地匿名统计；当前离线，联网后将自动同步设置'
-              : 'Anonymous telemetry enabled locally; will sync automatically when online'
+            message: QmartI18n.t('oc_telemetry_on_offline', this.locale)
           });
         }
       } else if (!res.pendingRetry) {
         promptAction.showToast({
-          message: isZh
-            ? '已关闭匿名统计并清除终端 IP 记录'
-            : 'Anonymous telemetry disabled and stored IP scrubbed'
+          message: QmartI18n.t('set_tel_off', this.locale)
         });
       } else {
         promptAction.showToast({
-          message: isZh
-            ? '已关闭本地匿名统计；当前离线，联网后将自动重试清除服务端 IP 记录'
-            : 'Telemetry disabled locally; offline right now, server IP scrub will retry automatically when online'
+          message: QmartI18n.t('oc_telemetry_off_offline', this.locale)
         });
       }
     } catch (_) {
@@ -535,7 +519,7 @@ export struct QmartSettingsContent {
   private async openExternalLegalUrl(url: string): Promise<void> {
     if (!OpenCoreStoreActions.isAllowedExternalUrl(url)) {
       promptAction.showToast({
-        message: this.locale.startsWith('zh') ? '仅支持打开安全的 HTTPS 链接' : 'Only secure HTTPS links are allowed'
+        message: QmartI18n.t('oc_https_only', this.locale)
       });
       return;
     }
@@ -851,13 +835,11 @@ export struct QmartSettingsContent {
       Row({ space: 12 }) {
         this.RowIconBadge($r('sys.symbol.display'), '#2563EB')
         Column({ space: 2 }) {
-          Text(this.locale.startsWith('zh') ? '全高清图片' : 'Full HD Images')
+          Text(QmartI18n.t('set_full_hd', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors().text)
-          Text(this.locale.startsWith('zh')
-            ? '探索卡片、推荐横幅、详情头图与截图按原始分辨率加载（略增内存占用）'
-            : 'Render Explore, banners, Hero covers, and screenshots at full original resolution (uses slightly more memory)')
+          Text(QmartI18n.t('set_full_hd_sub', this.locale))
             .fontSize(12)
             .fontColor(this.colors().textSecondary)
             .maxLines(2)
@@ -882,13 +864,11 @@ export struct QmartSettingsContent {
       Row({ space: 12 }) {
         this.RowIconBadge($r('sys.symbol.square_stack_3d_fill'), '#6366F1')
         Column({ space: 2 }) {
-          Text(this.locale.startsWith('zh') ? '隐藏「开发者」标签页' : 'Hide Developer Tab')
+          Text(QmartI18n.t('set_hide_dev_tab', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors().text)
-          Text(this.locale.startsWith('zh')
-            ? '隐藏底栏或侧边栏中的「开发者」入口（仍可在「我的」中打开）'
-            : 'Hide the Developer tab from the navigation bar (still accessible from Me)')
+          Text(QmartI18n.t('set_hide_dev_sub', this.locale))
             .fontSize(12)
             .fontColor(this.colors().textSecondary)
             .maxLines(2)
@@ -947,9 +927,7 @@ export struct QmartSettingsContent {
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors().text)
-          Text(this.locale.startsWith('zh')
-            ? '仅推送主动关注应用的版本更新（不扫描本机已装应用）'
-            : 'Release alerts only for explicitly watched apps (no local bundle scanning)')
+          Text(QmartI18n.t('oc_push_settings_sub', this.locale))
             .fontSize(11.5)
             .fontColor(this.colors().textSecondary)
             .maxLines(2)
@@ -1021,13 +999,11 @@ export struct QmartSettingsContent {
       // 1. Anonymous Telemetry Toggle (always visible, 7-day auto-purge + instant opt-out)
       Row({ space: 12 }) {
         Column({ space: 3 }) {
-          Text(this.locale.startsWith('zh') ? '匿名统计' : 'Anonymous Telemetry')
+          Text(QmartI18n.t('set_telemetry', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors().text)
-          Text(this.locale.startsWith('zh')
-            ? '仅用于版本与国家分布统计，终端 IP 满 7 天自动脱敏清理；关闭后停止上报并即时清除已存 IP'
-            : 'Used only for version & country counts; IP auto-purged after 7 days. Turning off scrubs IP immediately.')
+          Text(QmartI18n.t('oc_telemetry_sub', this.locale))
             .fontSize(11.5)
             .fontColor(this.colors().textSecondary)
             .maxLines(3)
@@ -1048,13 +1024,11 @@ export struct QmartSettingsContent {
       // 2. Qmart Open Core Terms of Service (Global Compliant Catalog)
       Row({ space: 12 }) {
         Column({ space: 3 }) {
-          Text(this.locale.startsWith('zh') ? 'Qmart Open Core 使用条款' : 'Qmart Open Core Terms')
+          Text(QmartI18n.t('oc_terms_short', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors().text)
-          Text(this.locale.startsWith('zh')
-            ? '面向全球用户的开源应用目录，仅按区域展示并跳转官方 AppGallery / AppTest'
-            : 'Global open-source catalog redirecting to official AppGallery / AppTest by region')
+          Text(QmartI18n.t('oc_terms_sub', this.locale))
             .fontSize(11.5)
             .fontColor(this.colors().textSecondary)
             .maxLines(2)
@@ -1076,7 +1050,7 @@ export struct QmartSettingsContent {
 
       // 3. Qmart Open Core Privacy Policy
       Row({ space: 12 }) {
-        Text(this.locale.startsWith('zh') ? 'Qmart Open Core 隐私政策' : 'Qmart Open Core Privacy')
+        Text(QmartI18n.t('oc_privacy_short', this.locale))
           .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors().text)
@@ -1095,7 +1069,7 @@ export struct QmartSettingsContent {
 
       // 4. DMCA / Legal Takedown Channel
       Row({ space: 12 }) {
-        Text(this.locale.startsWith('zh') ? 'DMCA / 侵权下架通道' : 'DMCA & Legal Takedown')
+        Text(QmartI18n.t('set_dmca', this.locale))
           .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors().text)
@@ -1115,7 +1089,7 @@ export struct QmartSettingsContent {
       // 5. Open Source Licenses (reads rawfile/licenses/octicons.txt & mesh-gradient-generator.txt)
       Row({ space: 12 }) {
         Column({ space: 2 }) {
-          Text(this.locale.startsWith('zh') ? '开源许可声明' : 'Open Source Licenses')
+          Text(QmartI18n.t('oc_oss_licenses', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors().text)
@@ -1232,7 +1206,7 @@ export struct QmartSettingsContent {
 
       Column({ space: 14 }) {
         Row({ space: 10 }) {
-          Text(this.locale.startsWith('zh') ? '目录服务器地址' : 'Catalog Server URL')
+          Text(QmartI18n.t('oc_catalog_server_url', this.locale))
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.colors().text)
@@ -1249,9 +1223,7 @@ export struct QmartSettingsContent {
         }
         .width('100%')
 
-        Text(this.locale.startsWith('zh')
-          ? '自部署 Qmart Open Core 后端时，可填写自己的 HTTPS 服务器地址。切换服务器将自动清除原服务器的开发者登录态。'
-          : 'Point Qmart Open Core to a self-hosted HTTPS catalog backend. Switching servers signs out any existing developer session.')
+        Text(QmartI18n.t('oc_catalog_server_desc', this.locale))
           .fontSize(12)
           .lineHeight(18)
           .fontColor(this.colors().textSecondary)
@@ -1283,7 +1255,7 @@ export struct QmartSettingsContent {
         Row({ space: 10 }) {
           Row() {
             QmartGlassButton({
-              label: this.locale.startsWith('zh') ? '恢复默认' : 'Reset Default',
+              label: QmartI18n.t('oc_reset_default', this.locale),
               filled: false,
               fillWidth: true,
               buttonHeight: 40,
@@ -1332,7 +1304,7 @@ export struct QmartSettingsContent {
 
       Column({ space: 0 }) {
         Row({ space: 10 }) {
-          Text(this.locale.startsWith('zh') ? '开源许可声明' : 'Open Source Licenses')
+          Text(QmartI18n.t('oc_oss_licenses', this.locale))
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.colors().text)
@@ -1462,7 +1434,7 @@ export struct QmartSettingsContent {
           Column({ space: 4 }) {
             ForEach(QMART_LANGUAGES, (lang: QmartLanguageOption) => {
               Row({ space: 10 }) {
-                Text(lang.name)
+                Text(lang.tag === 'system' ? QmartI18n.t('system_lang_auto', this.locale) : lang.name)
                   .fontSize(15)
                   .fontWeight(this.localeChoice === lang.tag ? FontWeight.Bold : FontWeight.Normal)
                   .fontColor(this.localeChoice === lang.tag ? this.accentColor : this.colors().text)
@@ -1545,12 +1517,8 @@ export struct QmartSettingsContent {
 
           Text(
             this.selfHasUpdate
-              ? (this.locale.startsWith('zh')
-                ? '检测到 Qmart Open Core 在 GitHub 发布了新版本，点击下方前往 GitHub Releases 页面查看。'
-                : 'A newer Qmart Open Core release is available on GitHub Releases.')
-              : (this.locale.startsWith('zh')
-                ? '当前安装的 Qmart Open Core 已是最新版本。'
-                : 'Your Qmart Open Core build is up to date.')
+              ? QmartI18n.t('oc_update_avail_body', this.locale)
+              : QmartI18n.t('oc_update_latest_body', this.locale)
           )
             .fontSize(13.5)
             .lineHeight(21)

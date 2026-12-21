@@ -33,7 +33,8 @@ interface RankedAppRow {
 @Component
 struct QmartRanking {
   @StorageProp('darkMode') darkMode: boolean = false;
-  @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  @StorageProp('qmartLocale') locale: string = 'en-US';
+  @StorageProp('qmartRtl') isRtl: boolean = false;
   @StorageProp('qmartAccent') accentColor: string = QMART_DEFAULT_ACCENT;
   @StorageProp('statusBarInset') statusBarInset: number = 38;
   @StorageProp('navigationBottomInset') navigationBottomInset: number = 20;
@@ -353,5 +354,6 @@ struct QmartRanking {
     }
     .width('100%')
     .height('100%')
+    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
   }
 }

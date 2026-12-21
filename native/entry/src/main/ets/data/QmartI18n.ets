@@ -9,6 +9,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
+import { util } from '@kit.ArkTS';
 import { AppLanguagePreferences } from './AppLanguagePreferences';
 import { I18n } from './I18n';
 import { QMART_EXT_KEYS, QMART_EXT_PACKS } from './QmartI18nData';
@@ -91,6 +92,8 @@ const PACKS: Record<string, string> = {
 
 const STORE_NAME = 'qmart-i18n';
 const PARSED: Map<string, Map<string, string>> = new Map<string, Map<string, string>>();
+const JSON_PACKS: Map<string, Record<string, string>> = new Map<string, Record<string, string>>();
+let i18nVersion: number = 0;
 
 function ensureParsed(): void {
   if (PARSED.size > 0) {
@@ -117,20 +120,77 @@ function ensureParsed(): void {
 
 export class QmartI18n {
   private static choice: string = 'system';
-  private static resolved: string = 'zh-Hans';
+  private static resolved: string = 'en-US';
+  private static appCtx?: common.Context;
+
+  private static normalizeOverride(tag?: string): string {
+    const raw = (tag ?? '').trim();
+    if (raw.length === 0) {
+      return '';
+    }
+    const low = raw.toLowerCase().replace(/_/g, '-');
+    if (low === 'ar' || low.startsWith('ar-')) {
+      return 'ar';
+    }
+    if (PARSED.has(raw)) {
+      return raw;
+    }
+    const tags = Object.keys(PACKS);
+    for (let i = 0; i < tags.length; i++) {
+      if (tags[i].toLowerCase() === low) {
+        return tags[i];
+      }
+    }
+    return '';
+  }
+
+  private static loadJsonPack(tag: string, context?: common.Context): Record<string, string> {
+    const clean = QmartI18n.normalizeOverride(tag) || 'en-US';
+    const hit = JSON_PACKS.get(clean);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const ctx = context ?? QmartI18n.appCtx;
+    if (!ctx) {
+      return {};
+    }
+    try {
+      const bytes = ctx.resourceManager.getRawFileContentSync('locales/' + clean + '.json');
+      const text = util.TextDecoder.create('utf-8').decodeToString(bytes);
+      const parsed = JSON.parse(text) as Record<string, string>;
+      JSON_PACKS.set(clean, parsed);
+      return parsed;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  private static publishState(): void {
+    const legacy = QmartI18n.resolved.startsWith('zh') ? 'zh' : 'en';
+    I18n.setLanguage(legacy);
+    i18nVersion += 1;
+    AppStorage.setOrCreate<string>('appLanguage', legacy);
+    AppStorage.setOrCreate<string>('qmartLocaleChoice', QmartI18n.choice);
+    AppStorage.setOrCreate<string>('qmartLocale', QmartI18n.resolved);
+    AppStorage.setOrCreate<boolean>('qmartRtl', QmartI18n.isRtl(QmartI18n.resolved));
+    AppStorage.setOrCreate<number>('qmartI18nVersion', i18nVersion);
+  }
 
   static resolveTag(choice: string): string {
     ensureParsed();
-    if (choice && choice !== 'system' && PARSED.has(choice)) {
-      return choice;
+    const explicit = choice && choice !== 'system' ? QmartI18n.normalizeOverride(choice) : '';
+    if (explicit.length > 0) {
+      return explicit;
     }
-    let sys = 'zh-Hans';
-    try {
-      sys = String(i18n.System.getSystemLanguage() ?? 'zh-Hans');
-    } catch (_) {
-      sys = 'zh-Hans';
+    let source = choice && choice !== 'system' ? choice : '';
+    if (source.length === 0) {
+      try {
+        source = String(i18n.System.getSystemLanguage() ?? 'en-US');
+      } catch (_) {
+        source = 'en-US';
+      }
     }
-    const norm = sys.trim().replace(/_/g, '-').toLowerCase();
+    const norm = source.trim().replace(/_/g, '-').toLowerCase();
     const tags = Object.keys(PACKS);
     for (let i = 0; i < tags.length; i++) {
       if (tags[i].toLowerCase() === norm) {
@@ -167,22 +227,26 @@ export class QmartI18n {
         return tags[i];
       }
     }
-    return 'zh-Hans';
+    return 'en-US';
   }
 
   static isRtl(locale?: string): boolean {
-    const tag = locale ?? QmartI18n.resolved;
-    return tag === 'ar';
+    const tag = (locale ?? QmartI18n.resolved).toLowerCase().replace(/_/g, '-');
+    return tag === 'ar' || tag.startsWith('ar-');
   }
 
   static languageName(choiceTag?: string): string {
-    const tag = choiceTag ?? QmartI18n.choice;
+    const raw = choiceTag ?? QmartI18n.choice;
+    if (raw === 'system') {
+      return QmartI18n.t('system_lang_auto');
+    }
+    const tag = QmartI18n.normalizeOverride(raw) || raw;
     for (let i = 0; i < QMART_LANGUAGES.length; i++) {
       if (QMART_LANGUAGES[i].tag === tag) {
         return QMART_LANGUAGES[i].name;
       }
     }
-    return '简体中文（中国）';
+    return 'English (US)';
   }
 
   static currentChoice(): string {
@@ -195,6 +259,7 @@ export class QmartI18n {
 
   static async load(context: common.UIAbilityContext): Promise<void> {
     ensureParsed();
+    QmartI18n.appCtx = context.getApplicationContext();
     let saved = 'system';
     try {
       const store = await preferences.getPreferences(context, STORE_NAME);
@@ -204,43 +269,86 @@ export class QmartI18n {
     }
     QmartI18n.choice = saved;
     QmartI18n.resolved = QmartI18n.resolveTag(saved);
-    const legacy = QmartI18n.resolved.startsWith('zh') ? 'zh' : 'en';
-    I18n.setLanguage(legacy);
-    AppStorage.setOrCreate<string>('appLanguage', legacy);
-    AppStorage.setOrCreate<string>('qmartLocaleChoice', QmartI18n.choice);
-    AppStorage.setOrCreate<string>('qmartLocale', QmartI18n.resolved);
-    AppStorage.setOrCreate<boolean>('qmartRtl', QmartI18n.isRtl(QmartI18n.resolved));
+    QmartI18n.loadJsonPack('en-US', context);
+    QmartI18n.loadJsonPack(QmartI18n.resolved, context);
+    QmartI18n.publishState();
   }
 
   static async save(context: common.UIAbilityContext, choiceTag: string): Promise<void> {
     ensureParsed();
-    const clean = choiceTag === 'system' || PARSED.has(choiceTag) ? choiceTag : 'system';
+    QmartI18n.appCtx = context.getApplicationContext();
+    const norm = QmartI18n.normalizeOverride(choiceTag);
+    const clean = choiceTag === 'system' || norm.length > 0 ? (choiceTag === 'system' ? 'system' : norm) : 'system';
     const store = await preferences.getPreferences(context, STORE_NAME);
     await store.put('localeChoice', clean);
     await store.flush();
     QmartI18n.choice = clean;
     QmartI18n.resolved = QmartI18n.resolveTag(clean);
+    QmartI18n.loadJsonPack('en-US', context);
+    QmartI18n.loadJsonPack(QmartI18n.resolved, context);
     // Sync legacy zh/en state BEFORE publishing qmartLocale so mounted listeners never read stale I18n.selected
+    QmartI18n.publishState();
     const legacy = QmartI18n.resolved.startsWith('zh') ? 'zh' : 'en';
-    I18n.setLanguage(legacy);
-    AppStorage.setOrCreate<string>('appLanguage', legacy);
-    AppStorage.setOrCreate<string>('qmartLocaleChoice', QmartI18n.choice);
-    AppStorage.setOrCreate<string>('qmartLocale', QmartI18n.resolved);
-    AppStorage.setOrCreate<boolean>('qmartRtl', QmartI18n.isRtl(QmartI18n.resolved));
     await AppLanguagePreferences.save(context, legacy).catch(() => {});
+  }
+
+  static refreshOnSystemLanguageChange(): void {
+    if (QmartI18n.choice !== 'system') {
+      return;
+    }
+    const next = QmartI18n.resolveTag('system');
+    if (next === QmartI18n.resolved) {
+      return;
+    }
+    QmartI18n.resolved = next;
+    QmartI18n.loadJsonPack(next);
+    QmartI18n.publishState();
   }
 
   static t(key: string, localeOverride?: string): string {
     ensureParsed();
-    const tag = localeOverride && PARSED.has(localeOverride) ? localeOverride : QmartI18n.resolved;
-    const dict = PARSED.get(tag) ?? PARSED.get('zh-Hans');
+    const tag = QmartI18n.normalizeOverride(localeOverride) || QmartI18n.resolved;
+    const jsonDict = QmartI18n.loadJsonPack(tag);
+    const jsonHit = jsonDict[key];
+    if (jsonHit !== undefined && jsonHit.length > 0) {
+      return jsonHit;
+    }
+    const dict = PARSED.get(tag) ?? PARSED.get('en-US');
     if (dict) {
       const hit = dict.get(key);
       if (hit !== undefined && hit.length > 0) {
         return hit;
       }
     }
-    return PARSED.get('zh-Hans')?.get(key) ?? key;
+    const enJson = QmartI18n.loadJsonPack('en-US')[key];
+    if (enJson !== undefined && enJson.length > 0) {
+      return enJson;
+    }
+    const enHit = PARSED.get('en-US')?.get(key);
+    if (enHit !== undefined && enHit.length > 0) {
+      return enHit;
+    }
+    return key;
+  }
+
+  static tp(key: string, ...values: string[]): string {
+    let out = QmartI18n.t(key);
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] !== undefined) {
+        out = out.split('{' + i.toString() + '}').join(values[i]);
+      }
+    }
+    return out;
+  }
+
+  static tpf(key: string, localeOverride: string | undefined, ...values: string[]): string {
+    let out = QmartI18n.t(key, localeOverride);
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] !== undefined) {
+        out = out.split('{' + i.toString() + '}').join(values[i]);
+      }
+    }
+    return out;
   }
 
   static tf(key: string, params: Record<string, string>, localeOverride?: string): string {

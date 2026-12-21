@@ -36,7 +36,8 @@ export struct UpdatePushDialog {
   onClose: () => void = () => {};
   @StorageProp('darkMode') private darkMode: boolean = false;
   @StorageProp('windowHeight') private windowHeight: number = 0;
-  @StorageProp('qmartLocale') private locale: string = 'zh-Hans';
+  @StorageProp('qmartLocale') private locale: string = 'en-US';
+  @StorageProp('qmartRtl') private isRtl: boolean = false;
   @StorageProp('qmartAccent') private accentColor: string = QMART_DEFAULT_ACCENT;
 
   @State private loading: boolean = true;
@@ -61,10 +62,6 @@ export struct UpdatePushDialog {
 
   private ctx(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
-  }
-
-  private isZh(): boolean {
-    return this.locale.startsWith('zh');
   }
 
   private isMeowBound(): boolean {
@@ -192,7 +189,7 @@ export struct UpdatePushDialog {
     }
     const clean = this.meowNickname.trim();
     if (clean.length === 0) {
-      this.statusMsg = this.isZh() ? '请输入你的 MeoW 昵称' : 'Enter your MeoW nickname';
+      this.statusMsg = QmartI18n.t('up_enter_meow', this.locale);
       return;
     }
     this.busy = true;
@@ -203,9 +200,7 @@ export struct UpdatePushDialog {
       if (!this.disposed) {
         this.meowPendingTarget = res.nickname || clean;
         this.meowCode = '';
-        this.statusMsg = this.isZh()
-          ? '验证码已发送到 MeoW，10 分钟内有效'
-          : 'Verification code sent to MeoW, valid for 10 minutes';
+        this.statusMsg = QmartI18n.t('up_meow_code_sent', this.locale);
       }
     } catch (err) {
       if (!this.disposed) {
@@ -224,7 +219,7 @@ export struct UpdatePushDialog {
     }
     const code = this.meowCode.trim();
     if (code.length < 6) {
-      this.statusMsg = this.isZh() ? '请输入 6 位验证码' : 'Enter the 6-digit code';
+      this.statusMsg = QmartI18n.t('up_enter_6digit', this.locale);
       return;
     }
     this.busy = true;
@@ -241,9 +236,7 @@ export struct UpdatePushDialog {
         this.pushStatus = st;
         this.meowPendingTarget = '';
         this.meowCode = '';
-        this.statusMsg = this.isZh()
-          ? `MeoW 推送已开启（${st.meow_nickname ?? this.meowNickname.trim()}）`
-          : `MeoW push enabled (${st.meow_nickname ?? this.meowNickname.trim()})`;
+        this.statusMsg = QmartI18n.tpf('up_meow_enabled', this.locale, st.meow_nickname ?? this.meowNickname.trim());
       }
     } catch (err) {
       if (!this.disposed) {
@@ -272,16 +265,12 @@ export struct UpdatePushDialog {
     if (ch === 'webpush') {
       if (!cleanEp || !cleanP2 || !cleanAu) {
         this.enabledSwitch = prev;
-        this.statusMsg = this.isZh()
-          ? '切换 WebPush 开关前，请先填写并保存完整的 HTTPS Endpoint、p256dh 与 auth 密钥'
-          : 'Fill and save your HTTPS WebPush endpoint, p256dh, and auth keys before toggling WebPush';
+        this.statusMsg = QmartI18n.t('oc_push_wp_need_fields', this.locale);
         return;
       }
       if (!OpenCoreStoreActions.isAllowedExternalUrl(cleanEp)) {
         this.enabledSwitch = prev;
-        this.statusMsg = this.isZh()
-          ? 'WebPush Endpoint 必须使用安全的 HTTPS 链接'
-          : 'WebPush endpoint must be a valid HTTPS URL';
+        this.statusMsg = QmartI18n.t('oc_push_wp_https_only', this.locale);
         return;
       }
     }
@@ -303,8 +292,8 @@ export struct UpdatePushDialog {
         this.pushStatus = st;
         this.enabledSwitch = st.enabled;
         this.statusMsg = nextEnabled
-          ? (this.isZh() ? '已开启更新推送提醒' : 'Update push enabled')
-          : (this.isZh() ? '已暂停更新推送提醒' : 'Update push paused');
+          ? QmartI18n.t('up_enabled_toast', this.locale)
+          : QmartI18n.t('up_paused_toast', this.locale);
       }
     } catch (err) {
       if (!this.disposed) {
@@ -330,9 +319,7 @@ export struct UpdatePushDialog {
       return;
     }
     if (!OpenCoreStoreActions.isAllowedExternalUrl(cleanEp)) {
-      this.statusMsg = this.isZh()
-        ? 'WebPush Endpoint 必须使用安全的 HTTPS 链接'
-        : 'WebPush endpoint must be a valid HTTPS URL';
+      this.statusMsg = QmartI18n.t('oc_push_wp_https_only', this.locale);
       return;
     }
     this.busy = true;
@@ -375,7 +362,7 @@ export struct UpdatePushDialog {
       await QmartApi.sendTestPush(this.clientId);
       if (!this.disposed) {
         this.statusMsg = this.isMeowBound()
-          ? (this.isZh() ? '测试通知已发送，请查看 MeoW' : 'Test notification sent. Check MeoW.')
+          ? QmartI18n.t('up_test_meow_sent', this.locale)
           : this.withConfiguredHost(QmartI18n.t('push_test_sent', this.locale));
       }
     } catch (err) {
@@ -439,7 +426,7 @@ export struct UpdatePushDialog {
       return ` · WebPush (${this.pushStatus.endpoint_host})`;
     }
     if (this.pushStatus.channel === 'native') {
-      return this.isZh() ? ' · 仅关注列表（未绑定远端推送）' : ' · Watchlist Only (No Remote Push)';
+      return QmartI18n.t('oc_push_watchlist_suffix', this.locale);
     }
     if (this.pushStatus.endpoint_host) {
       return ` · ${this.pushStatus.endpoint_host}`;
@@ -489,7 +476,7 @@ export struct UpdatePushDialog {
                   Text(this.hasRemoteDeliveryChannel()
                     ? QmartI18n.t('push_connected_title', this.locale)
                     : (this.isNativeWatchlistOnly()
-                      ? (this.isZh() ? '已保存关注列表（未绑定远端推送）' : 'Watchlist Saved (No Remote Push)')
+                      ? QmartI18n.t('oc_push_watchlist_title', this.locale)
                       : QmartI18n.t('push_not_subscribed_title', this.locale)))
                     .fontSize(15)
                     .fontWeight(FontWeight.Bold)
@@ -516,18 +503,14 @@ export struct UpdatePushDialog {
                   .width('100%')
 
                 if (this.isNativeWatchlistOnly()) {
-                  Text(this.isZh()
-                    ? '当前仅同步关注列表，尚未绑定 MeoW 或 WebPush 远端送达通道；请下方绑定 MeoW 或配置 WebPush 才会收到推送通知。'
-                    : 'Only your watchlist is saved right now — no remote push delivery channel is bound yet. Link MeoW or configure WebPush below to receive notifications.')
+                  Text(QmartI18n.t('oc_push_watchlist_warn', this.locale))
                     .fontSize(11.5)
                     .lineHeight(16.5)
                     .fontColor('#D97706')
                     .width('100%')
                 }
 
-                Text(this.isZh()
-                  ? '开源版不扫描本机已安装应用；请在任意应用详情页点击「关注更新」加入关注列表。'
-                  : 'Open Core never scans installed apps. Tap "Watch Updates" on any app detail page to follow its releases.')
+                Text(QmartI18n.t('oc_push_no_scan_tip', this.locale))
                   .fontSize(11.5)
                   .lineHeight(16.5)
                   .fontColor(this.colors().textSecondary)
@@ -542,13 +525,13 @@ export struct UpdatePushDialog {
               // MeoW HarmonyOS Native Push Section (Recommended)
               Column({ space: 10 }) {
                 Row({ space: 8 }) {
-                  Text(this.isZh() ? 'MeoW 推送（鸿蒙推荐）' : 'MeoW Push (Recommended)')
+                  Text(QmartI18n.t('oc_push_meow_rec', this.locale))
                     .fontSize(14.5)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.colors().text)
                     .layoutWeight(1)
                   if (this.isMeowBound()) {
-                    Text(this.isZh() ? '已绑定' : 'Linked')
+                    Text(QmartI18n.t('oc_push_meow_linked', this.locale))
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#16A34A')
@@ -559,9 +542,7 @@ export struct UpdatePushDialog {
                 }
                 .width('100%')
 
-                Text(this.isZh()
-                  ? '输入 MeoW 昵称并验证 6 位验证码后，关注的应用发布新版本时将通过 MeoW 即时提醒。'
-                  : 'Verify your MeoW nickname with a 6-digit code to receive instant release notifications for watched apps.')
+                Text(QmartI18n.t('oc_push_meow_desc', this.locale))
                   .fontSize(12)
                   .lineHeight(17)
                   .fontColor(this.colors().textSecondary)
@@ -570,7 +551,7 @@ export struct UpdatePushDialog {
                 Row({ space: 8 }) {
                   TextInput({
                     text: this.meowNickname,
-                    placeholder: this.isZh() ? '输入你的 MeoW 昵称' : 'Enter your MeoW nickname'
+                    placeholder: QmartI18n.t('up_enter_meow', this.locale)
                   })
                     .layoutWeight(1)
                     .height(42)
@@ -585,8 +566,8 @@ export struct UpdatePushDialog {
 
                   QmartGlassButton({
                     label: this.meowPendingTarget.length > 0
-                      ? (this.isZh() ? '重发' : 'Resend')
-                      : (this.isZh() ? '发送验证码' : 'Send Code'),
+                      ? QmartI18n.t('up_resend', this.locale)
+                      : QmartI18n.t('up_send_code', this.locale),
                     filled: true,
                     buttonHeight: 42,
                     fontSize: 12.5,
@@ -601,7 +582,7 @@ export struct UpdatePushDialog {
                   Row({ space: 8 }) {
                     TextInput({
                       text: this.meowCode,
-                      placeholder: this.isZh() ? '输入 6 位验证码' : 'Enter 6-digit code'
+                      placeholder: QmartI18n.t('up_enter_6digit', this.locale)
                     })
                       .type(InputType.Number)
                       .maxLength(6)
@@ -617,7 +598,7 @@ export struct UpdatePushDialog {
                       })
 
                     QmartGlassButton({
-                      label: this.isZh() ? '验证并开启' : 'Verify & Enable',
+                      label: QmartI18n.t('oc_push_verify_enable', this.locale),
                       filled: true,
                       buttonHeight: 42,
                       fontSize: 12.5,
@@ -631,7 +612,7 @@ export struct UpdatePushDialog {
 
                 if (this.isMeowBound()) {
                   QmartGlassButton({
-                    label: this.isZh() ? '发送 MeoW 测试通知' : 'Send MeoW Test',
+                    label: QmartI18n.t('oc_push_send_meow_test', this.locale),
                     filled: false,
                     fillWidth: true,
                     buttonHeight: 38,
@@ -771,5 +752,6 @@ export struct UpdatePushDialog {
     .width('100%')
     .height('100%')
     .position({ x: 0, y: 0 })
+    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
   }
 }

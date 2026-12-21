@@ -289,11 +289,11 @@ struct QmartDetail {
         const clipData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, shareUrl);
         await pasteboard.getSystemPasteboard().setData(clipData);
         promptAction.showToast({
-          message: this.locale.startsWith('zh') ? '已复制应用链接' : 'App link copied'
+          message: QmartI18n.t('det_link_copied', this.locale)
         });
       } catch (_clipErr) {
         promptAction.showToast({
-          message: this.locale.startsWith('zh') ? '分享暂不可用' : 'Share unavailable'
+          message: QmartI18n.t('det_share_unavail', this.locale)
         });
       }
     }
@@ -425,15 +425,14 @@ struct QmartDetail {
   }
 
   private regionChipLabel(tag: string): string {
-    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
     if (tag === 'CN') {
-      return isZh ? '中国大陆' : 'Mainland China';
+      return QmartI18n.t('oc_region_cn', this.locale);
     }
     if (tag === 'OVERSEAS') {
-      return isZh ? '海外地区' : 'Overseas';
+      return QmartI18n.t('oc_region_overseas', this.locale);
     }
     if (tag === 'GLOBAL') {
-      return isZh ? '全球通用' : 'Global';
+      return QmartI18n.t('oc_region_global', this.locale);
     }
     return tag;
   }
@@ -558,14 +557,13 @@ struct QmartDetail {
   }
 
   private primaryOfficialCtaLabel(): string {
-    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
     if (OpenCoreStoreActions.hasAppGallery(this.app)) {
-      return isZh ? '在华为应用市场打开 (AppGallery)' : 'Open in Huawei AppGallery';
+      return QmartI18n.t('oc_cta_appgallery', this.locale);
     }
     if (OpenCoreStoreActions.hasAppTest(this.app)) {
-      return isZh ? '参与华为应用邀测 (AppTest)' : 'Open in Huawei AppTest';
+      return QmartI18n.t('oc_cta_apptest', this.locale);
     }
-    return isZh ? '当前区域暂无官方获取渠道' : 'Unavailable in current region';
+    return QmartI18n.t('oc_cta_unavailable', this.locale);
   }
 
   private async loadDetail(): Promise<void> {
@@ -604,7 +602,7 @@ struct QmartDetail {
       if (!this.disposed && reqSeq === this.detailReqSeq) {
         const msg = errorText(err);
         const low = msg.toLowerCase();
-        if (msg.indexOf('404') >= 0 || msg.indexOf('暂无可用') >= 0 || msg.indexOf('不存在') >= 0 || low.indexOf('not found') >= 0) {
+        if (msg.indexOf('404') >= 0 || msg.indexOf('\u6682\u65e0\u53ef\u7528') >= 0 || msg.indexOf('\u4e0d\u5b58\u5728') >= 0 || low.indexOf('not found') >= 0) {
           this.app = undefined;
         }
         this.errorText = QmartI18n.tf('detail_load_failed', { 'err': msg }, this.locale);
@@ -634,7 +632,6 @@ struct QmartDetail {
     }
     const targetApp = this.app;
     const nextWatched = !this.isWatchingUpdates;
-    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
     this.watchBusy = true;
     try {
       const ctx = this.abilityContext();
@@ -659,20 +656,16 @@ struct QmartDetail {
           if (hasRemoteDelivery) {
             const channelName = pushStatus.channel === 'meow' ? 'MeoW' : 'WebPush';
             promptAction.showToast({
-              message: isZh
-                ? `已关注「${targetApp.name}」，新版本将通过 ${channelName} 推送`
-                : `Watching ${targetApp.name} — push alerts active via ${channelName}`
+              message: QmartI18n.tpf('oc_watch_active', this.locale, targetApp.name, channelName)
             });
           } else {
             promptAction.showToast({
-              message: isZh
-                ? `已加入关注列表「${targetApp.name}」；尚未绑定远端推送，请前往「设置 → 推送配置」绑定 MeoW 或 WebPush`
-                : `Added ${targetApp.name} to watchlist. Configure MeoW or WebPush in Settings to receive push alerts.`
+              message: QmartI18n.tpf('oc_watch_added_no_push', this.locale, targetApp.name)
             });
           }
         } else {
           promptAction.showToast({
-            message: isZh ? `已取消关注「${targetApp.name}」` : `Stopped watching ${targetApp.name}`
+            message: QmartI18n.tpf('oc_watch_stopped', this.locale, targetApp.name)
           });
         }
       }
@@ -1330,8 +1323,7 @@ struct QmartDetail {
     }
     const cleanContent = this.reviewContent.trim();
     if (cleanContent.length < 2) {
-      const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
-      this.reviewMessage = isZh ? '请至少填写 2 个字的评价内容' : 'Please enter at least 2 characters for your review';
+      this.reviewMessage = QmartI18n.t('oc_review_min_len', this.locale);
       return;
     }
     this.reviewBusy = true;
@@ -2586,9 +2578,7 @@ struct QmartDetail {
               if (this.related && this.related.more_by_developer.length > 0) {
                 Column() {
                   TriadAppShelf({
-                    title: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
-                      ? `${QmartI18n.t('more_by_dev', this.locale)}（${this.app.developer_name}）`
-                      : `${QmartI18n.t('more_by_dev', this.locale)} · ${this.app.developer_name}`,
+                    title: QmartI18n.tpf('oc_more_by_dev_fmt', this.locale, QmartI18n.t('more_by_dev', this.locale), this.app.developer_name),
                     apps: this.related.more_by_developer,
                     showRank: false,
                     edgeInset: 16,

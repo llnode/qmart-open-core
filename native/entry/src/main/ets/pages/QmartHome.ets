@@ -553,9 +553,7 @@ struct QmartHome {
       this.lastDevAppsFetchAt = 0;
       this.devAppsReqSeq += 1;
       this.resetDevWorkspaceState();
-      this.devMessage = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
-        ? '登录状态已过期，请重新登录'
-        : 'Session expired. Please sign in again.';
+      this.devMessage = QmartI18n.t('oc_session_expired', this.locale);
       this.devMessageError = true;
     }
   }
@@ -897,7 +895,7 @@ struct QmartHome {
   }
 
   private resolvedRegionNotice(): string {
-    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
+    const isZh = (this.locale || 'en-US').toLowerCase().startsWith('zh');
     const srv = (this.regionInfo?.notice || '').trim();
     if (srv.length > 0) {
       const hasCjk = /[\u4e00-\u9fff]/.test(srv);
@@ -905,9 +903,7 @@ struct QmartHome {
         return srv;
       }
     }
-    return isZh
-      ? 'Qmart Open Core 面向全球提供开源应用目录服务，按您所在 IP 区域筛选华为应用市场（AppGallery）与邀测（AppTest）可用应用。'
-      : 'Qmart Open Core provides a global open-source app catalog and matches HarmonyOS apps available in your IP region via Huawei AppGallery or AppTest.';
+    return QmartI18n.t('oc_region_notice', this.locale);
   }
 
   private openExternalUrl(url: string): void {
@@ -943,16 +939,12 @@ struct QmartHome {
       }
       this.customRepos = res.items;
       if (res.newlyMerged.length > 0) {
-        const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
-        const names = res.newlyMerged.map((m: TrackedCustomRepo) => m.mergedAppName || m.appName || m.repo).join('、');
+        const names = res.newlyMerged.map((m: TrackedCustomRepo) => m.mergedAppName || m.appName || m.repo).join(', ');
         promptAction.showToast({
-          message: isZh
-            ? `「${names}」已在 Qmart Open Core 收录，已自动合并追踪`
-            : `${names} is now listed on Qmart Open Core and auto-merged`
+          message: QmartI18n.tpf('oc_repo_newly_merged', this.locale, names)
         });
       } else if (showToast) {
-        const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
-        promptAction.showToast({ message: isZh ? '已检查自定义仓库最新发布' : 'Checked custom repositories' });
+        promptAction.showToast({ message: QmartI18n.t('upd_custom_checked', this.locale) });
       }
     } catch (err) {
       if (showToast && !this.disposed) {
@@ -989,17 +981,16 @@ struct QmartHome {
       return;
     }
     const url = /^https?:\/\//i.test(clean) ? clean : `https://github.com/${clean}`;
-    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
     try {
       await pasteboard.getSystemPasteboard().setData(
         pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url)
       );
       promptAction.showToast({
-        message: isZh ? `已复制仓库链接：${url}` : `Copied repo link: ${url}`
+        message: QmartI18n.tpf('upd_repo_copied', this.locale, url)
       });
     } catch (_) {
       promptAction.showToast({
-        message: isZh ? '暂时无法复制，请重试' : 'Unable to copy right now'
+        message: QmartI18n.t('upd_copy_failed', this.locale)
       });
     }
   }
@@ -1039,13 +1030,12 @@ struct QmartHome {
       this.customNameInput = '';
       this.customPrefixInput = '';
       this.customIncludePre = false;
-      const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
       promptAction.showToast({
         message: entry.mergedSlug.length > 0
-          ? (isZh ? `「${entry.mergedAppName || entry.appName}」已收录至目录并自动合并` : `${entry.mergedAppName || entry.appName} auto-merged`)
+          ? QmartI18n.tpf('oc_repo_auto_merged_toast', this.locale, entry.mergedAppName || entry.appName)
           : (isEdit
-            ? (isZh ? `已更新仓库 ${entry.repo}` : `Updated ${entry.repo}`)
-            : (isZh ? `已添加仓库 ${entry.repo}` : `Added ${entry.repo}`))
+            ? QmartI18n.tpf('upd_repo_updated', this.locale, entry.repo)
+            : QmartI18n.tpf('upd_repo_added', this.locale, entry.repo))
       });
     } catch (err) {
       if (!this.disposed) {
@@ -1073,10 +1063,9 @@ struct QmartHome {
     this.selfUpdateRelease = undefined;
     if (ver.length > 0) {
       await QmartUpdateService.ignoreSelfUpdateVersion(this.abilityContext(), ver).catch(() => {});
-      const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
       try {
         promptAction.showToast({
-          message: isZh ? `已忽略 v${ver}，后续更高版本仍会提示` : `Skipped v${ver}; newer versions will still notify`
+          message: QmartI18n.tpf('oc_self_update_skipped', this.locale, ver)
         });
       } catch (_) {}
     }
@@ -1121,11 +1110,8 @@ struct QmartHome {
       } else {
         this.selfUpdateRelease = undefined;
         this.selfUpdatePromptOpen = false;
-        const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
         promptAction.showToast({
-          message: isZh
-            ? `已是最新 Qmart Open Core (v${res.currentVersionName})`
-            : `Qmart Open Core v${res.currentVersionName} is up to date`
+          message: QmartI18n.tpf('oc_up_to_date_ver', this.locale, res.currentVersionName)
         });
       }
     } catch (err) {
@@ -1272,7 +1258,7 @@ struct QmartHome {
       const msg = errorText(pollErr);
       const lower = msg.toLowerCase();
       this.googlePollFailures += 1;
-      const terminal = msg.indexOf('已过期') >= 0 || msg.indexOf('不存在') >= 0 || msg.indexOf('已取消') >= 0 ||
+      const terminal = msg.indexOf('\u5df2\u8fc7\u671f') >= 0 || msg.indexOf('\u4e0d\u5b58\u5728') >= 0 || msg.indexOf('\u5df2\u53d6\u6d88') >= 0 ||
         lower.indexOf('expired') >= 0 || lower.indexOf('cancel') >= 0 || lower.indexOf('not found') >= 0 ||
         msg.indexOf('(400)') >= 0;
       if (terminal || this.googlePollFailures >= 20) {
@@ -1688,15 +1674,14 @@ struct QmartHome {
   }
 
   private regionChipLabel(tag: string): string {
-    const isZh = (this.locale || 'zh-Hans').toLowerCase().startsWith('zh');
     if (tag === 'CN') {
-      return isZh ? '中国大陆' : 'Mainland China';
+      return QmartI18n.t('oc_region_cn', this.locale);
     }
     if (tag === 'OVERSEAS') {
-      return isZh ? '海外地区' : 'Overseas';
+      return QmartI18n.t('oc_region_overseas', this.locale);
     }
     if (tag === 'GLOBAL') {
-      return isZh ? '全球通用' : 'Global';
+      return QmartI18n.t('oc_region_global', this.locale);
     }
     return tag;
   }
@@ -4719,11 +4704,7 @@ struct QmartHome {
               }
               .alignItems(VerticalAlign.Center)
 
-              Text(
-                (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
-                  ? '全球合规开源应用目录 · 仅跳转官方 AppGallery / AppTest'
-                  : 'Global Open-Source Catalog · Official AppGallery / AppTest Only'
-              )
+              Text(QmartI18n.t('oc_me_tagline', this.locale))
                 .fontSize(12)
                 .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
                 .maxLines(2)
@@ -4767,11 +4748,7 @@ struct QmartHome {
                 .fontSize(15)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
-              Text(
-                (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
-                  ? '前往 GitHub 查看 Qmart Open Core 新版本发布页'
-                  : 'View new Qmart Open Core release on GitHub'
-              )
+              Text(QmartI18n.t('oc_self_update_sub', this.locale))
                 .fontSize(12)
                 .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
                 .maxLines(2)
@@ -4781,7 +4758,7 @@ struct QmartHome {
 
             Row({ space: 8 }) {
               Button({ type: ButtonType.Capsule, stateEffect: true }) {
-                Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '忽略' : 'Skip')
+                Text(QmartI18n.t('common_skip', this.locale))
                   .fontSize(12.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
@@ -4816,7 +4793,7 @@ struct QmartHome {
         Column({ space: 0 }) {
           this.MeListRow(
             $r('sys.symbol.square_stack_3d_fill'),
-            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '开发者与社区志愿审核' : 'Developer & Volunteer Review',
+            QmartI18n.t('oc_dev_volunteer', this.locale),
             this.devLoggedIn ? this.devDisplayName : '',
             () => {
               this.switchTab(2);
@@ -4826,14 +4803,14 @@ struct QmartHome {
           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
           this.MeListRow(
             $r('sys.symbol.arrow_clockwise'),
-            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '检查 Open Core 版本更新' : 'Check Open Core Releases',
+            QmartI18n.t('oc_check_releases', this.locale),
             this.checkingUpdates ? '…' : (this.selfUpdateAvailable ? `v${this.selfUpdateVersion}` : ''),
             () => this.handleCheckOpenCoreUpdatesNow()
           )
           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
           this.MeListRow(
             $r('sys.symbol.code_square'),
-            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '自定义 GitHub 仓库追踪' : 'Custom GitHub Repositories',
+            QmartI18n.t('oc_custom_repos_row', this.locale),
             this.customRepos.length > 0 ? String(this.customRepos.length) : '',
             () => {
               void this.openCustomRepoModal();
@@ -4843,7 +4820,7 @@ struct QmartHome {
           this.MeListRow(
             $r('sys.symbol.gearshape'),
             QmartI18n.t('settings', this.locale),
-            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '外观 / 图标 / 24语言 / 匿名统计' : 'Appearance / Icons / Privacy',
+            QmartI18n.t('oc_settings_sub', this.locale),
             () => this.openSettingsView()
           )
         }
@@ -4855,21 +4832,21 @@ struct QmartHome {
         Column({ space: 0 }) {
           this.MeListRow(
             $r('sys.symbol.doc_text'),
-            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'Qmart Open Core 使用条款' : 'Qmart Open Core Terms of Service',
+            QmartI18n.t('oc_terms_title', this.locale),
             '',
             () => this.openExternalUrl(`${QmartApi.getBaseUrl()}/open-core/terms`)
           )
           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
           this.MeListRow(
             $r('sys.symbol.checkmark_shield'),
-            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'Qmart Open Core 隐私政策' : 'Qmart Open Core Privacy Policy',
+            QmartI18n.t('oc_privacy_title', this.locale),
             '',
             () => this.openExternalUrl(`${QmartApi.getBaseUrl()}/open-core/privacy`)
           )
           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
           this.MeListRow(
             $r('sys.symbol.exclamationmark_circle'),
-            (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'DMCA / 权利人与下架申诉' : 'DMCA & Takedown Channel',
+            QmartI18n.t('oc_dmca_title', this.locale),
             '',
             () => this.openExternalUrl(`${QmartApi.getBaseUrl()}/dmca`)
           )
@@ -5019,7 +4996,7 @@ struct QmartHome {
   private SearchHistoryPanel() {
     Column({ space: 6 }) {
       Row({ space: 8 }) {
-        Text(this.locale.startsWith('zh') ? '搜索历史' : 'Search History')
+        Text(QmartI18n.t('home_search_history', this.locale))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.darkMode ? '#A1A8B3' : '#6B7280')
@@ -5029,7 +5006,7 @@ struct QmartHome {
           SymbolGlyph($r('sys.symbol.trash'))
             .fontSize(12)
             .fontColor([this.darkMode ? '#9CA3AF' : '#6B7280'])
-          Text(this.locale.startsWith('zh') ? '清空' : 'Clear all')
+          Text(QmartI18n.t('home_clear_all', this.locale))
             .fontSize(12.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
@@ -5111,7 +5088,7 @@ struct QmartHome {
   @Builder
   private PcSearchHistoryStrip() {
     Row({ space: 8 }) {
-      Text(this.locale.startsWith('zh') ? '最近搜索' : 'Recent')
+      Text(QmartI18n.t('home_recent', this.locale))
         .fontSize(12.5)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
@@ -5150,7 +5127,7 @@ struct QmartHome {
       .scrollBar(BarState.Off)
       .layoutWeight(1)
 
-      Text(this.locale.startsWith('zh') ? '清空' : 'Clear')
+      Text(QmartI18n.t('common_clear', this.locale))
         .fontSize(12)
         .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -5328,11 +5305,7 @@ struct QmartHome {
             }
             .width('100%')
 
-            Text(
-              (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
-                ? '检测到 Qmart Open Core 在 GitHub 发布了新版本，点击下方前往 GitHub 官方发布页查看更新。'
-                : 'A newer Qmart Open Core release is available on GitHub. Open the official GitHub Releases page to view it.'
-            )
+            Text(QmartI18n.t('oc_update_modal_body', this.locale))
               .fontSize(13.5)
               .lineHeight(21)
               .fontColor(this.darkMode ? '#D1D5DB' : '#374151')
@@ -5340,7 +5313,7 @@ struct QmartHome {
 
             Row({ space: 10 }) {
               QmartGlassButton({
-                label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '忽略此版本' : 'Ignore Version',
+                label: QmartI18n.t('oc_ignore_version', this.locale),
                 filled: false,
                 buttonHeight: 44,
                 fontSize: 14,
@@ -5350,7 +5323,7 @@ struct QmartHome {
               })
               Column() {
                 QmartGlassButton({
-                  label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '前往 GitHub 查看发布页' : 'Open GitHub Releases',
+                  label: QmartI18n.t('oc_open_github_releases', this.locale),
                   filled: true,
                   fillWidth: true,
                   buttonHeight: 44,
@@ -5390,14 +5363,14 @@ struct QmartHome {
 
           Column({ space: 12 }) {
             Row({ space: 8 }) {
-              Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '自定义仓库追踪' : 'Custom GitHub Repos')
+              Text(QmartI18n.t('oc_custom_repos_title', this.locale))
                 .fontSize(18)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
                 .layoutWeight(1)
               if (this.customRepos.length > 0) {
                 Button({ type: ButtonType.Capsule, stateEffect: true }) {
-                  Text(this.customRepoBusy ? '…' : ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '检查更新' : 'Check'))
+                  Text(this.customRepoBusy ? '…' : QmartI18n.t('common_check', this.locale))
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.darkMode ? '#60A5FA' : this.accentColor)
@@ -5421,11 +5394,7 @@ struct QmartHome {
             }
             .width('100%')
 
-            Text(
-              (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
-                ? '添加未上架的开源 GitHub 仓库以追踪 Release（仅在浏览器打开发布页）；收录至 Qmart 后将自动合并跳转。'
-                : 'Track GitHub releases outside the catalog (opens in browser); auto-merges into Qmart once listed.'
-            )
+            Text(QmartI18n.t('oc_custom_repos_desc', this.locale))
               .fontSize(12)
               .lineHeight(17)
               .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
@@ -5433,9 +5402,7 @@ struct QmartHome {
 
             TextInput({
               text: this.customRepoInput,
-              placeholder: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh')
-                ? 'GitHub 仓库（如 owner/repo 或链接）*'
-                : 'GitHub repo (owner/repo or URL) *'
+              placeholder: QmartI18n.t('upd_repo_ph', this.locale)
             })
               .height(40)
               .fontSize(13.5)
@@ -5448,7 +5415,7 @@ struct QmartHome {
             Row({ space: 8 }) {
               TextInput({
                 text: this.customNameInput,
-                placeholder: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '显示名（可选）' : 'Name (optional)'
+                placeholder: QmartI18n.t('upd_display_name_ph', this.locale)
               })
                 .layoutWeight(1)
                 .height(38)
@@ -5460,7 +5427,7 @@ struct QmartHome {
                 })
               TextInput({
                 text: this.customPrefixInput,
-                placeholder: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? 'Tag前缀（可选）' : 'Tag prefix'
+                placeholder: QmartI18n.t('upd_tag_prefix_ph', this.locale)
               })
                 .layoutWeight(1)
                 .height(38)
@@ -5474,7 +5441,7 @@ struct QmartHome {
             .width('100%')
 
             Row({ space: 8 }) {
-              Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '含预发布版' : 'Include pre-release')
+              Text(QmartI18n.t('upd_prerelease', this.locale))
                 .fontSize(12.5)
                 .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
               Toggle({ type: ToggleType.Switch, isOn: this.customIncludePre })
@@ -5484,7 +5451,7 @@ struct QmartHome {
               Blank()
               if (this.editingCustomRepoId.length > 0) {
                 AppGalleryPillButton({
-                  label: (this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '取消' : 'Cancel',
+                  label: QmartI18n.t('common_cancel', this.locale),
                   filled: false,
                   darkMode: this.darkMode,
                   onTap: () => this.cancelEditCustomRepo()
@@ -5494,8 +5461,8 @@ struct QmartHome {
                 label: this.customRepoBusy
                   ? '…'
                   : (this.editingCustomRepoId.length > 0
-                    ? ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '保存更改' : 'Save')
-                    : ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '添加并检查' : 'Add')),
+                    ? QmartI18n.t('oc_save_changes', this.locale)
+                    : QmartI18n.t('upd_add_check', this.locale)),
                 filled: true,
                 darkMode: this.darkMode,
                 onTap: () => {
@@ -5529,7 +5496,7 @@ struct QmartHome {
                             .flexShrink(1)
                             .constraintSize({ minWidth: 0 })
                           if (repo.mergedSlug.length > 0) {
-                            Text((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '已自动合并' : 'Auto-merged')
+                            Text(QmartI18n.t('oc_auto_merged_badge', this.locale))
                               .fontSize(10)
                               .fontWeight(FontWeight.Medium)
                               .fontColor('#10B981')
@@ -5591,7 +5558,7 @@ struct QmartHome {
 
                         AppGalleryPillButton({
                           label: repo.mergedSlug.length > 0
-                            ? ((this.locale || 'zh-Hans').toLowerCase().startsWith('zh') ? '查看' : 'Open')
+                            ? QmartI18n.t('common_open', this.locale)
                             : 'GitHub',
                           filled: repo.mergedSlug.length > 0,
                           darkMode: this.darkMode,

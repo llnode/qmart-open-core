@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Qmart Open Core オープンソース HarmonyOS アプリカタログ"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Qmart Open Core オープンソースカタログ（公式 AppGallery / AppTest 専用）"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Qmart Open Core"
+    }
+  ]
+}

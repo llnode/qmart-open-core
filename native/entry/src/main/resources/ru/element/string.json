@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Открытый каталог приложений HarmonyOS Qmart Open Core"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Открытый каталог Qmart Open Core (только официальные AppGallery / AppTest)"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Qmart Open Core"
+    }
+  ]
+}

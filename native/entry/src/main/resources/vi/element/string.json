@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Danh mục ứng dụng mã nguồn mở HarmonyOS Qmart Open Core"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Danh mục mã nguồn mở Qmart Open Core (chỉ AppGallery / AppTest chính thức)"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Qmart Open Core"
+    }
+  ]
+}

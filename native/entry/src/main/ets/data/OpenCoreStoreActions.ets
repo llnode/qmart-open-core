@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { errorText } from '../jobs/ErrorText';
 import { QmartAppSummary, QmartExploreCard, QmartStoreBanner } from './QmartApi';
+import { QmartI18n } from './QmartI18n';
 
 /**
  * Qmart Open Core — Official Huawei Store Channel Compliance Guard.
@@ -305,8 +306,7 @@ export class OpenCoreStoreActions {
     return out;
   }
 
-  static distributionChannelLabel(app?: QmartAppSummary, locale: string = 'zh-Hans'): string {
-    const isZh = (locale || 'zh-Hans').toLowerCase().startsWith('zh');
+  static distributionChannelLabel(app?: QmartAppSummary, locale: string = 'en-US'): string {
     const hasAg = OpenCoreStoreActions.hasAppGallery(app);
     const hasAt = OpenCoreStoreActions.hasAppTest(app);
     if (hasAg && hasAt) {
@@ -316,30 +316,28 @@ export class OpenCoreStoreActions {
       return 'AppGallery';
     }
     if (hasAt) {
-      return isZh ? '华为邀测 (AppTest)' : 'Huawei AppTest';
+      return QmartI18n.t('oc_channel_apptest', locale);
     }
-    return isZh ? '官方渠道' : 'Official Channel';
+    return QmartI18n.t('oc_channel_official', locale);
   }
 
-  static pillLabel(app?: QmartAppSummary, locale: string = 'zh-Hans'): string {
-    const isZh = (locale || 'zh-Hans').toLowerCase().startsWith('zh');
+  static pillLabel(app?: QmartAppSummary, locale: string = 'en-US'): string {
     if (OpenCoreStoreActions.hasAppGallery(app)) {
       return 'AppGallery';
     }
     if (OpenCoreStoreActions.hasAppTest(app)) {
-      return isZh ? '邀测' : 'AppTest';
+      return QmartI18n.t('oc_pill_apptest', locale);
     }
-    return isZh ? '查看' : 'View';
+    return QmartI18n.t('oc_pill_view', locale);
   }
 
   static async openOfficialStoreUrl(
     context: common.UIAbilityContext,
     rawUrl: string,
-    locale: string = 'zh-Hans',
+    locale: string = 'en-US',
     expectedChannel?: 'appgallery' | 'apptest'
   ): Promise<boolean> {
     const url = (rawUrl || '').trim();
-    const isZh = (locale || 'zh-Hans').toLowerCase().startsWith('zh');
     const valid = expectedChannel === 'appgallery'
       ? OpenCoreStoreActions.isOfficialAppGalleryUrl(url)
       : (expectedChannel === 'apptest'
@@ -347,7 +345,7 @@ export class OpenCoreStoreActions {
         : OpenCoreStoreActions.isOfficialHuaweiStoreUrl(url));
     if (!valid) {
       promptAction.showToast({
-        message: isZh ? '当前区域暂无官方 AppGallery / AppTest 链接' : 'No official AppGallery / AppTest link for your region'
+        message: QmartI18n.t('oc_no_official_link', locale)
       });
       return false;
     }
@@ -359,9 +357,7 @@ export class OpenCoreStoreActions {
       return true;
     } catch (err) {
       promptAction.showToast({
-        message: isZh
-          ? `无法打开官方渠道：${errorText(err)}`
-          : `Unable to open official store: ${errorText(err)}`
+        message: QmartI18n.tpf('oc_open_official_failed', locale, errorText(err))
       });
       return false;
     }

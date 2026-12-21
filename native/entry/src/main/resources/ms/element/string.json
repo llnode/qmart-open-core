@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Katalog aplikasi sumber terbuka HarmonyOS Qmart Open Core"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Katalog sumber terbuka Qmart Open Core (hanya AppGallery / AppTest rasmi)"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Qmart Open Core"
+    }
+  ]
+}

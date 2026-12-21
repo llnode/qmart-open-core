@@ -2,11 +2,11 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "Qmart Open Core 开源鸿蒙应用目录"
+      "value": "Qmart Open Core open-source HarmonyOS app catalog"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "Qmart Open Core 开源合规应用目录（仅跳转官方 AppGallery / AppTest）"
+      "value": "Qmart Open Core open-source app catalog (official AppGallery / AppTest only)"
     },
     {
       "name": "EntryAbility_label",

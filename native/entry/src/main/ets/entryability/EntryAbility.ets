@@ -44,6 +44,7 @@ export default class EntryAbility extends UIAbility {
   private backgroundColor: string = '';
   private contentReady: boolean = false;
   private baseUrlLoaded: boolean = false;
+  private inConfigUpdate: boolean = false;
   private pendingColdStartWant?: Want = undefined;
   private appearanceTail: Promise<void> = Promise.resolve();
   private onAppearanceChanged = (): void => { this.applyAppearance(); };
@@ -254,10 +255,19 @@ export default class EntryAbility extends UIAbility {
   }
 
   onConfigurationUpdate(config: Configuration): void {
-    this.context.config = config;
-    this.applyAppearance();
-    this.syncStatusBarInset();
-    WindowDisplayAdapter.scheduleRefresh(false);
+    if (this.inConfigUpdate) {
+      return;
+    }
+    this.inConfigUpdate = true;
+    try {
+      this.context.config = config;
+      QmartI18n.refreshOnSystemLanguageChange();
+      this.applyAppearance();
+      this.syncStatusBarInset();
+      WindowDisplayAdapter.scheduleRefresh(false);
+    } finally {
+      this.inConfigUpdate = false;
+    }
   }
 
   onForeground(): void {
