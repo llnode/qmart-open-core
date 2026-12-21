@@ -22,6 +22,12 @@ import { QmartGlassButton } from '../components/QmartGlassButton';
 import { isQmartPc2in1Device, QMART_PC_DECOR_RIGHT_INSET, QmartPcShell, safeQmartBack } from '../components/QmartPcSidebar';
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
 import { PlatinumVerifiedBadge, TriadAppShelf } from '../components/StoreShelves';
+import {
+  DetailScreenshotBox,
+  hasKnownScreenshotAspect,
+  resolveDetailScreenshotBox,
+  shouldRecordLoadedScreenshotRatio
+} from '../data/DetailScreenshotLayout';
 import { isQmartWideUi, resolveEffectiveStoreDevice } from '../data/DisplayLayoutPolicy';
 import { I18n } from '../data/I18n';
 import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
@@ -132,6 +138,7 @@ struct QmartDetail {
   @State viewportHeight: number = 820;
   @State previewImages: string[] = [];
   @State previewIndex: number = 0;
+  @State loadedShotRatios: Record<string, number> = {};
   private previewSwiperController: SwiperController = new SwiperController();
   @State pageVisible: boolean = true;
 
@@ -581,6 +588,7 @@ struct QmartDetail {
         return;
       }
       this.app = detail;
+      this.loadedShotRatios = {};
       const devices: string[] = this.isWideScreen()
         ? ['tablet', 'pc_2in1', 'phone']
         : ['phone', 'tablet', 'pc_2in1'];
@@ -1429,6 +1437,54 @@ struct QmartDetail {
     return this.deviceTab === 'tablet' || this.deviceTab === 'pc_2in1';
   }
 
+  private shotCacheKey(shot: QmartMediaItem): string {
+    return `${shot.id}:${shot.url}`;
+  }
+
+  private shotLoadedRatio(shot: QmartMediaItem): number {
+    const val = this.loadedShotRatios[this.shotCacheKey(shot)];
+    return val !== undefined ? val : 0;
+  }
+
+  private shotBox(shot: QmartMediaItem): DetailScreenshotBox {
+    return resolveDetailScreenshotBox(
+      shot.width,
+      shot.height,
+      this.shotLoadedRatio(shot),
+      this.deviceTab,
+      this.windowWidth
+    );
+  }
+
+  private shotObjectFit(shot: QmartMediaItem): ImageFit {
+    return hasKnownScreenshotAspect(shot.width, shot.height, this.shotLoadedRatio(shot))
+      ? ImageFit.Cover
+      : ImageFit.Contain;
+  }
+
+  private recordLoadedShotDimensions(shot: QmartMediaItem, loadedWidth: number, loadedHeight: number): void {
+    const key = this.shotCacheKey(shot);
+    const existing = this.shotLoadedRatio(shot);
+    const nextRatio = shouldRecordLoadedScreenshotRatio(
+      shot.width,
+      shot.height,
+      existing,
+      loadedWidth,
+      loadedHeight
+    );
+    if (nextRatio <= 0) {
+      return;
+    }
+    const copy: Record<string, number> = {};
+    const keys = Object.keys(this.loadedShotRatios);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      copy[k] = this.loadedShotRatios[k];
+    }
+    copy[key] = nextRatio;
+    this.loadedShotRatios = copy;
+  }
+
   private openOtherApp(slug: string): void {
     this.getUIContext().getRouter().pushUrl({
       url: 'pages/QmartDetail',
@@ -1777,23 +1833,13 @@ struct QmartDetail {
               // 1. Universal App Detail Top Background Hero (Custom or Auto-Generated Artwork + Smooth Theme Scrim!)
               if (this.hasHeroBackdrop()) {
                 Stack({ alignContent: Alignment.BottomStart }) {
-                  if (this.fullHdImages) {
-                    Image(QmartApi.resolveUrl(this.resolvedHeroCoverUrl()))
-                      .width('100%')
-                      .height(this.heroBackdropHeight())
-                      .syncLoad(false)
-                      .autoResize(false)
-                      .interpolation(ImageInterpolation.Medium)
-                      .objectFit(ImageFit.Cover)
-                  } else {
-                    Image(QmartApi.resolveUrl(this.resolvedHeroCoverUrl()))
-                      .width('100%')
-                      .height(this.heroBackdropHeight())
-                      .sourceSize({ width: 960, height: 540 })
-                      .syncLoad(false)
-                      .autoResize(true)
-                      .objectFit(ImageFit.Cover)
-                  }
+                  Image(QmartApi.resolveUrl(this.resolvedHeroCoverUrl()))
+                    .width('100%')
+                    .height(this.heroBackdropHeight())
+                    .syncLoad(false)
+                    .autoResize(!this.fullHdImages)
+                    .interpolation(ImageInterpolation.Medium)
+                    .objectFit(ImageFit.Cover)
 
                   // Smooth brand-tinted scrim keeping studio-lit cover clear at top and white title crisp at bottom
                   Column()
@@ -2030,50 +2076,34 @@ struct QmartDetail {
                 .borderRadius(14)
               }
 
-              // 3. Edge-to-Edge Screenshot Carousel
+              // 3. Edge-to-Edge Screenshot Carousel (exact natural aspect ratio, zero non-uniform sourceSize stretch)
               if (this.currentShots().length > 0) {
                 Scroll() {
                   Row({ space: 12 }) {
                     ForEach(this.currentShots(), (shot: QmartMediaItem, shotIdx: number) => {
-                      if (this.fullHdImages) {
-                        Image(QmartApi.resolveUrl(shot.url))
-                          .width(this.isLandscapeDevice() ? 312 : 196)
-                          .height(this.isLandscapeDevice() ? 204 : 368)
-                          .syncLoad(false)
-                          .autoResize(false)
-                          .interpolation(ImageInterpolation.Medium)
-                          .borderRadius(18)
-                          .objectFit(ImageFit.Cover)
-                          .backgroundColor(this.darkMode ? '#1C1C1E' : '#FFFFFF')
-                          .border({ width: 0.5, color: this.darkMode ? '#2C2C2E' : '#14000000' })
-                          .onClick(() => {
-                            const shots = this.currentShots();
-                            const urls: string[] = shots.map((item: QmartMediaItem) =>
-                              QmartApi.resolveUrl(item.url)
-                            );
-                            const liveIdx = shots.findIndex((item: QmartMediaItem) => item.id === shot.id);
-                            this.openImagePreview(urls, liveIdx >= 0 ? liveIdx : shotIdx);
-                          })
-                      } else {
-                        Image(QmartApi.resolveUrl(shot.url))
-                          .width(this.isLandscapeDevice() ? 312 : 196)
-                          .height(this.isLandscapeDevice() ? 204 : 368)
-                          .sourceSize(this.isLandscapeDevice() ? { width: 840, height: 540 } : { width: 540, height: 960 })
-                          .syncLoad(false)
-                          .autoResize(true)
-                          .borderRadius(18)
-                          .objectFit(ImageFit.Cover)
-                          .backgroundColor(this.darkMode ? '#1C1C1E' : '#FFFFFF')
-                          .border({ width: 0.5, color: this.darkMode ? '#2C2C2E' : '#14000000' })
-                          .onClick(() => {
-                            const shots = this.currentShots();
-                            const urls: string[] = shots.map((item: QmartMediaItem) =>
-                              QmartApi.resolveUrl(item.url)
-                            );
-                            const liveIdx = shots.findIndex((item: QmartMediaItem) => item.id === shot.id);
-                            this.openImagePreview(urls, liveIdx >= 0 ? liveIdx : shotIdx);
-                          })
-                      }
+                      Image(QmartApi.resolveUrl(shot.url))
+                        .width(this.shotBox(shot).width)
+                        .height(this.shotBox(shot).height)
+                        .syncLoad(false)
+                        .autoResize(!this.fullHdImages)
+                        .interpolation(ImageInterpolation.Medium)
+                        .borderRadius(18)
+                        .objectFit(this.shotObjectFit(shot))
+                        .backgroundColor(this.darkMode ? '#1C1C1E' : '#FFFFFF')
+                        .border({ width: 0.5, color: this.darkMode ? '#2C2C2E' : '#14000000' })
+                        .onComplete((event) => {
+                          if (event !== undefined && event.width > 0 && event.height > 0) {
+                            this.recordLoadedShotDimensions(shot, event.width, event.height);
+                          }
+                        })
+                        .onClick(() => {
+                          const shots = this.currentShots();
+                          const urls: string[] = shots.map((item: QmartMediaItem) =>
+                            QmartApi.resolveUrl(item.url)
+                          );
+                          const liveIdx = shots.findIndex((item: QmartMediaItem) => item.id === shot.id);
+                          this.openImagePreview(urls, liveIdx >= 0 ? liveIdx : shotIdx);
+                        })
                     }, (shot: QmartMediaItem, shotIdx: number) => `detail-shot-${this.deviceTab}-${shot.id}-${shotIdx}-${shot.url}`)
                   }
                   .alignItems(VerticalAlign.Top)
@@ -2081,12 +2111,7 @@ struct QmartDetail {
                 }
                 .align(Alignment.TopStart)
                 .scrollable(ScrollDirection.Horizontal)
-                .scrollSnap({
-                  snapAlign: ScrollSnapAlign.START,
-                  snapPagination: this.isLandscapeDevice() ? 324 : 208,
-                  enableSnapToStart: true,
-                  enableSnapToEnd: true
-                })
+                .edgeEffect(EdgeEffect.Spring)
                 .friction(0.75)
                 .scrollBar(BarState.Off)
                 .width('100%')
@@ -2509,25 +2534,14 @@ struct QmartDetail {
                               colors: [[card.accent_color || this.accentColor, 0.0], ['#0F172A', 1.0]]
                             })
                           if (card.cover_url && card.cover_url.length > 0) {
-                            if (this.fullHdImages) {
-                              Image(QmartApi.resolveUrl(card.cover_url))
-                                .width(248)
-                                .height(132)
-                                .syncLoad(false)
-                                .autoResize(false)
-                                .interpolation(ImageInterpolation.Medium)
-                                .objectFit(ImageFit.Cover)
-                                .opacity(0.45)
-                            } else {
-                              Image(QmartApi.resolveUrl(card.cover_url))
-                                .width(248)
-                                .height(132)
-                                .sourceSize({ width: 520, height: 280 })
-                                .syncLoad(false)
-                                .autoResize(true)
-                                .objectFit(ImageFit.Cover)
-                                .opacity(0.45)
-                            }
+                            Image(QmartApi.resolveUrl(card.cover_url))
+                              .width(248)
+                              .height(132)
+                              .syncLoad(false)
+                              .autoResize(!this.fullHdImages)
+                              .interpolation(ImageInterpolation.Medium)
+                              .objectFit(ImageFit.Cover)
+                              .opacity(0.45)
                           }
                           Column({ space: 3 }) {
                             Text(card.title)
