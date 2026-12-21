@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { isQmartWideUi } from '../data/DisplayLayoutPolicy';
 import { OpenCoreStoreActions } from '../data/OpenCoreStoreActions';
-import { QmartApi, QmartAppSummary, QmartStoreBanner } from '../data/QmartApi';
+import { QmartApi, QmartAppSummary, QmartCategoryCount, QmartStoreBanner } from '../data/QmartApi';
 import { QmartI18n } from '../data/QmartI18n';
 import {
   AppGalleryPillButton,
@@ -458,17 +458,21 @@ export struct TriadAppShelf {
   build() {
     if (this.blocks.length > 0) {
       Column({ space: 10 }) {
-        // Section header
+        // Section header (tapping title or right chevron opens full list when onMore is provided)
         Row({ space: 8 }) {
           Column({ space: 2 }) {
             Text(this.title)
               .fontSize(19)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
             if (this.subtitle.length > 0) {
               Text(this.subtitle)
                 .fontSize(12)
                 .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }
           .alignItems(HorizontalAlign.Start)
@@ -483,21 +487,37 @@ export struct TriadAppShelf {
                   .fontColor(this.accentColor)
               }
               SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(16)
-                .fontColor([this.accentColor])
+                .fontSize(15)
+                .fontColor([this.moreLabel.length > 0 ? this.accentColor : (this.darkMode ? '#D1D5DB' : '#52525B')])
             }
-            .padding({ left: 10, right: 8, top: 5, bottom: 5 })
-            .backgroundColor(this.darkMode ? '#1C2438' : '#EAF2FF')
-            .borderRadius(14)
-            .onClick(() => {
-              if (this.onMore) {
-                this.onMore();
-              }
+            .height(30)
+            .constraintSize({ minWidth: 30 })
+            .justifyContent(FlexAlign.Center)
+            .padding({
+              left: this.moreLabel.length > 0 ? 10 : 7,
+              right: this.moreLabel.length > 0 ? 8 : 7,
+              top: 4,
+              bottom: 4
+            })
+            .backgroundColor(
+              this.moreLabel.length > 0
+                ? (this.darkMode ? '#1C2438' : '#EAF2FF')
+                : (this.darkMode ? '#1F2127' : '#FFFFFF')
+            )
+            .borderRadius(15)
+            .border({
+              width: this.moreLabel.length > 0 ? 0 : 0.6,
+              color: this.darkMode ? '#2C2C2E' : '#14000000'
             })
           }
         }
         .width('100%')
         .padding({ left: this.edgeInset, right: this.edgeInset })
+        .onClick(() => {
+          if (this.onMore) {
+            this.onMore();
+          }
+        })
 
         // AppGallery single-step horizontal paging Swiper (advances 1 triad block per flick & pauses, with right-edge peek!)
         if (this.blocks.length > this.visibleCols()) {
@@ -536,6 +556,170 @@ export struct TriadAppShelf {
           .alignItems(VerticalAlign.Top)
           .padding({ left: this.edgeInset, right: this.edgeInset })
         }
+      }
+      .width('100%')
+    }
+  }
+}
+
+export function categorySymbolFor(category: string): Resource {
+  switch (category) {
+    case '效率工具':
+      return $r('sys.symbol.briefcase_fill');
+    case '影音娱乐':
+      return $r('sys.symbol.play_circle_fill');
+    case '社交通讯':
+      return $r('sys.symbol.ellipsis_message');
+    case '阅读资讯':
+      return $r('sys.symbol.book_pages_fill');
+    case '开发调试':
+      return $r('sys.symbol.code_square');
+    case '系统增强':
+      return $r('sys.symbol.wrench_and_screwdriver_fill');
+    case '生活服务':
+      return $r('sys.symbol.house_fill');
+    case '游戏':
+      return $r('sys.symbol.gamecontroller_fill');
+    default:
+      return $r('sys.symbol.square_grid_2x2');
+  }
+}
+
+export function categoryAccentFor(category: string): string {
+  switch (category) {
+    case '效率工具':
+      return '#0A59F7';
+    case '影音娱乐':
+      return '#7C3AED';
+    case '社交通讯':
+      return '#0284C7';
+    case '阅读资讯':
+      return '#059669';
+    case '开发调试':
+      return '#475569';
+    case '系统增强':
+      return '#2563EB';
+    case '生活服务':
+      return '#EA580C';
+    case '游戏':
+      return '#DC2626';
+    default:
+      return '#0A59F7';
+  }
+}
+
+@Component
+export struct StoreCategoriesSection {
+  @Prop title: string = '';
+  @Prop categories: QmartCategoryCount[] = [];
+  @Prop edgeInset: number = 16;
+  @Prop showHeader: boolean = true;
+  @StorageProp('darkMode') darkMode: boolean = false;
+  @StorageProp('windowWidth') windowWidth: number = 412;
+  @StorageProp('windowHeight') windowHeight: number = 820;
+  @StorageProp('qmartDisplayWide') displayWide: boolean = false;
+  @StorageProp('qmartLocale') locale: string = 'zh-Hans';
+  onOpenCategory: (category: string) => void = () => {};
+  onMore?: () => void = undefined;
+
+  private colCount(): number {
+    if (this.windowWidth >= 900 || isQmartWideUi(this.windowWidth, this.windowHeight, this.displayWide)) {
+      return 4;
+    }
+    return 2;
+  }
+
+  private categoryRows(): QmartCategoryCount[][] {
+    const cols = this.colCount();
+    const rows: QmartCategoryCount[][] = [];
+    for (let i = 0; i < this.categories.length; i += cols) {
+      rows.push(this.categories.slice(i, Math.min(i + cols, this.categories.length)));
+    }
+    return rows;
+  }
+
+  build() {
+    if (this.categories.length > 0) {
+      Column({ space: 12 }) {
+        if (this.showHeader) {
+          Row({ space: 8 }) {
+            Text(this.title.length > 0 ? this.title : QmartI18n.t('categories', this.locale))
+              .fontSize(19)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .layoutWeight(1)
+
+            if (this.onMore !== undefined) {
+              Row() {
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(15)
+                  .fontColor([this.darkMode ? '#D1D5DB' : '#52525B'])
+              }
+              .width(30)
+              .height(30)
+              .justifyContent(FlexAlign.Center)
+              .backgroundColor(this.darkMode ? '#1F2127' : '#FFFFFF')
+              .borderRadius(15)
+              .border({ width: 0.6, color: this.darkMode ? '#2C2C2E' : '#14000000' })
+            }
+          }
+          .width('100%')
+          .padding({ left: this.edgeInset, right: this.edgeInset })
+          .onClick(() => {
+            if (this.onMore) {
+              this.onMore();
+            }
+          })
+        }
+
+        Column({ space: 10 }) {
+          ForEach(this.categoryRows(), (rowItems: QmartCategoryCount[], rowIdx: number) => {
+            Row({ space: 10 }) {
+              ForEach(rowItems, (cat: QmartCategoryCount) => {
+                Row({ space: 10 }) {
+                  Row() {
+                    SymbolGlyph(categorySymbolFor(cat.name))
+                      .fontSize(18)
+                      .fontColor([categoryAccentFor(cat.name)])
+                  }
+                  .width(38)
+                  .height(38)
+                  .borderRadius(11)
+                  .justifyContent(FlexAlign.Center)
+                  .backgroundColor(this.darkMode ? '#262830' : '#F2F5FA')
+
+                  Column({ space: 2 }) {
+                    Text(QmartI18n.tCategory(cat.name, this.locale))
+                      .fontSize(14.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(String(cat.count))
+                      .fontSize(11.5)
+                      .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+                      .maxLines(1)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(14)
+                    .fontColor([this.darkMode ? '#6B7280' : '#9AA2B0'])
+                }
+                .layoutWeight(1)
+                .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+                .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+                .borderRadius(18)
+                .border({ width: 0.5, color: this.darkMode ? '#2C2C2E' : '#10000000' })
+                .onClick(() => this.onOpenCategory(cat.name))
+              }, (cat: QmartCategoryCount) => `cat-tile-${cat.name}-${cat.count}-${this.locale}`)
+            }
+            .width('100%')
+          }, (_row: QmartCategoryCount[], idx: number) => `cat-row-${idx}-${this.colCount()}`)
+        }
+        .width('100%')
+        .padding({ left: this.edgeInset, right: this.edgeInset })
       }
       .width('100%')
     }

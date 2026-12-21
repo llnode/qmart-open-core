@@ -32,7 +32,7 @@ import { QmartResizableSplit, QMART_SPLIT_DEFAULT_WIDTH } from '../components/Qm
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
 import { QmartSettingsContent } from './Settings';
 import { StaffReviewHub } from '../components/StaffReviewHub';
-import { StoreHeroSwiper, TriadAppShelf, VerifiedShieldIcon } from '../components/StoreShelves';
+import { StoreCategoriesSection, StoreHeroSwiper, TriadAppShelf, VerifiedShieldIcon } from '../components/StoreShelves';
 import { isQmartWideUi, resolveEffectiveStoreDevice } from '../data/DisplayLayoutPolicy';
 import { CustomRepoTracker, TrackedCustomRepo } from '../data/CustomRepoTracker';
 import { LazyListDataSource } from '../data/LazyListDataSource';
@@ -47,8 +47,10 @@ import {
   QmartExploreCard,
   QmartGoogleLoginStart,
   QmartLatestSelfRelease,
-  QmartRegionInfo
+  QmartRegionInfo,
+  QmartStoreShelfSection
 } from '../data/QmartApi';
+import { RecentDownloadsStore } from '../data/RecentDownloadsStore';
 import {
   QMART_DEFAULT_ACCENT,
   QMART_DEFAULT_MATERIAL_INDEX,
@@ -291,7 +293,7 @@ struct QmartHome {
   @State installedTick: number = 0;
   @State exploreDisplayCount: number = 0;
   @State searchDisplayCount: number = 0;
-  @State selfVersionName: string = '1.0.50';
+  @State selfVersionName: string = '1.0.51';
   private tabBeforeSearch: number = 0;
   private explorePhoneDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
   private exploreHistoryDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
@@ -1537,7 +1539,8 @@ struct QmartHome {
         this.searchDisplayCount = list.length;
         this.searchAppsDataSource.setItems(list);
       } else {
-        const home = await QmartApi.getAppsHome('all', forceRefresh);
+        const signals = await RecentDownloadsStore.load(this.abilityContext());
+        const home = await QmartApi.getAppsHome('all', forceRefresh, undefined, signals.bundles, signals.slugs);
         if (this.disposed || reqSeq !== this.appsReqSeq) {
           return;
         }
@@ -1545,6 +1548,26 @@ struct QmartHome {
         home.worth_trying = OpenCoreStoreActions.filterEligibleApps(home.worth_trying);
         home.fresh_apps = OpenCoreStoreActions.filterEligibleApps(home.fresh_apps);
         home.popular_apps = OpenCoreStoreActions.filterEligibleApps(home.popular_apps);
+        if (home.sections) {
+          const filteredSections: QmartStoreShelfSection[] = [];
+          for (let i = 0; i < home.sections.length; i++) {
+            const sec = home.sections[i];
+            const eligible = OpenCoreStoreActions.filterEligibleApps(sec.apps);
+            if (eligible.length > 0) {
+              filteredSections.push({
+                key: sec.key,
+                title: sec.title,
+                subtitle: sec.subtitle,
+                show_rank: sec.show_rank,
+                target_type: sec.target_type,
+                target_value: sec.target_value,
+                total_count: eligible.length,
+                apps: eligible
+              });
+            }
+          }
+          home.sections = filteredSections;
+        }
         this.appsHome = home;
         this.apps = home.worth_trying.length > 0 ? home.worth_trying : home.fresh_apps;
         this.searchDisplayCount = 0;
@@ -2184,6 +2207,50 @@ struct QmartHome {
       params: { category: category }
     }).catch((err: Object) => {
       this.bannerError = QmartI18n.tf('open_category_failed', { 'err': errorText(err) }, this.locale);
+    });
+  }
+
+  private openAllAppsRanking(by: string = 'downloads'): void {
+    this.getUIContext().getRouter().pushUrl({
+      url: 'pages/QmartRanking',
+      params: {
+        category: '全部',
+        by: by
+      }
+    }).catch((err: Object) => {
+      this.bannerError = QmartI18n.tf('open_ranking_failed', { 'err': errorText(err) }, this.locale);
+    });
+  }
+
+  private openSection(sec: QmartStoreShelfSection): void {
+    if (sec.target_type === 'ranking') {
+      this.openAllAppsRanking(sec.target_value || 'downloads');
+      return;
+    }
+    this.getUIContext().getRouter().pushUrl({
+      url: 'pages/QmartSection',
+      params: {
+        sectionKey: sec.key,
+        title: sec.title,
+        subtitle: sec.subtitle ?? '',
+        showRank: Boolean(sec.show_rank)
+      }
+    }).catch((err: Object) => {
+      this.bannerError = QmartI18n.tf('open_ranking_failed', { 'err': errorText(err) }, this.locale);
+    });
+  }
+
+  private openSectionByKey(key: string, title: string, showRank: boolean = false): void {
+    this.getUIContext().getRouter().pushUrl({
+      url: 'pages/QmartSection',
+      params: {
+        sectionKey: key,
+        title: title,
+        subtitle: '',
+        showRank: showRank
+      }
+    }).catch((err: Object) => {
+      this.bannerError = QmartI18n.tf('open_ranking_failed', { 'err': errorText(err) }, this.locale);
     });
   }
 
@@ -3098,37 +3165,64 @@ struct QmartHome {
                 .alignItems(HorizontalAlign.Center)
               }
             } else {
-              // 3. "这些 App 值得一试" — 15 apps, 3 per block horizontal swipe
-              ListItem() {
-                TriadAppShelf({
-                  title: QmartI18n.t('worth_trying', this.locale),
-                  apps: this.appsHome.worth_trying,
-                  showRank: false,
-                  installedTick: this.installedTick,
-                  onOpenApp: (slug: string) => this.openDetail(slug)
-                })
+              if (this.appsHome.sections && this.appsHome.sections.length > 0) {
+                ForEach(this.appsHome.sections, (sec: QmartStoreShelfSection) => {
+                  ListItem() {
+                    TriadAppShelf({
+                      title: sec.title,
+                      subtitle: sec.subtitle ?? '',
+                      apps: sec.apps,
+                      showRank: Boolean(sec.show_rank),
+                      installedTick: this.installedTick,
+                      onOpenApp: (slug: string) => this.openDetail(slug),
+                      onMore: () => this.openSection(sec)
+                    })
+                  }
+                }, (sec: QmartStoreShelfSection) => `oc-home-sec-${sec.key}-${sec.title}-${sec.apps.length}-${this.locale}`)
+              } else {
+                ListItem() {
+                  TriadAppShelf({
+                    title: QmartI18n.t('worth_trying', this.locale),
+                    apps: this.appsHome.worth_trying,
+                    showRank: false,
+                    installedTick: this.installedTick,
+                    onOpenApp: (slug: string) => this.openDetail(slug),
+                    onMore: () => this.openSectionByKey('worth_trying', QmartI18n.t('worth_trying', this.locale), false)
+                  })
+                }
+
+                ListItem() {
+                  TriadAppShelf({
+                    title: QmartI18n.t('fresh_apps', this.locale),
+                    apps: this.appsHome.fresh_apps,
+                    showRank: false,
+                    installedTick: this.installedTick,
+                    onOpenApp: (slug: string) => this.openDetail(slug),
+                    onMore: () => this.openSectionByKey('fresh_apps', QmartI18n.t('fresh_apps', this.locale), false)
+                  })
+                }
+
+                ListItem() {
+                  TriadAppShelf({
+                    title: QmartI18n.t('popular_apps', this.locale),
+                    apps: this.appsHome.popular_apps,
+                    showRank: true,
+                    installedTick: this.installedTick,
+                    onOpenApp: (slug: string) => this.openDetail(slug),
+                    onMore: () => this.openSectionByKey('popular_apps', QmartI18n.t('popular_apps', this.locale), true)
+                  })
+                }
               }
 
-              // 4. "新鲜 App" — 15 newest ingested apps, 3 per block horizontal swipe
-              ListItem() {
-                TriadAppShelf({
-                  title: QmartI18n.t('fresh_apps', this.locale),
-                  apps: this.appsHome.fresh_apps,
-                  showRank: false,
-                  installedTick: this.installedTick,
-                  onOpenApp: (slug: string) => this.openDetail(slug)
-                })
-              }
-
-              // 5. "大家都在用的 App" — 15 hottest apps in store, 3 per block horizontal swipe
-              ListItem() {
-                TriadAppShelf({
-                  title: QmartI18n.t('popular_apps', this.locale),
-                  apps: this.appsHome.popular_apps,
-                  showRank: true,
-                  installedTick: this.installedTick,
-                  onOpenApp: (slug: string) => this.openDetail(slug)
-                })
+              if (this.appsHome.categories && this.appsHome.categories.length > 0) {
+                ListItem() {
+                  StoreCategoriesSection({
+                    title: QmartI18n.t('categories', this.locale),
+                    categories: this.appsHome.categories,
+                    onOpenCategory: (cat: string) => this.openCategory(cat),
+                    onMore: () => this.openSectionByKey('categories', QmartI18n.t('categories', this.locale), false)
+                  })
+                }
               }
             }
           }

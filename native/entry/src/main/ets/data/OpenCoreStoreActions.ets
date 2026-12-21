@@ -3,6 +3,7 @@ import { promptAction } from '@kit.ArkUI';
 import { errorText } from '../jobs/ErrorText';
 import { QmartAppSummary, QmartExploreCard, QmartStoreBanner } from './QmartApi';
 import { QmartI18n } from './QmartI18n';
+import { RecentDownloadsStore } from './RecentDownloadsStore';
 
 /**
  * Qmart Open Core — Official Huawei Store Channel Compliance Guard.
@@ -372,6 +373,9 @@ export class OpenCoreStoreActions {
     app: QmartAppSummary | undefined,
     locale: string = 'zh-Hans'
   ): Promise<boolean> {
+    if (app) {
+      RecentDownloadsStore.record(context, app.bundle_name, app.slug).catch(() => {});
+    }
     const url = OpenCoreStoreActions.preferredOfficialStoreUrl(app);
     return OpenCoreStoreActions.openOfficialStoreUrl(context, url, locale);
   }

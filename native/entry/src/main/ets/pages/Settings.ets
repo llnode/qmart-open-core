@@ -101,8 +101,8 @@ export struct QmartSettingsContent {
   @State private cacheBusy: boolean = false;
   @State private cacheReading: boolean = true;
   @State private cacheSize: number = 0;
-  @State private version: string = '1.0.50';
-  @State private versionCode: string = '1005000';
+  @State private version: string = '1.0.51';
+  @State private versionCode: string = '1005100';
 
   // GitHub release check state (opens GitHub Releases in browser only)
   @State private checkingSelfUpdate: boolean = false;

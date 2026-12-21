@@ -200,12 +200,24 @@ export interface QmartCategoryCount {
   count: number;
 }
 
+export interface QmartStoreShelfSection {
+  key: string;
+  title: string;
+  subtitle?: string;
+  show_rank?: boolean;
+  target_type?: string;
+  target_value?: string;
+  total_count?: number;
+  apps: QmartAppSummary[];
+}
+
 export interface QmartAppsHomeData {
   device: string;
   hero_banners: QmartStoreBanner[];
   worth_trying: QmartAppSummary[];
   fresh_apps: QmartAppSummary[];
   popular_apps: QmartAppSummary[];
+  sections?: QmartStoreShelfSection[];
   categories: QmartCategoryCount[];
 }
 
@@ -1380,18 +1392,34 @@ export class QmartApi {
   static async getAppsHome(
     device: string = 'all',
     forceRefresh: boolean = false,
-    langOverride?: string
+    langOverride?: string,
+    recentBundles: string[] = [],
+    recentSlugs: string[] = []
   ): Promise<QmartAppsHomeData> {
     const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
-    const cacheKey = `${device}:${lang}`;
+    const bundlesParam = recentBundles.slice(0, 20).join(',');
+    const slugsParam = recentSlugs.slice(0, 20).join(',');
+    const cacheKey = `${device}:${lang}:${bundlesParam}:${slugsParam}`;
     const now = Date.now();
     const cached = QmartApi.appsHomeCache.get(cacheKey);
     const cachedAt = QmartApi.appsHomeCacheAt.get(cacheKey) ?? 0;
     if (!forceRefresh && cached !== undefined && (now - cachedAt) < 5 * 60 * 1000) {
       return cached;
     }
+    const parts: string[] = [
+      'edition=open_core',
+      'os_family=harmonyos',
+      `device=${encodeURIComponent(device)}`,
+      `lang=${encodeURIComponent(lang)}`
+    ];
+    if (bundlesParam.length > 0) {
+      parts.push(`recent_bundles=${encodeURIComponent(bundlesParam)}`);
+    }
+    if (slugsParam.length > 0) {
+      parts.push(`recent_slugs=${encodeURIComponent(slugsParam)}`);
+    }
     const fresh = await QmartApi.request<QmartAppsHomeData>(
-      `/api/v1/store/apps-home?edition=open_core&os_family=harmonyos&device=${encodeURIComponent(device)}&lang=${encodeURIComponent(lang)}`,
+      `/api/v1/store/apps-home?${parts.join('&')}`,
       http.RequestMethod.GET,
       undefined,
       false
@@ -1399,6 +1427,38 @@ export class QmartApi {
     QmartApi.appsHomeCache.set(cacheKey, fresh);
     QmartApi.appsHomeCacheAt.set(cacheKey, Date.now());
     return fresh;
+  }
+
+  static async getStoreSection(
+    sectionKey: string,
+    device: string = 'all',
+    limit: number = 150,
+    langOverride?: string,
+    recentBundles: string[] = [],
+    recentSlugs: string[] = []
+  ): Promise<QmartStoreShelfSection> {
+    const lang = langOverride && langOverride.length > 0 ? langOverride : QmartI18n.currentLocale();
+    const parts: string[] = [
+      'edition=open_core',
+      'os_family=harmonyos',
+      `device=${encodeURIComponent(device)}`,
+      `limit=${limit}`,
+      `lang=${encodeURIComponent(lang)}`
+    ];
+    const bundlesParam = recentBundles.slice(0, 20).join(',');
+    const slugsParam = recentSlugs.slice(0, 20).join(',');
+    if (bundlesParam.length > 0) {
+      parts.push(`recent_bundles=${encodeURIComponent(bundlesParam)}`);
+    }
+    if (slugsParam.length > 0) {
+      parts.push(`recent_slugs=${encodeURIComponent(slugsParam)}`);
+    }
+    return QmartApi.request<QmartStoreShelfSection>(
+      `/api/v1/store/sections/${encodeURIComponent(sectionKey)}?${parts.join('&')}`,
+      http.RequestMethod.GET,
+      undefined,
+      false
+    );
   }
 
   static async getBundleManifest(): Promise<QmartBundleManifestItem[]> {

@@ -331,7 +331,11 @@ struct QmartRanking {
           }
         })
 
-        Text(`${QmartI18n.tCategory(this.categoryName, this.locale)} · ${this.rankBy === 'downloads' ? QmartI18n.t('download_chart', this.locale) : QmartI18n.t('reputation_chart', this.locale)}`)
+        Text(
+          this.categoryName === '全部'
+            ? (this.rankBy === 'downloads' ? QmartI18n.t('download_chart', this.locale) : QmartI18n.t('reputation_chart', this.locale))
+            : `${QmartI18n.tCategory(this.categoryName, this.locale)} · ${this.rankBy === 'downloads' ? QmartI18n.t('download_chart', this.locale) : QmartI18n.t('reputation_chart', this.locale)}`
+        )
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
