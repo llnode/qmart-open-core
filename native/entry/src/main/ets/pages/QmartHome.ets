@@ -24,9 +24,11 @@ import { QmartGlassButton } from '../components/QmartGlassButton';
 import {
   isQmartPc2in1Device,
   QMART_PC_DECOR_RIGHT_INSET,
+  QMART_PC_SIDEBAR_WIDTH,
   QmartPcSidebar,
   useQmartPcSidebar
 } from '../components/QmartPcSidebar';
+import { QmartResizableSplit, QMART_SPLIT_DEFAULT_WIDTH } from '../components/QmartResizableSplit';
 import { QmartStatusBarBlurOverlay } from '../components/QmartTopBlur';
 import { QmartSettingsContent } from './Settings';
 import { StaffReviewHub } from '../components/StaffReviewHub';
@@ -66,6 +68,8 @@ interface ExploreWideRow {
   fixedHeight: number;
   cards: QmartExploreCard[];
 }
+
+type OpenCoreMeDetailKind = 'settings' | 'custom_repos';
 
 function isHeroVisualCardType(cardType: string): boolean {
   return cardType === 'hero_story' || cardType === 'hero_multi_dock' || cardType === 'spotlight_app' || cardType === 'video_spotlight';
@@ -264,6 +268,10 @@ struct QmartHome {
 
   @State currentTab: number = 0;
   @State pcSettingsOpen: boolean = false;
+  @State meDetailKind: OpenCoreMeDetailKind = 'settings';
+  @State meSplitSidebarWidth: number = QMART_SPLIT_DEFAULT_WIDTH;
+  @State meDetailResetSignal: number = 0;
+  private meDetailBackHandler?: () => boolean = undefined;
   @State pageVisible: boolean = true;
   private tabHistory: number[] = [];
 
@@ -283,7 +291,7 @@ struct QmartHome {
   @State installedTick: number = 0;
   @State exploreDisplayCount: number = 0;
   @State searchDisplayCount: number = 0;
-  @State selfVersionName: string = '1.0.22';
+  @State selfVersionName: string = '1.0.49';
   private tabBeforeSearch: number = 0;
   private explorePhoneDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
   private exploreHistoryDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
@@ -467,6 +475,11 @@ struct QmartHome {
       this.pcSettingsOpen = false;
       return true;
     }
+    if (this.currentTab === 3 && this.useMeSplitPane()) {
+      if (this.meDetailBackHandler?.()) {
+        return true;
+      }
+    }
     if (this.currentTab === 2 && this.devLoggedIn && this.devViewMode === 'wizard') {
       this.closeDeveloperWizard();
       return true;
@@ -489,7 +502,38 @@ struct QmartHome {
     return false;
   }
 
+  private effectiveContentWidth(): number {
+    return useQmartPcSidebar(this.windowWidth)
+      ? Math.max(480, this.windowWidth - QMART_PC_SIDEBAR_WIDTH)
+      : this.windowWidth;
+  }
+
+  private useMeSplitPane(): boolean {
+    return this.isWideScreen() || this.effectiveContentWidth() >= 640;
+  }
+
+  private openMeDetail(kind: OpenCoreMeDetailKind): void {
+    if (this.meDetailKind === kind) {
+      this.meDetailResetSignal += 1;
+    } else {
+      this.meDetailBackHandler = undefined;
+      this.meDetailKind = kind;
+    }
+    if (kind === 'custom_repos') {
+      void this.refreshCustomRepos(false);
+    }
+  }
+
   private openSettingsView(): void {
+    if (this.useMeSplitPane()) {
+      this.pcSettingsOpen = false;
+      this.openMeDetail('settings');
+      if (this.currentTab !== 3) {
+        this.switchTab(3);
+        this.syncTabBarIndex(3);
+      }
+      return;
+    }
     if (useQmartPcSidebar(this.windowWidth)) {
       this.pcSettingsOpen = true;
       return;
@@ -4631,22 +4675,23 @@ struct QmartHome {
   }
 
   @Builder
-  private MeListRow(icon: Resource, title: string, value: string, onTap: () => void) {
+  private MeListRow(icon: Resource, title: string, value: string, onTap: () => void, selected: boolean = false) {
     Row({ space: 14 }) {
       SymbolGlyph(icon)
         .fontSize(21)
-        .fontColor([this.darkMode ? '#D1D5DB' : '#2B2D33'])
+        .fontColor([selected ? this.accentColor : (this.darkMode ? '#D1D5DB' : '#2B2D33')])
         .flexShrink(0)
       Text(title)
         .fontSize(16)
-        .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+        .fontWeight(selected ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(selected ? this.accentColor : (this.darkMode ? '#F5F7FA' : '#18181B'))
         .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       if (value.length > 0) {
         Text(value)
           .fontSize(13)
-          .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
+          .fontColor(selected ? this.accentColor : (this.darkMode ? '#8E8E93' : '#7A828E'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: 140 })
@@ -4654,18 +4699,23 @@ struct QmartHome {
       }
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(16)
-        .fontColor([this.darkMode ? '#6B7280' : '#B0B7C3'])
+        .fontColor([selected ? this.accentColor : (this.darkMode ? '#6B7280' : '#B0B7C3')])
         .flexShrink(0)
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
     .constraintSize({ minHeight: 54 })
     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .backgroundColor(
+      selected
+        ? (this.darkMode ? '#1B2A4A' : '#EDF4FF')
+        : Color.Transparent
+    )
     .onClick(() => onTap())
   }
 
   @Builder
-  private MyTabView() {
+  private MyTabView(inSplitPane: boolean = false) {
     Scroll() {
       Column() {
         Column({ space: 14 }) {
@@ -4813,20 +4863,27 @@ struct QmartHome {
             QmartI18n.t('oc_custom_repos_row', this.locale),
             this.customRepos.length > 0 ? String(this.customRepos.length) : '',
             () => {
-              void this.openCustomRepoModal();
-            }
+              if (inSplitPane) {
+                this.openMeDetail('custom_repos');
+              } else {
+                void this.openCustomRepoModal();
+              }
+            },
+            inSplitPane && this.meDetailKind === 'custom_repos'
           )
           Divider().strokeWidth(0.5).color(this.darkMode ? '#2C2C2E' : '#F0F2F5').margin({ left: 52 })
           this.MeListRow(
             $r('sys.symbol.gearshape'),
             QmartI18n.t('settings', this.locale),
-            QmartI18n.t('oc_settings_sub', this.locale),
-            () => this.openSettingsView()
+            inSplitPane ? '' : QmartI18n.t('oc_settings_sub', this.locale),
+            () => this.openSettingsView(),
+            inSplitPane && this.meDetailKind === 'settings'
           )
         }
         .width('100%')
         .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
         .borderRadius(20)
+        .clip(true)
 
         // 4. Compliance, Legal & Open-Source Governance Card
         Column({ space: 0 }) {
@@ -4872,14 +4929,14 @@ struct QmartHome {
         .borderRadius(20)
         }
         .width('100%')
-        .constraintSize({ maxWidth: this.isWideScreen() ? 860 : '100%' })
+        .constraintSize({ maxWidth: (!inSplitPane && this.isWideScreen()) ? 860 : '100%' })
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
       .padding({
-        left: 16,
-        right: 16,
-        top: this.statusBarInset + 64,
+        left: inSplitPane ? 12 : 16,
+        right: inSplitPane ? 12 : 16,
+        top: useQmartPcSidebar(this.windowWidth) ? 58 : (this.statusBarInset + 64),
         bottom: this.floatingTabBottomMargin() + this.tabHeight + 32
       })
     }
@@ -4888,6 +4945,329 @@ struct QmartHome {
     .height('100%')
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+  }
+
+  @Builder
+  private CustomReposSplitPane() {
+    Stack({ alignContent: Alignment.Top }) {
+      Scroll() {
+        Column({ space: 14 }) {
+          Column({ space: 12 }) {
+            Text(QmartI18n.t('oc_custom_repos_desc', this.locale))
+              .fontSize(12.5)
+              .lineHeight(18)
+              .fontColor(this.darkMode ? '#9CA3AF' : '#6B7280')
+              .width('100%')
+
+            TextInput({
+              text: this.customRepoInput,
+              placeholder: QmartI18n.t('upd_repo_ph', this.locale)
+            })
+              .height(40)
+              .fontSize(13.5)
+              .borderRadius(12)
+              .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
+              .onChange((v: string) => {
+                this.customRepoInput = v;
+              })
+
+            Row({ space: 8 }) {
+              TextInput({
+                text: this.customNameInput,
+                placeholder: QmartI18n.t('upd_display_name_ph', this.locale)
+              })
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(13)
+                .borderRadius(12)
+                .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
+                .onChange((v: string) => {
+                  this.customNameInput = v;
+                })
+              TextInput({
+                text: this.customPrefixInput,
+                placeholder: QmartI18n.t('upd_tag_prefix_ph', this.locale)
+              })
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(13)
+                .borderRadius(12)
+                .backgroundColor(this.darkMode ? '#24262C' : '#F4F5F7')
+                .onChange((v: string) => {
+                  this.customPrefixInput = v;
+                })
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              Text(QmartI18n.t('upd_prerelease', this.locale))
+                .fontSize(12.5)
+                .fontColor(this.darkMode ? '#D1D5DB' : '#4B5563')
+              Toggle({ type: ToggleType.Switch, isOn: this.customIncludePre })
+                .onChange((isOn: boolean) => {
+                  this.customIncludePre = isOn;
+                })
+              Blank()
+              if (this.editingCustomRepoId.length > 0) {
+                AppGalleryPillButton({
+                  label: QmartI18n.t('common_cancel', this.locale),
+                  filled: false,
+                  darkMode: this.darkMode,
+                  onTap: () => this.cancelEditCustomRepo()
+                })
+              }
+              AppGalleryPillButton({
+                label: this.customRepoBusy
+                  ? '…'
+                  : (this.editingCustomRepoId.length > 0
+                    ? QmartI18n.t('oc_save_changes', this.locale)
+                    : QmartI18n.t('upd_add_check', this.locale)),
+                filled: true,
+                darkMode: this.darkMode,
+                onTap: () => {
+                  void this.submitAddCustomRepo();
+                }
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.customRepoError.length > 0) {
+              Text(this.customRepoError)
+                .fontSize(12)
+                .fontColor('#D93025')
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding(16)
+          .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+          .borderRadius(20)
+
+          if (this.customRepos.length > 0) {
+            Column({ space: 8 }) {
+              ForEach(this.customRepos, (repo: TrackedCustomRepo) => {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Row({ space: 6 }) {
+                      Text(repo.mergedAppName || repo.appName || repo.repo)
+                        .fontSize(14)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                        .constraintSize({ minWidth: 0 })
+                      if (repo.mergedSlug.length > 0) {
+                        Text(QmartI18n.t('oc_auto_merged_badge', this.locale))
+                          .fontSize(10)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#10B981')
+                          .backgroundColor(this.darkMode ? '#064E3B' : '#DCFCE7')
+                          .borderRadius(6)
+                          .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                          .flexShrink(0)
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+
+                    Text(repo.latestVersion.length > 0 ? `${repo.repo} · v${repo.latestVersion}` : repo.repo)
+                      .fontSize(11.5)
+                      .fontColor(this.darkMode ? '#8E8E93' : '#6B7280')
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .layoutWeight(1)
+                  .constraintSize({ minWidth: 0 })
+                  .alignItems(HorizontalAlign.Start)
+
+                  Row({ space: 6 }) {
+                    Button({ type: ButtonType.Circle, stateEffect: true }) {
+                      SymbolGlyph($r('sys.symbol.link'))
+                        .fontSize(11)
+                        .fontColor([this.darkMode ? '#D1D5DB' : '#4B5563'])
+                    }
+                    .width(26)
+                    .height(26)
+                    .backgroundColor(this.darkMode ? '#272B36' : '#EEF1F5')
+                    .onClick(() => {
+                      void this.copyCustomRepoUrl(repo.repo);
+                    })
+
+                    Button({ type: ButtonType.Circle, stateEffect: true }) {
+                      SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                        .fontSize(11)
+                        .fontColor([this.darkMode ? '#60A5FA' : '#2563EB'])
+                    }
+                    .width(26)
+                    .height(26)
+                    .backgroundColor(this.darkMode ? '#1E2C45' : '#E8EEFF')
+                    .onClick(() => {
+                      this.startEditCustomRepo(repo);
+                    })
+
+                    Button({ type: ButtonType.Circle, stateEffect: true }) {
+                      SymbolGlyph($r('sys.symbol.xmark'))
+                        .fontSize(11)
+                        .fontColor([this.darkMode ? '#9CA3AF' : '#6B7280'])
+                    }
+                    .width(26)
+                    .height(26)
+                    .backgroundColor(this.darkMode ? '#272B36' : '#EEF1F5')
+                    .onClick(() => {
+                      void this.removeCustomRepo(repo);
+                    })
+
+                    AppGalleryPillButton({
+                      label: repo.mergedSlug.length > 0
+                        ? QmartI18n.t('common_open', this.locale)
+                        : 'GitHub',
+                      filled: repo.mergedSlug.length > 0,
+                      darkMode: this.darkMode,
+                      onTap: () => {
+                        if (repo.mergedSlug.length > 0) {
+                          this.openDetail(repo.mergedSlug);
+                        } else {
+                          this.openExternalUrl(repo.htmlUrl || `https://github.com/${repo.repo}/releases`);
+                        }
+                      }
+                    })
+                  }
+                  .flexShrink(0)
+                }
+                .width('100%')
+                .padding(12)
+                .backgroundColor(this.darkMode ? '#1C1C1E' : Color.White)
+                .borderRadius(16)
+              }, (repo: TrackedCustomRepo) =>
+                `oc-split-custom-${repo.id}-${repo.appName}-${repo.includePrerelease ? 1 : 0}-${repo.latestVersion}-${repo.mergedSlug}-${repo.lastCheckedAt}-${this.locale}`)
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+        .padding({
+          left: 18,
+          right: 18,
+          top: this.statusBarInset + 66,
+          bottom: this.floatingTabBottomMargin() + this.tabHeight + 28
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
+
+      QmartStatusBarBlurOverlay({
+        statusBarInset: this.statusBarInset,
+        extraHeight: 48
+      })
+
+      Row({ space: 10 }) {
+        Text(QmartI18n.t('oc_custom_repos_title', this.locale))
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (this.customRepos.length > 0) {
+          Button({ type: ButtonType.Capsule, stateEffect: true }) {
+            Text(this.customRepoBusy ? '…' : QmartI18n.t('common_check', this.locale))
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkMode ? '#60A5FA' : this.accentColor)
+          }
+          .height(32)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(this.darkMode ? '#1E3A5F' : '#EAF2FF')
+          .onClick(() => {
+            void this.refreshCustomRepos(true);
+          })
+        }
+      }
+      .width('100%')
+      .padding({
+        left: 18,
+        right: isQmartPc2in1Device() ? QMART_PC_DECOR_RIGHT_INSET : 18,
+        top: this.statusBarInset + 8,
+        bottom: 8
+      })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  private MeLeftMasterPane() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.MyTabView(true)
+
+      QmartStatusBarBlurOverlay({
+        statusBarInset: this.statusBarInset,
+        extraHeight: 48
+      })
+
+      Row({ space: 10 }) {
+        Text(QmartI18n.t('tab_me', this.locale))
+          .fontSize(26)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({
+        left: 16,
+        right: 12,
+        top: useQmartPcSidebar(this.windowWidth) ? 8 : (this.statusBarInset + 10),
+        bottom: 10
+      })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  private MeRightDetailPane() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.meDetailKind === 'custom_repos') {
+        this.CustomReposSplitPane()
+      } else {
+        QmartSettingsContent({
+          splitPane: true,
+          bottomPadding: this.floatingTabBottomMargin() + this.tabHeight + 28,
+          resetSignal: this.meDetailResetSignal,
+          registerBackHandler: (fn?: () => boolean) => {
+            this.meDetailBackHandler = fn;
+          }
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  private MeSplitWorkspace() {
+    QmartResizableSplit({
+      rightSide: this.isRtl,
+      initialWidth: this.meSplitSidebarWidth,
+      accentColor: this.accentColor,
+      onWidthSettled: (width: number) => {
+        this.meSplitSidebarWidth = width;
+      },
+      sidebarContent: () => {
+        this.MeLeftMasterPane();
+      },
+      detailContent: () => {
+        this.MeRightDetailPane();
+      }
+    })
   }
 
   @Builder
@@ -5154,26 +5534,30 @@ struct QmartHome {
         this.AppsTabView()
       } else if (this.currentTab === 2) {
         this.DeveloperUploadTabView()
+      } else if (this.useMeSplitPane()) {
+        this.MeSplitWorkspace()
       } else {
         this.MyTabView()
       }
 
-      // Smooth feathered status-bar gradient blur (Qly/Qwitter style — NO opaque top header background!)
-      QmartStatusBarBlurOverlay({
-        statusBarInset: this.statusBarInset,
-        extraHeight: 50
-      })
+      if (!(!this.pcSettingsOpen && this.currentTab === 3 && this.useMeSplitPane())) {
+        // Smooth feathered status-bar gradient blur (Qly/Qwitter style — NO opaque top header background!)
+        QmartStatusBarBlurOverlay({
+          statusBarInset: this.statusBarInset,
+          extraHeight: 50
+        })
 
-      // Completely transparent Top Floating Header (controls use Liquid Glass!)
-      Column({ space: 6 }) {
-        this.TopHeaderBar()
-        if (this.shouldShowSearchHistoryCard()) {
-          this.SearchHistoryPanel()
+        // Completely transparent Top Floating Header (controls use Liquid Glass!)
+        Column({ space: 6 }) {
+          this.TopHeaderBar()
+          if (this.shouldShowSearchHistoryCard()) {
+            this.SearchHistoryPanel()
+          }
         }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(Color.Transparent)
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Center)
-      .backgroundColor(Color.Transparent)
 
       // Hide bottom floating Tab Bar when PC / 2in1 persistent left sidebar is active
       if (!useQmartPcSidebar(this.windowWidth)) {

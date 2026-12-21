@@ -53,6 +53,10 @@ const settingsPageHooks: SettingsPageHooks = {};
 @Component
 export struct QmartSettingsContent {
   @Prop embedded: boolean = false;
+  @Prop splitPane: boolean = false;
+  @Prop bottomPadding: number = 0;
+  @Prop @Watch('onSplitResetSignal') resetSignal: number = 0;
+  registerBackHandler?: (fn?: () => boolean) => void = undefined;
   @StorageProp('darkMode') private darkMode: boolean = false;
   @StorageProp('appBackground') private themeState: AppBackground = new AppBackground();
   @StorageProp('materialMode') private materialMode: string = 'adaptive';
@@ -97,8 +101,8 @@ export struct QmartSettingsContent {
   @State private cacheBusy: boolean = false;
   @State private cacheReading: boolean = true;
   @State private cacheSize: number = 0;
-  @State private version: string = '1.0.22';
-  @State private versionCode: string = '1002200';
+  @State private version: string = '1.0.49';
+  @State private versionCode: string = '1004900';
 
   // GitHub release check state (opens GitHub Releases in browser only)
   @State private checkingSelfUpdate: boolean = false;
@@ -127,7 +131,9 @@ export struct QmartSettingsContent {
 
   aboutToAppear(): void {
     this.disposed = false;
-    if (!this.embedded) {
+    if (this.splitPane && this.registerBackHandler) {
+      this.registerBackHandler(() => this.handleSplitPaneBack());
+    } else if (!this.embedded) {
       settingsPageHooks.show = () => this.handlePageShow();
       settingsPageHooks.hide = () => this.handlePageHide();
       settingsPageHooks.back = () => this.handleBackPress();
@@ -167,7 +173,9 @@ export struct QmartSettingsContent {
     this.materialMenuOpen = false;
     this.disposed = true;
     this.visible = false;
-    if (!this.embedded) {
+    if (this.splitPane && this.registerBackHandler) {
+      this.registerBackHandler(undefined);
+    } else if (!this.embedded) {
       settingsPageHooks.show = undefined;
       settingsPageHooks.hide = undefined;
       settingsPageHooks.back = undefined;
@@ -1616,8 +1624,410 @@ export struct QmartSettingsContent {
     this.SelfUpdateModal()
   }
 
+  private onSplitResetSignal(): void {
+    if (!this.splitPane) {
+      return;
+    }
+    this.languagePickerOpen = false;
+    this.updatePushOpen = false;
+    this.serverUrlDialogOpen = false;
+    this.licensesDialogOpen = false;
+    this.selfUpdateDialogOpen = false;
+  }
+
+  private activeSplitSubPage(): string {
+    if (this.languagePickerOpen) {
+      return 'language';
+    }
+    if (this.updatePushOpen) {
+      return 'push';
+    }
+    if (this.serverUrlDialogOpen) {
+      return 'server_url';
+    }
+    if (this.licensesDialogOpen) {
+      return 'licenses';
+    }
+    if (this.selfUpdateDialogOpen) {
+      return 'self_update';
+    }
+    return '';
+  }
+
+  private splitSubPageTitle(sub: string): string {
+    switch (sub) {
+      case 'language':
+        return QmartI18n.t('language', this.locale);
+      case 'push':
+        return QmartI18n.t('updates_push', this.locale);
+      case 'server_url':
+        return QmartI18n.t('oc_catalog_server_url', this.locale);
+      case 'licenses':
+        return QmartI18n.t('oc_oss_licenses', this.locale);
+      case 'self_update':
+        return QmartI18n.t('check_self_update', this.locale);
+      default:
+        return QmartI18n.t('settings', this.locale);
+    }
+  }
+
+  private handleSplitPaneBack(): boolean {
+    if (this.licensesDialogOpen) {
+      this.licensesDialogOpen = false;
+      return true;
+    }
+    if (this.serverUrlDialogOpen) {
+      this.serverUrlDialogOpen = false;
+      return true;
+    }
+    if (this.updatePushOpen) {
+      this.updatePushOpen = false;
+      return true;
+    }
+    if (this.selfUpdateDialogOpen) {
+      this.selfUpdateDialogOpen = false;
+      return true;
+    }
+    if (this.languagePickerOpen) {
+      this.languagePickerOpen = false;
+      return true;
+    }
+    if (StorePageMotion.dismissDevicePanel?.()) {
+      return true;
+    }
+    return false;
+  }
+
+  @Builder
+  private SplitPaneLanguageContent() {
+    Column({ space: 4 }) {
+      ForEach(QMART_LANGUAGES, (lang: QmartLanguageOption) => {
+        Row({ space: 10 }) {
+          Text(lang.tag === 'system' ? QmartI18n.t('system_lang_auto', this.locale) : lang.name)
+            .fontSize(15)
+            .fontWeight(this.localeChoice === lang.tag ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.localeChoice === lang.tag ? this.accentColor : this.colors().text)
+            .layoutWeight(1)
+          if (this.localeChoice === lang.tag) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(16)
+              .fontColor([this.accentColor])
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+        .backgroundColor(
+          this.localeChoice === lang.tag
+            ? (this.darkMode ? '#16233E' : '#EEF4FF')
+            : Color.Transparent
+        )
+        .borderRadius(12)
+        .onClick(() => this.selectQmartLanguage(lang.tag))
+      }, (lang: QmartLanguageOption) => `oc-split-lang-${lang.tag}-${this.localeChoice === lang.tag ? 1 : 0}`)
+    }
+    .width('100%')
+    .padding(12)
+    .backgroundColor(this.cardSurface())
+    .borderRadius(20)
+  }
+
+  @Builder
+  private SplitPaneServerUrlContent() {
+    Column({ space: 14 }) {
+      Text(QmartI18n.t('oc_catalog_server_desc', this.locale))
+        .fontSize(12.5)
+        .lineHeight(18)
+        .fontColor(this.colors().textSecondary)
+        .width('100%')
+
+      TextInput({
+        text: this.serverUrlDraft,
+        placeholder: QMART_DEFAULT_BASE_URL
+      })
+        .width('100%')
+        .height(44)
+        .fontSize(13.5)
+        .fontColor(this.colors().text)
+        .backgroundColor(this.colors().fill)
+        .borderRadius(12)
+        .padding({ left: 12, right: 12 })
+        .onChange((val: string) => {
+          this.serverUrlDraft = val;
+          this.serverUrlError = '';
+        })
+
+      if (this.serverUrlError.length > 0) {
+        Text(this.serverUrlError)
+          .fontSize(12)
+          .fontColor('#D93025')
+          .width('100%')
+      }
+
+      Row({ space: 10 }) {
+        Row() {
+          QmartGlassButton({
+            label: QmartI18n.t('oc_reset_default', this.locale),
+            filled: false,
+            fillWidth: true,
+            buttonHeight: 40,
+            fontSize: 13,
+            enabledState: !this.serverUrlBusy,
+            onTap: () => this.handleResetServerUrl()
+          })
+        }.layoutWeight(1)
+
+        Row() {
+          QmartGlassButton({
+            label: QmartI18n.t('confirm', this.locale),
+            filled: true,
+            fillWidth: true,
+            buttonHeight: 40,
+            fontSize: 13,
+            busy: this.serverUrlBusy,
+            enabledState: !this.serverUrlBusy,
+            onTap: () => this.handleSaveServerUrl()
+          })
+        }.layoutWeight(1)
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(18)
+    .backgroundColor(this.cardSurface())
+    .borderRadius(20)
+  }
+
+  @Builder
+  private SplitPaneLicensesContent() {
+    Column({ space: 14 }) {
+      if (this.licensesLoading) {
+        Row() {
+          LoadingProgress().width(28).height(28).color(this.accentColor)
+        }
+        .width('100%')
+        .padding({ top: 24, bottom: 24 })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        Column({ space: 6 }) {
+          Text('Qmart Open Core')
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.colors().text)
+          Text('Licensed under the Apache License, Version 2.0 (Apache-2.0).\nhttps://github.com/llnode/qmart-open-core')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(this.colors().textSecondary)
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(this.colors().fill)
+        .borderRadius(14)
+        .alignItems(HorizontalAlign.Start)
+
+        Column({ space: 6 }) {
+          Text('Primer Octicons (MIT License)')
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.colors().text)
+          Text(this.octiconsLicenseText || 'MIT License')
+            .fontSize(11.5)
+            .lineHeight(17)
+            .fontColor(this.colors().textSecondary)
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(this.colors().fill)
+        .borderRadius(14)
+        .alignItems(HorizontalAlign.Start)
+
+        Column({ space: 6 }) {
+          Text('mesh-gradient-generator (MIT License)')
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.colors().text)
+          Text(this.meshLicenseText || 'MIT License')
+            .fontSize(11.5)
+            .lineHeight(17)
+            .fontColor(this.colors().textSecondary)
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(this.colors().fill)
+        .borderRadius(14)
+        .alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(this.cardSurface())
+    .borderRadius(20)
+  }
+
+  @Builder
+  private SplitPaneSelfUpdateContent() {
+    Column({ space: 14 }) {
+      Text(
+        this.latestSelfInfo && this.selfHasUpdate
+          ? QmartI18n.tf('self_update_modal_title', { 'version': this.latestSelfInfo.version_name }, this.locale)
+          : QmartI18n.tf('self_update_up_to_date', { 'version': this.version }, this.locale)
+      )
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.colors().text)
+        .width('100%')
+
+      if (this.latestSelfInfo) {
+        Text(QmartI18n.tf('self_update_source', { 'repo': this.latestSelfInfo.repo, 'tag': this.latestSelfInfo.tag_name }, this.locale))
+          .fontSize(12)
+          .fontColor(this.colors().textSecondary)
+          .width('100%')
+
+        Text(
+          this.selfHasUpdate
+            ? QmartI18n.t('oc_update_avail_body', this.locale)
+            : QmartI18n.t('oc_update_latest_body', this.locale)
+        )
+          .fontSize(13.5)
+          .lineHeight(21)
+          .fontColor(this.colors().text)
+          .width('100%')
+
+        QmartGlassButton({
+          label: QmartI18n.t('self_update_view_github', this.locale),
+          filled: this.selfHasUpdate,
+          fillWidth: true,
+          buttonHeight: 42,
+          fontSize: 14,
+          customTint: this.accentColor,
+          onTap: () => {
+            this.openExternalLegalUrl(
+              this.latestSelfInfo?.html_url || 'https://github.com/llnode/qmart-open-core/releases'
+            );
+          }
+        })
+      }
+    }
+    .width('100%')
+    .padding(18)
+    .backgroundColor(this.cardSurface())
+    .borderRadius(20)
+  }
+
+  @Builder
+  private SplitPaneSettingsView() {
+    Stack({ alignContent: Alignment.Top }) {
+      Scroll() {
+        Column() {
+          this.SettingsSectionsColumn()
+        }
+        .width('100%')
+        .padding({
+          left: 18,
+          right: 18,
+          top: this.statusInset + 66,
+          bottom: Math.max(32, this.bottomPadding > 0 ? this.bottomPadding : this.navigationBottomInset + 20)
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
+      .visibility(this.activeSplitSubPage().length === 0 ? Visibility.Visible : Visibility.None)
+      .onDidScroll(() => ForegroundIdle.interaction())
+
+      if (this.activeSplitSubPage().length > 0) {
+        Scroll() {
+          Column({ space: 14 }) {
+            if (this.activeSplitSubPage() === 'language') {
+              this.SplitPaneLanguageContent()
+            } else if (this.activeSplitSubPage() === 'push') {
+              Column() {
+                UpdatePushDialog({
+                  embedded: true,
+                  onClose: () => {
+                    this.updatePushOpen = false;
+                  }
+                })
+              }
+              .width('100%')
+              .padding(16)
+              .backgroundColor(this.cardSurface())
+              .borderRadius(20)
+            } else if (this.activeSplitSubPage() === 'server_url') {
+              this.SplitPaneServerUrlContent()
+            } else if (this.activeSplitSubPage() === 'licenses') {
+              this.SplitPaneLicensesContent()
+            } else if (this.activeSplitSubPage() === 'self_update') {
+              this.SplitPaneSelfUpdateContent()
+            }
+          }
+          .width('100%')
+          .padding({
+            left: 18,
+            right: 18,
+            top: this.statusInset + 66,
+            bottom: Math.max(32, this.bottomPadding > 0 ? this.bottomPadding : this.navigationBottomInset + 20)
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Auto)
+        .edgeEffect(EdgeEffect.Spring)
+        .onDidScroll(() => ForegroundIdle.interaction())
+      }
+
+      QmartStatusBarBlurOverlay({
+        statusBarInset: this.statusInset,
+        extraHeight: 48
+      })
+
+      Row({ space: 10 }) {
+        if (this.activeSplitSubPage().length > 0) {
+          QmartGlassButton({
+            symbol: $r('sys.symbol.chevron_left'),
+            liquidGlass: true,
+            fixedWidth: 38,
+            buttonHeight: 38,
+            iconSize: 18,
+            onTap: () => this.handleSplitPaneBack()
+          })
+        }
+        Text(this.splitSubPageTitle(this.activeSplitSubPage()))
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.colors().text)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({
+        left: 18,
+        right: isQmartPc2in1Device() ? QMART_PC_DECOR_RIGHT_INSET : 18,
+        top: this.statusInset + 8,
+        bottom: 8
+      })
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(Color.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
+    .backgroundColor(Color.Transparent)
+    .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+      const h = Number(size.height);
+      if (h > 200 && Math.abs(h - this.viewportHeight) > 2) {
+        this.viewportHeight = h;
+      }
+    })
+  }
+
   build() {
-    if (this.embedded) {
+    if (this.splitPane) {
+      this.SplitPaneSettingsView()
+    } else if (this.embedded) {
       Stack({ alignContent: Alignment.Top }) {
         Column() {
           this.SettingsSectionsColumn()

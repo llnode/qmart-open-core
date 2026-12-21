@@ -33,6 +33,7 @@ const KEY_WEBPUSH_AUTH = 'webpush_auth';
 
 @Component
 export struct UpdatePushDialog {
+  @Prop embedded: boolean = false;
   onClose: () => void = () => {};
   @StorageProp('darkMode') private darkMode: boolean = false;
   @StorageProp('windowHeight') private windowHeight: number = 0;
@@ -434,45 +435,20 @@ export struct UpdatePushDialog {
     return '';
   }
 
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.colors().scrim)
-        .onClick(() => this.onClose())
-
-      Column({ space: 0 }) {
-        Row({ space: 12 }) {
-          Text(QmartI18n.t('updates_push', this.locale))
-            .fontSize(19)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.colors().text)
-            .layoutWeight(1)
-          QmartGlassButton({
-            symbol: $r('sys.symbol.xmark'),
-            fixedWidth: 34,
-            buttonHeight: 34,
-            iconSize: 16,
-            onTap: () => this.onClose()
-          })
+  @Builder
+  private PushBodyContent() {
+    Column({ space: 14 }) {
+      if (this.loading) {
+        Row() {
+          LoadingProgress().width(28).height(28).color(this.accentColor)
         }
         .width('100%')
-        .padding({ left: 20, right: 16, top: 16, bottom: 10 })
-
-        Scroll() {
-          Column({ space: 14 }) {
-            if (this.loading) {
-              Row() {
-                LoadingProgress().width(28).height(28).color(this.accentColor)
-              }
-              .width('100%')
-              .padding({ top: 24, bottom: 24 })
-              .justifyContent(FlexAlign.Center)
-            } else {
-              // Status overview banner
-              Column({ space: 6 }) {
-                Row() {
+        .padding({ top: 24, bottom: 24 })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        // Status overview banner
+        Column({ space: 6 }) {
+          Row() {
                   Text(this.hasRemoteDeliveryChannel()
                     ? QmartI18n.t('push_connected_title', this.locale)
                     : (this.isNativeWatchlistOnly()
@@ -737,21 +713,59 @@ export struct UpdatePushDialog {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .padding({ left: 20, right: 20, bottom: 20 })
-        }
-        .width('100%')
-        .constraintSize({ maxHeight: Math.min(580, StoreLayout.sheetMaxHeight(this.windowHeight)) })
-        .scrollBar(BarState.Off)
+          .padding(this.embedded ? 0 : { left: 20, right: 20, bottom: 20 })
+  }
+
+  build() {
+    if (this.embedded) {
+      Column() {
+        this.PushBodyContent()
       }
-      .width('calc(100% - 36vp)')
-      .constraintSize({ maxWidth: StoreLayout.sheetWidth })
-      .backgroundColor(this.colors().surface)
-      .borderRadius(StoreLayout.dialogRadius)
-      .clip(true)
+      .width('100%')
+      .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.colors().scrim)
+          .onClick(() => this.onClose())
+
+        Column({ space: 0 }) {
+          Row({ space: 12 }) {
+            Text(QmartI18n.t('updates_push', this.locale))
+              .fontSize(19)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.colors().text)
+              .layoutWeight(1)
+            QmartGlassButton({
+              symbol: $r('sys.symbol.xmark'),
+              fixedWidth: 34,
+              buttonHeight: 34,
+              iconSize: 16,
+              onTap: () => this.onClose()
+            })
+          }
+          .width('100%')
+          .padding({ left: 20, right: 16, top: 16, bottom: 10 })
+
+          Scroll() {
+            this.PushBodyContent()
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: Math.min(580, StoreLayout.sheetMaxHeight(this.windowHeight)) })
+          .scrollBar(BarState.Off)
+        }
+        .width('calc(100% - 36vp)')
+        .constraintSize({ maxWidth: StoreLayout.sheetWidth })
+        .backgroundColor(this.colors().surface)
+        .borderRadius(StoreLayout.dialogRadius)
+        .clip(true)
+      }
+      .width('100%')
+      .height('100%')
+      .position({ x: 0, y: 0 })
+      .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
     }
-    .width('100%')
-    .height('100%')
-    .position({ x: 0, y: 0 })
-    .direction(this.isRtl ? Direction.Rtl : Direction.Ltr)
   }
 }
