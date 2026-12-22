@@ -293,7 +293,7 @@ struct QmartHome {
   @State installedTick: number = 0;
   @State exploreDisplayCount: number = 0;
   @State searchDisplayCount: number = 0;
-  @State selfVersionName: string = '1.0.52';
+  @State selfVersionName: string = '1.0.53';
   private tabBeforeSearch: number = 0;
   private explorePhoneDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
   private exploreHistoryDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();

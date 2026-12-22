@@ -164,15 +164,20 @@ export class CustomRepoTracker {
     for (let i = 0; i < manifest.length; i++) {
       const item = manifest[i];
       const itemRepo = normalizeGitHubRepo(item.github_repo ?? '').toLowerCase();
-      if (itemRepo.length > 0 && itemRepo === repoLower) {
-        const itemPrefix = (item.release_tag_prefix ?? '').trim().toLowerCase();
-        if (entryPrefix.length === 0 || itemPrefix.length === 0 || entryPrefix === itemPrefix) {
-          return item;
-        }
+      // Only treat a custom GitHub repo as already listed when the catalog app tracks
+      // the SAME GitHub repository (never hijack forks/custom builds purely by bundleName).
+      if (itemRepo.length === 0 || itemRepo !== repoLower) {
+        continue;
       }
-      if (bundleLower.length > 0 && (item.bundle_name ?? '').trim().toLowerCase() === bundleLower) {
-        return item;
+      const itemPrefix = (item.release_tag_prefix ?? '').trim().toLowerCase();
+      if (entryPrefix.length > 0 && itemPrefix.length > 0 && entryPrefix !== itemPrefix) {
+        continue;
       }
+      const itemBundle = (item.bundle_name ?? '').trim().toLowerCase();
+      if (bundleLower.length > 0 && itemBundle.length > 0 && itemBundle !== bundleLower) {
+        continue;
+      }
+      return item;
     }
     return undefined;
   }
@@ -373,6 +378,11 @@ export class CustomRepoTracker {
             result.newlyMerged.push(CustomRepoTracker.cloneEntry(entry));
           }
           continue;
+        } else if (entry.mergedSlug.length > 0) {
+          // Auto-heal previously mis-merged forks/variants when manifest no longer matches repo+bundle
+          entry.mergedSlug = '';
+          entry.mergedAppName = '';
+          entry.mergedAt = 0;
         }
       }
       if (entry.mergedSlug.length === 0) {
