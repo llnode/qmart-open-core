@@ -1492,6 +1492,10 @@ struct QmartDetail {
     }).catch(() => {});
   }
 
+  private normalizedGitHubRepo(): string {
+    return normalizeGitHubRepo(this.app?.github_repo);
+  }
+
   private openExternalStoreUrl(rawUrl?: string): void {
     const url = (rawUrl ?? '').trim();
     if (url.length === 0) {
@@ -1930,8 +1934,8 @@ struct QmartDetail {
               .width('100%')
               .padding({ left: 12, right: 12, top: 8, bottom: 16 })
 
-              // 2.5 Prominent Official Store Channel Bar (AppGallery / AppTest one-tap jump tags)
-              if (OpenCoreStoreActions.hasAppGallery(this.app) || OpenCoreStoreActions.hasAppTest(this.app)) {
+              // 2.5 Prominent Official Store & Repository Channel Bar (AppGallery / AppTest / GitHub one-tap jump tags)
+              if (OpenCoreStoreActions.hasAppGallery(this.app) || OpenCoreStoreActions.hasAppTest(this.app) || this.normalizedGitHubRepo().length > 0) {
                 Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
                   if (OpenCoreStoreActions.hasAppGallery(this.app)) {
                     Row({ space: 6 }) {
@@ -1995,6 +1999,31 @@ struct QmartDetail {
                         'apptest'
                       );
                     })
+                  }
+
+                  if (this.normalizedGitHubRepo().length > 0) {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.link'))
+                        .fontSize(15)
+                        .fontColor([this.darkMode ? '#D1D5DB' : '#24292F'])
+                      Text(`GitHub · ${this.normalizedGitHubRepo()}`)
+                        .fontSize(12.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.darkMode ? '#E5E7EB' : '#24292F')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ maxWidth: 230 })
+                      SymbolGlyph($r('sys.symbol.arrow_up_right'))
+                        .fontSize(12)
+                        .fontColor([this.darkMode ? '#9CA3AF' : '#57606A'])
+                    }
+                    .height(34)
+                    .padding({ left: 10, right: 12 })
+                    .margin({ right: 8, bottom: 8 })
+                    .borderRadius(17)
+                    .backgroundColor(this.darkMode ? '#22242A' : '#F3F4F6')
+                    .border({ width: 0.7, color: this.darkMode ? '#3F434D' : '#D0D7DE' })
+                    .onClick(() => this.openExternalStoreUrl(`https://github.com/${this.normalizedGitHubRepo()}`))
                   }
                 }
                 .width('100%')
