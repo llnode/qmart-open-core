@@ -293,7 +293,7 @@ struct QmartHome {
   @State installedTick: number = 0;
   @State exploreDisplayCount: number = 0;
   @State searchDisplayCount: number = 0;
-  @State selfVersionName: string = '1.0.53';
+  @State selfVersionName: string = '1.0.54';
   private tabBeforeSearch: number = 0;
   private explorePhoneDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
   private exploreHistoryDataSource: LazyListDataSource<QmartExploreCard> = new LazyListDataSource<QmartExploreCard>();
@@ -4869,12 +4869,6 @@ struct QmartHome {
             })
           }
           .width('100%')
-
-          Text(this.resolvedRegionNotice())
-            .fontSize(12)
-            .lineHeight(18)
-            .fontColor(this.darkMode ? '#A1A8B3' : '#64748B')
-            .width('100%')
         }
         .width('100%')
         .padding(16)
@@ -4887,18 +4881,13 @@ struct QmartHome {
             SymbolGlyph($r('sys.symbol.arrow_up_circle'))
               .fontSize(22)
               .fontColor([this.accentColor])
-            Column({ space: 2 }) {
-              Text(QmartI18n.tf('self_update_available', { 'version': this.selfUpdateVersion }, this.locale))
-                .fontSize(15)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
-              Text(QmartI18n.t('oc_self_update_sub', this.locale))
-                .fontSize(12)
-                .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
-                .maxLines(2)
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
+            Text(QmartI18n.tf('self_update_available', { 'version': this.selfUpdateVersion }, this.locale))
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
 
             Row({ space: 8 }) {
               Button({ type: ButtonType.Capsule, stateEffect: true }) {
@@ -4969,7 +4958,7 @@ struct QmartHome {
           this.MeListRow(
             $r('sys.symbol.gearshape'),
             QmartI18n.t('settings', this.locale),
-            inSplitPane ? '' : QmartI18n.t('oc_settings_sub', this.locale),
+            '',
             () => this.openSettingsView(),
             inSplitPane && this.meDetailKind === 'settings'
           )

@@ -101,8 +101,8 @@ export struct QmartSettingsContent {
   @State private cacheBusy: boolean = false;
   @State private cacheReading: boolean = true;
   @State private cacheSize: number = 0;
-  @State private version: string = '1.0.53';
-  @State private versionCode: string = '1005300';
+  @State private version: string = '1.0.54';
+  @State private versionCode: string = '1005400';
 
   // GitHub release check state (opens GitHub Releases in browser only)
   @State private checkingSelfUpdate: boolean = false;
@@ -122,7 +122,19 @@ export struct QmartSettingsContent {
   }
 
   private cardSurface(): string {
-    return Palette.containerPaint(this.colors().surface, this.themeState.containerOpacity);
+    return Palette.containerPaint(this.darkMode ? '#141417' : '#FFFFFF', this.themeState.containerOpacity);
+  }
+
+  private cardBorderColor(): string {
+    return this.darkMode ? '#14FFFFFF' : '#00000000';
+  }
+
+  private rowDividerColor(): string {
+    return this.darkMode ? '#27272D' : '#E5E5EA';
+  }
+
+  private rowInk(): string {
+    return this.darkMode ? '#F2F2F7' : '#18181B';
   }
 
   private ctx(): common.UIAbilityContext {
@@ -577,48 +589,42 @@ export struct QmartSettingsContent {
   }
 
   @Builder
-  private SectionLabel(title: string) {
-    Text(title)
-      .fontSize(13)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(this.colors().textSecondary)
-      .width('100%')
-      .padding({ left: 8, bottom: 2 })
-  }
-
-  @Builder
-  private RowIconBadge(symbol: Resource, bgHex: string) {
+  private RowIconBadge(symbol: Resource) {
     Column() {
       SymbolGlyph(symbol)
-        .fontSize(16)
-        .fontColor([Color.White])
+        .fontSize(21)
+        .fontColor([this.rowInk()])
     }
-    .width(30)
-    .height(30)
-    .borderRadius(9)
-    .backgroundColor(bgHex)
+    .width(24)
+    .height(24)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
 
   @Builder
+  private SettingsChevron() {
+    SymbolGlyph($r('sys.symbol.chevron_right'))
+      .fontSize(13)
+      .fontColor([this.darkMode ? '#8E8E93' : '#B0B7C3'])
+  }
+
+  @Builder
   private AppearanceGroup() {
     Column({ space: 0 }) {
-      // 1. App Icon Picker (moved cleanly from Me tab into Settings -> Appearance!)
+      // 1. App Icon Picker
       QmartIconPicker({ embedded: true })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 16, right: 16 })
 
       // 2. Floating Bottom Tab Height: 48 / 56 (default) / 64 vp
       Column({ space: 10 }) {
-        Row() {
-          this.RowIconBadge($r('sys.symbol.rectangle_split_3x1'), '#0A59F7')
+        Row({ space: 12 }) {
+          this.RowIconBadge($r('sys.symbol.rectangle_split_3x1'))
           Text(QmartI18n.t('tab_height', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
+            .fontColor(this.rowInk())
             .layoutWeight(1)
-            .margin({ left: 12 })
           Text(`${this.tabHeight} vp`)
             .fontSize(13)
             .fontColor(this.colors().textSecondary)
@@ -646,18 +652,17 @@ export struct QmartSettingsContent {
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 14 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
       // 3. Liquid Glass Material Thickness (0..4)
       Column({ space: 10 }) {
-        Row() {
-          this.RowIconBadge($r('sys.symbol.star_fill'), '#7C3AED')
+        Row({ space: 12 }) {
+          this.RowIconBadge($r('sys.symbol.star'))
           Text(QmartI18n.t('liquid_glass', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
+            .fontColor(this.rowInk())
             .layoutWeight(1)
-            .margin({ left: 12 })
           Text(QmartAppearance.materialLabel(this.tabMaterialIndex, this.locale))
             .fontSize(13)
             .fontColor(this.colors().textSecondary)
@@ -687,27 +692,31 @@ export struct QmartSettingsContent {
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 14 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
       // 4. Immersive Light Intensity (MaterialPreferences)
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.sun_max'), '#F59E0B')
+        this.RowIconBadge($r('sys.symbol.sun_max'))
         Text(QmartI18n.t('settings_light_intensity', this.locale))
           .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors().text)
+          .fontColor(this.rowInk())
           .layoutWeight(1)
-        Row() {
-          QmartGlassButton({
-            label: this.lightIntensityLabel(this.materialMode),
-            buttonHeight: 34,
-            fontSize: 13,
-            enabledState: !this.materialBusy,
-            onTap: () => {
-              this.materialMenuOpen = !this.materialMenuOpen;
-            }
-          })
+        Row({ space: 4 }) {
+          Text(this.lightIntensityLabel(this.materialMode))
+            .fontSize(13)
+            .fontColor(this.colors().textSecondary)
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(12)
+            .fontColor([this.colors().textSecondary])
         }
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .backgroundColor(this.darkMode ? '#26272C' : '#F3F5F8')
+        .borderRadius(12)
+        .enabled(!this.materialBusy)
+        .onClick(() => {
+          this.materialMenuOpen = !this.materialMenuOpen;
+        })
         .bindMenu(
           this.materialMenuOpen,
           [
@@ -729,57 +738,53 @@ export struct QmartSettingsContent {
         )
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
       // 4b. Car / HiCar / HarmonyOS Space / External Display Big-Screen Landscape Mode
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.display'), '#0EA5E9')
+        this.RowIconBadge($r('sys.symbol.display'))
         Column({ space: 2 }) {
           Text(I18n.t('大屏 / 车机横屏模式'))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
-          Text(
-            this.bigScreenLandscape
-              ? I18n.t('已开启横屏大屏视图（自动适配平板 / PC 排版）')
-              : (this.externalCastDetected
-                ? I18n.t('已检测到投屏或外接大屏，可随时切换')
-                : I18n.t('车机、HiCar、外接屏与鸿蒙座舱自动切换，也可手动开启'))
-          )
-            .fontSize(12)
-            .fontColor(this.colors().textSecondary)
-            .maxLines(2)
+            .fontColor(this.rowInk())
+          if (!this.bigScreenLandscape && this.externalCastDetected) {
+            Text(I18n.t('已检测到投屏或外接大屏，可随时切换'))
+              .fontSize(12)
+              .fontColor(this.colors().textSecondary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        QmartGlassButton({
-          label: this.bigScreenLandscape ? I18n.t('退出横屏') : I18n.t('开启横屏'),
-          filled: this.bigScreenLandscape,
-          buttonHeight: 34,
-          fontSize: 13,
-          onTap: () => {
-            WindowDisplayAdapter.toggleBigScreenLandscape();
-          }
-        })
+        Toggle({ type: ToggleType.Switch, isOn: this.bigScreenLandscape })
+          .selectedColor(this.accentColor)
+          .onChange((enabled: boolean) => {
+            if (enabled !== this.bigScreenLandscape) {
+              WindowDisplayAdapter.toggleBigScreenLandscape();
+            }
+          })
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
-      // 5. Accent Color Swatches (Qyx style!)
+      // 5. Accent Color Swatches
       Column({ space: 10 }) {
-        Row() {
-          this.RowIconBadge($r('sys.symbol.paintpalette'), this.accentColor)
+        Row({ space: 12 }) {
+          this.RowIconBadge($r('sys.symbol.paintpalette'))
           Text(QmartI18n.t('accent_color', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
+            .fontColor(this.rowInk())
             .layoutWeight(1)
-            .margin({ left: 12 })
         }
         .width('100%')
 
@@ -817,43 +822,36 @@ export struct QmartSettingsContent {
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 14 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
-      // 6. Theme Background
+      // 6. Theme Background (Full-row clickable disclosure)
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.paintpalette'), '#059669')
+        this.RowIconBadge($r('sys.symbol.paintpalette'))
         Text(QmartI18n.t('settings_theme_bg', this.locale))
           .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors().text)
+          .fontColor(this.rowInk())
           .layoutWeight(1)
-        QmartGlassButton({
-          label: this.themeBgLabel(this.themeState.theme),
-          buttonHeight: 34,
-          fontSize: 13,
-          onTap: () => this.chooseBackground()
-        })
+        Text(this.themeBgLabel(this.themeState.theme))
+          .fontSize(13)
+          .fontColor(this.colors().textSecondary)
+        this.SettingsChevron()
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => this.chooseBackground())
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
-      // 7. Full HD Images (Hero, Banners, Explore, Screenshots)
+      // 7. Full HD Images
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.display'), '#2563EB')
-        Column({ space: 2 }) {
-          Text(QmartI18n.t('set_full_hd', this.locale))
-            .fontSize(15.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
-          Text(QmartI18n.t('set_full_hd_sub', this.locale))
-            .fontSize(12)
-            .fontColor(this.colors().textSecondary)
-            .maxLines(2)
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+        this.RowIconBadge($r('sys.symbol.display'))
+        Text(QmartI18n.t('set_full_hd', this.locale))
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.fullHdImages })
           .selectedColor(this.accentColor)
           .onChange((enabled: boolean) => {
@@ -864,25 +862,19 @@ export struct QmartSettingsContent {
           })
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
       // 8. Hide Developer Tab in Navigation Bar (BUG-000173)
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.square_stack_3d_fill'), '#6366F1')
-        Column({ space: 2 }) {
-          Text(QmartI18n.t('set_hide_dev_tab', this.locale))
-            .fontSize(15.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
-          Text(QmartI18n.t('set_hide_dev_sub', this.locale))
-            .fontSize(12)
-            .fontColor(this.colors().textSecondary)
-            .maxLines(2)
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+        this.RowIconBadge($r('sys.symbol.square_stack_3d_fill'))
+        Text(QmartI18n.t('set_hide_dev_tab', this.locale))
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.hideDeveloperTab })
           .selectedColor(this.accentColor)
           .onChange((hidden: boolean) => {
@@ -893,71 +885,64 @@ export struct QmartSettingsContent {
           })
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
     }
     .width('100%')
     .backgroundColor(this.cardSurface())
     .borderRadius(22)
+    .border({ width: 0.5, color: this.cardBorderColor() })
     .clip(true)
   }
 
   @Builder
   private LanguageAndUpdatesGroup() {
     Column({ space: 0 }) {
-      // 24-Language Selector
+      // 24-Language Selector (Full-row clickable disclosure)
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.translate'), '#0284C7')
+        this.RowIconBadge($r('sys.symbol.translate'))
         Text(QmartI18n.t('language', this.locale))
           .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors().text)
+          .fontColor(this.rowInk())
           .layoutWeight(1)
-
-        QmartGlassButton({
-          label: QmartI18n.languageName(this.localeChoice),
-          buttonHeight: 34,
-          fontSize: 12.5,
-          onTap: () => {
-            this.languagePickerOpen = true;
-          }
-        })
+        Text(QmartI18n.languageName(this.localeChoice))
+          .fontSize(13)
+          .fontColor(this.colors().textSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.SettingsChevron()
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => {
+        this.languagePickerOpen = true;
+      })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
-      // Opt-In Update Push Notifications (MeoW / WebPush for explicitly watched apps)
+      // Opt-In Update Push Notifications (Full-row clickable disclosure)
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.bell_fill'), '#7C3AED')
-        Column({ space: 2 }) {
-          Text(QmartI18n.t('updates_push', this.locale))
-            .fontSize(15.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
-          Text(QmartI18n.t('oc_push_settings_sub', this.locale))
-            .fontSize(11.5)
-            .fontColor(this.colors().textSecondary)
-            .maxLines(2)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        QmartGlassButton({
-          label: QmartI18n.t('settings_configure', this.locale),
-          buttonHeight: 34,
-          fontSize: 12.5,
-          onTap: () => {
-            this.updatePushOpen = true;
-          }
-        })
+        this.RowIconBadge($r('sys.symbol.bell'))
+        Text(QmartI18n.t('updates_push', this.locale))
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
+        this.SettingsChevron()
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => {
+        this.updatePushOpen = true;
+      })
     }
     .width('100%')
     .backgroundColor(this.cardSurface())
     .borderRadius(22)
+    .border({ width: 0.5, color: this.cardBorderColor() })
     .clip(true)
   }
 
@@ -966,12 +951,12 @@ export struct QmartSettingsContent {
     Column({ space: 0 }) {
       // Cache Management
       Row({ space: 12 }) {
-        this.RowIconBadge($r('sys.symbol.trash'), '#DC2626')
+        this.RowIconBadge($r('sys.symbol.externaldrive'))
         Column({ space: 2 }) {
           Text(QmartI18n.t('settings_cache_mgmt', this.locale))
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
+            .fontColor(this.rowInk())
           Text(
             this.cacheReading
               ? QmartI18n.t('settings_reading', this.locale)
@@ -993,31 +978,27 @@ export struct QmartSettingsContent {
         })
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
     }
     .width('100%')
     .backgroundColor(this.cardSurface())
     .borderRadius(22)
+    .border({ width: 0.5, color: this.cardBorderColor() })
     .clip(true)
   }
 
   @Builder
   private PrivacyGroup() {
     Column({ space: 0 }) {
-      // 1. Anonymous Telemetry Toggle (always visible, 7-day auto-purge + instant opt-out)
+      // 1. Anonymous Telemetry Toggle (7-day auto-purge + instant opt-out)
       Row({ space: 12 }) {
-        Column({ space: 3 }) {
-          Text(QmartI18n.t('set_telemetry', this.locale))
-            .fontSize(15.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
-          Text(QmartI18n.t('oc_telemetry_sub', this.locale))
-            .fontSize(11.5)
-            .fontColor(this.colors().textSecondary)
-            .maxLines(3)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+        this.RowIconBadge($r('sys.symbol.lock'))
+        Text(QmartI18n.t('set_telemetry', this.locale))
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
 
         Toggle({ type: ToggleType.Switch, isOn: this.telemetryEnabled })
           .enabled(!this.telemetryBusy)
@@ -1025,109 +1006,87 @@ export struct QmartSettingsContent {
           .onChange((enabled: boolean) => this.changeTelemetry(enabled))
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 14, bottom: 12 })
-
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
-
-      // 2. Qmart Open Core Terms of Service (Global Compliant Catalog)
-      Row({ space: 12 }) {
-        Column({ space: 3 }) {
-          Text(QmartI18n.t('oc_terms_short', this.locale))
-            .fontSize(15.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
-          Text(QmartI18n.t('oc_terms_sub', this.locale))
-            .fontSize(11.5)
-            .fontColor(this.colors().textSecondary)
-            .maxLines(2)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        QmartGlassButton({
-          label: QmartI18n.t('view', this.locale),
-          buttonHeight: 34,
-          fontSize: 13,
-          onTap: () => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/open-core/terms`)
-        })
-      }
-      .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
-      // 3. Qmart Open Core Privacy Policy
+      // 2. Qmart Open Core Terms of Service (Full-row clickable disclosure)
       Row({ space: 12 }) {
+        this.RowIconBadge($r('sys.symbol.doc_text'))
+        Text(QmartI18n.t('oc_terms_short', this.locale))
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
+        this.SettingsChevron()
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/open-core/terms`))
+
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
+
+      // 3. Qmart Open Core Privacy Policy (Full-row clickable disclosure)
+      Row({ space: 12 }) {
+        this.RowIconBadge($r('sys.symbol.checkmark_shield'))
         Text(QmartI18n.t('oc_privacy_short', this.locale))
           .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors().text)
+          .fontColor(this.rowInk())
           .layoutWeight(1)
-        QmartGlassButton({
-          label: QmartI18n.t('view', this.locale),
-          buttonHeight: 34,
-          fontSize: 13,
-          onTap: () => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/open-core/privacy`)
-        })
+        this.SettingsChevron()
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/open-core/privacy`))
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
-      // 4. DMCA / Legal Takedown Channel
+      // 4. DMCA / Legal Takedown Channel (Full-row clickable disclosure)
       Row({ space: 12 }) {
+        this.RowIconBadge($r('sys.symbol.info_circle'))
         Text(QmartI18n.t('set_dmca', this.locale))
           .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors().text)
+          .fontColor(this.rowInk())
           .layoutWeight(1)
-        QmartGlassButton({
-          label: QmartI18n.t('view', this.locale),
-          buttonHeight: 34,
-          fontSize: 13,
-          onTap: () => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/dmca`)
-        })
+        this.SettingsChevron()
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => this.openExternalLegalUrl(`${QmartApi.getBaseUrl()}/dmca`))
 
-      Divider().strokeWidth(0.5).color(this.colors().border).margin({ left: 16, right: 16 })
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
 
-      // 5. Open Source Licenses (reads rawfile/licenses/octicons.txt & mesh-gradient-generator.txt)
+      // 5. Open Source Licenses (Full-row clickable disclosure)
       Row({ space: 12 }) {
-        Column({ space: 2 }) {
-          Text(QmartI18n.t('oc_oss_licenses', this.locale))
-            .fontSize(15.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors().text)
-          Text('Apache-2.0 · Primer Octicons (MIT) · mesh-gradient-generator (MIT)')
-            .fontSize(11.5)
-            .fontColor(this.colors().textSecondary)
-            .maxLines(2)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        QmartGlassButton({
-          label: QmartI18n.t('view', this.locale),
-          buttonHeight: 34,
-          fontSize: 13,
-          onTap: () => this.openLicensesModal()
-        })
+        this.RowIconBadge($r('sys.symbol.doc_text'))
+        Text(QmartI18n.t('oc_oss_licenses', this.locale))
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
+        this.SettingsChevron()
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => this.openLicensesModal())
     }
     .width('100%')
     .backgroundColor(this.cardSurface())
     .borderRadius(22)
+    .border({ width: 0.5, color: this.cardBorderColor() })
     .clip(true)
   }
 
   @Builder
   private AboutQmartGroup() {
-    Column({ space: 12 }) {
+    Column({ space: 0 }) {
       Row({ space: 14 }) {
         Image(findQmartIconById(this.selectedIconId).image)
           .width(54)
@@ -1140,7 +1099,7 @@ export struct QmartSettingsContent {
           Text('Qmart Open Core')
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
-            .fontColor(this.colors().text)
+            .fontColor(this.rowInk())
           Text(`v${this.version} (${this.versionCode})`)
             .fontSize(12.5)
             .fontColor(this.colors().textSecondary)
@@ -1153,7 +1112,7 @@ export struct QmartSettingsContent {
             ? QmartI18n.t('settings_checking', this.locale)
             : (this.selfUpdateAvailable ? QmartI18n.tf('self_update_btn_short', { 'version': this.selfUpdateVersion }, this.locale) : QmartI18n.t('check_self_update', this.locale)),
           filled: this.selfUpdateAvailable,
-          buttonHeight: 36,
+          buttonHeight: 34,
           fontSize: 12.5,
           busy: this.checkingSelfUpdate,
           enabledState: !this.checkingSelfUpdate,
@@ -1161,44 +1120,61 @@ export struct QmartSettingsContent {
         })
       }
       .width('100%')
+      .padding({ left: 16, right: 16, top: 16, bottom: 14 })
 
-      Divider().strokeWidth(0.5).color(this.colors().border)
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 16, right: 16 })
 
       // Configurable Catalog Server URL (supports self-hosted Open Core deployments)
-      Row({ space: 8 }) {
+      Row({ space: 12 }) {
+        this.RowIconBadge($r('sys.symbol.wifi'))
         Text(QmartI18n.t('settings_service_domain', this.locale))
-          .fontSize(13)
-          .fontColor(this.colors().textSecondary)
-        Blank()
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
         Text(this.configuredBaseUrl || QmartApi.getBaseUrl())
           .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.accentColor)
+          .fontColor(this.colors().textSecondary)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(13)
-          .fontColor([this.colors().textSecondary])
+          .constraintSize({ maxWidth: 180 })
+        this.SettingsChevron()
       }
       .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .onClick(() => this.openServerUrlModal())
 
-      Row() {
-        Text(QmartI18n.t('settings_release_repo', this.locale)).fontSize(13).fontColor(this.colors().textSecondary)
-        Blank()
+      Divider().strokeWidth(0.5).color(this.rowDividerColor()).margin({ left: 52, right: 16 })
+
+      // Release Repository (Full-row clickable disclosure)
+      Row({ space: 12 }) {
+        this.RowIconBadge($r('sys.symbol.link'))
+        Text(QmartI18n.t('settings_release_repo', this.locale))
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.rowInk())
+          .layoutWeight(1)
         Text('github.com/llnode/qmart-open-core')
           .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.accentColor)
-          .onClick(() => {
-            this.openExternalLegalUrl('https://github.com/llnode/qmart-open-core/releases');
-          })
-      }.width('100%')
+          .fontColor(this.colors().textSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 180 })
+        this.SettingsChevron()
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 52 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .onClick(() => {
+        this.openExternalLegalUrl('https://github.com/llnode/qmart-open-core/releases');
+      })
     }
     .width('100%')
-    .padding(16)
     .backgroundColor(this.cardSurface())
     .borderRadius(22)
+    .border({ width: 0.5, color: this.cardBorderColor() })
+    .clip(true)
   }
 
   @Builder
@@ -1523,16 +1499,6 @@ export struct QmartSettingsContent {
             .fontColor(this.colors().textSecondary)
             .width('100%')
 
-          Text(
-            this.selfHasUpdate
-              ? QmartI18n.t('oc_update_avail_body', this.locale)
-              : QmartI18n.t('oc_update_latest_body', this.locale)
-          )
-            .fontSize(13.5)
-            .lineHeight(21)
-            .fontColor(this.colors().text)
-            .width('100%')
-
           QmartGlassButton({
             label: QmartI18n.t('self_update_view_github', this.locale),
             filled: this.selfHasUpdate,
@@ -1561,36 +1527,12 @@ export struct QmartSettingsContent {
 
   @Builder
   private SettingsSectionsColumn() {
-    Column({ space: 20 }) {
-      // Section 1: 外观与交互 (Appearance — App Icon, Tab Height, Liquid Glass, Light Effect, Accent, Background)
-      Column({ space: 8 }) {
-        this.SectionLabel(QmartI18n.t('appearance', this.locale))
-        this.AppearanceGroup()
-      }.width('100%')
-
-      // Section 2: 语言与更新推送 (24 Languages + Explicit Opt-In Update Push)
-      Column({ space: 8 }) {
-        this.SectionLabel(QmartI18n.t('settings_section_lang_push', this.locale))
-        this.LanguageAndUpdatesGroup()
-      }.width('100%')
-
-      // Section 3: 存储空间 (Cache Management)
-      Column({ space: 8 }) {
-        this.SectionLabel(QmartI18n.t('settings_section_storage', this.locale))
-        this.StorageGroup()
-      }.width('100%')
-
-      // Section 4: 隐私、匿名统计与法律条款 (Always visible!)
-      Column({ space: 8 }) {
-        this.SectionLabel(QmartI18n.t('settings_section_privacy', this.locale))
-        this.PrivacyGroup()
-      }.width('100%')
-
-      // Section 5: 关于 Qmart Open Core & Self-Update Check
-      Column({ space: 8 }) {
-        this.SectionLabel(QmartI18n.t('about_qmart', this.locale))
-        this.AboutQmartGroup()
-      }.width('100%')
+    Column({ space: 14 }) {
+      this.AppearanceGroup()
+      this.LanguageAndUpdatesGroup()
+      this.StorageGroup()
+      this.PrivacyGroup()
+      this.AboutQmartGroup()
     }
     .width('100%')
   }
@@ -1880,16 +1822,6 @@ export struct QmartSettingsContent {
         Text(QmartI18n.tf('self_update_source', { 'repo': this.latestSelfInfo.repo, 'tag': this.latestSelfInfo.tag_name }, this.locale))
           .fontSize(12)
           .fontColor(this.colors().textSecondary)
-          .width('100%')
-
-        Text(
-          this.selfHasUpdate
-            ? QmartI18n.t('oc_update_avail_body', this.locale)
-            : QmartI18n.t('oc_update_latest_body', this.locale)
-        )
-          .fontSize(13.5)
-          .lineHeight(21)
-          .fontColor(this.colors().text)
           .width('100%')
 
         QmartGlassButton({

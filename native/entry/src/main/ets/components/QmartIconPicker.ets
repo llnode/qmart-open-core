@@ -324,7 +324,7 @@ export struct QmartIconPicker {
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.darkMode ? '#F5F7FA' : '#18181B')
-          Text(`#${this.formatIndex(this.currentOption().index)} · ${this.tIcon(this.currentOption().nameKey)} · ${this.tIcon('32 款可选')}`)
+          Text(`#${this.formatIndex(this.currentOption().index)} · ${this.tIcon(this.currentOption().nameKey)}`)
             .fontSize(12)
             .fontColor(this.darkMode ? '#8E8E93' : '#7A828E')
             .maxLines(1)

@@ -485,43 +485,18 @@ export struct UpdatePushDialog {
                     .fontColor('#D97706')
                     .width('100%')
                 }
-
-                Text(QmartI18n.t('oc_push_no_scan_tip', this.locale))
-                  .fontSize(11.5)
-                  .lineHeight(16.5)
-                  .fontColor(this.colors().textSecondary)
-                  .opacity(0.85)
-                  .width('100%')
               }
               .width('100%')
               .padding(14)
               .backgroundColor(this.colors().fill)
               .borderRadius(16)
 
-              // MeoW HarmonyOS Native Push Section (Recommended)
+              // MeoW Push Section
               Column({ space: 10 }) {
-                Row({ space: 8 }) {
-                  Text(QmartI18n.t('oc_push_meow_rec', this.locale))
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.colors().text)
-                    .layoutWeight(1)
-                  if (this.isMeowBound()) {
-                    Text(QmartI18n.t('oc_push_meow_linked', this.locale))
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor('#16A34A')
-                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .backgroundColor(this.darkMode ? '#143322' : '#DCFCE7')
-                      .borderRadius(999)
-                  }
-                }
-                .width('100%')
-
-                Text(QmartI18n.t('oc_push_meow_desc', this.locale))
-                  .fontSize(12)
-                  .lineHeight(17)
-                  .fontColor(this.colors().textSecondary)
+                Text('MeoW')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.colors().text)
                   .width('100%')
 
                 Row({ space: 8 }) {
