@@ -5731,13 +5731,16 @@ struct QmartHome {
             .borderRadius(Math.round(this.tabHeight / 2))
             .border({ width: 0.8, color: this.darkMode ? '#2EFFFFFF' : '#1A000000' })
             .shadow({ radius: 10, color: this.darkMode ? '#33000000' : '#14000000', offsetX: 0, offsetY: 3 })
+            .hitTestBehavior(HitTestMode.Default)
           }
           .width('100%')
+          .height(this.tabHeight + this.floatingTabBottomMargin())
+          .alignItems(VerticalAlign.Top)
           .justifyContent(FlexAlign.Center)
           .padding({ bottom: this.floatingTabBottomMargin() })
+          .markAnchor({ x: 0, y: '100%' })
           .position({ x: 0, y: '100%' })
-          .translate({ y: '-100%' })
-          .hitTestBehavior(HitTestMode.Transparent)
+          .hitTestBehavior(HitTestMode.None)
         }
       }
 
