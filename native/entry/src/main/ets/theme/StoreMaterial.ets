@@ -17,37 +17,53 @@ export class StoreMaterial {
     if (mode === 'off') {
       return false;
     }
-    if (StoreMaterial.immersiveSupported === undefined) {
-      try {
-        if (deviceInfo.sdkApiVersion >= 26) {
-          const cap = uiMaterial.isImmersiveMaterialSupported() === true && MaterialPreferences.supported();
-          if (cap) {
-            // Some API 26 builds expose the API while the material service cannot initialize.
-            // Probe constructor once before any control switches to transparent.
-            const style = MaterialPreferences.style('adaptive');
-            if (style !== undefined) {
-              new uiMaterial.ImmersiveMaterial({
-                style: style,
-                materialColor: '#00000000',
-                colorInvert: true,
-                applyShadow: false,
-                interactive: false
-              });
-              StoreMaterial.immersiveSupported = true;
-            } else {
-              StoreMaterial.immersiveSupported = false;
-            }
-          } else {
-            StoreMaterial.immersiveSupported = false;
-          }
-        } else {
-          StoreMaterial.immersiveSupported = false;
-        }
-      } catch (_) {
-        StoreMaterial.immersiveSupported = false;
-      }
+    if (StoreMaterial.immersiveSupported !== undefined) {
+      return StoreMaterial.immersiveSupported;
     }
-    return StoreMaterial.immersiveSupported;
+    if (deviceInfo.sdkApiVersion < 26) {
+      StoreMaterial.immersiveSupported = false;
+      return false;
+    }
+    try {
+      const apiSupported = uiMaterial.isImmersiveMaterialSupported();
+      if (!apiSupported) {
+        try {
+          uiMaterial.getGlobalMaterialLevel();
+          StoreMaterial.immersiveSupported = false;
+          return false;
+        } catch (_) {
+          // Early init before AceContainer is ready; fail open without caching false.
+          return true;
+        }
+      }
+      try {
+        const info = uiMaterial.getMaterialInfo();
+        if (info && info.state === uiMaterial.MaterialState.DISABLE) {
+          return false;
+        }
+      } catch (_) {}
+      try {
+        if (uiMaterial.getGlobalMaterialLevel() === uiMaterial.MaterialLevel.SMOOTH) {
+          return false;
+        }
+      } catch (_) {}
+      const style = MaterialPreferences.style('adaptive');
+      if (style !== undefined) {
+        new uiMaterial.ImmersiveMaterial({
+          style: style,
+          materialColor: '#00000000',
+          colorInvert: true,
+          applyShadow: false,
+          interactive: false
+        });
+        StoreMaterial.immersiveSupported = true;
+        return true;
+      }
+      StoreMaterial.immersiveSupported = false;
+      return false;
+    } catch (_) {
+      return true;
+    }
   }
 
   static unavailable(): void {

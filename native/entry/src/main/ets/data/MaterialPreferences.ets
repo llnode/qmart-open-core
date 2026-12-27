@@ -70,15 +70,37 @@ export class MaterialPreferences {
   }
 
   static supported(): boolean {
-    if (MaterialPreferences.immersiveSupported === undefined) {
-      try {
-        MaterialPreferences.immersiveSupported = hdsMaterial.getSystemMaterialTypes()
-          .includes(hdsMaterial.MaterialType.IMMERSIVE);
-      } catch (_) {
-        MaterialPreferences.immersiveSupported = false;
-      }
+    if (MaterialPreferences.immersiveSupported !== undefined) {
+      return MaterialPreferences.immersiveSupported;
     }
-    return MaterialPreferences.immersiveSupported;
+    if (deviceInfo.sdkApiVersion >= 26) {
+      try {
+        const apiSupported = uiMaterial.isImmersiveMaterialSupported();
+        if (!apiSupported) {
+          try {
+            uiMaterial.getGlobalMaterialLevel();
+            MaterialPreferences.immersiveSupported = false;
+            return false;
+          } catch (_) {
+            // Early init before AceContainer is ready; do not latch false.
+            return true;
+          }
+        }
+        try {
+          if (uiMaterial.getGlobalMaterialLevel() === uiMaterial.MaterialLevel.SMOOTH) {
+            return false;
+          }
+        } catch (_) {}
+      } catch (_) {}
+    }
+    try {
+      const hdsOk = hdsMaterial.getSystemMaterialTypes().includes(hdsMaterial.MaterialType.IMMERSIVE);
+      MaterialPreferences.immersiveSupported = hdsOk;
+      return hdsOk;
+    } catch (_) {
+      MaterialPreferences.immersiveSupported = false;
+      return false;
+    }
   }
 
   static type(value: string = 'adaptive'): hdsMaterial.MaterialType {
